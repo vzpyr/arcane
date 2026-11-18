@@ -159,6 +159,12 @@ pub struct SurfaceManager {
     surfaces: HashMap<i64, ManagedSurface>,
 }
 
+impl Default for SurfaceManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SurfaceManager {
     pub fn new() -> Self {
         Self {

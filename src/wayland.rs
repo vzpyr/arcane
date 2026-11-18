@@ -91,6 +91,7 @@ pub struct WaylandState {
 }
 
 impl WaylandState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         conn: Connection,
         qh: QueueHandle<WaylandState>,
@@ -332,7 +333,7 @@ impl WaylandState {
             match method {
                 "TextInput.setClient" => {
                     if let Some(arr) = args.and_then(|a| a.as_array()) {
-                        if let Some(id) = arr.get(0).and_then(|i| i.as_i64()) {
+                        if let Some(id) = arr.first().and_then(|i| i.as_i64()) {
                             self.text_input.client_id = Some(id);
                             if let Some(config) = arr.get(1) {
                                 if let Some(action) = config.get("inputAction").and_then(|a| a.as_str()) {
@@ -884,7 +885,7 @@ impl WaylandState {
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
         let view_id = args.as_i64().unwrap_or(0);
-        if let Some(_) = self.surfaces.remove(view_id) {
+        if self.surfaces.remove(view_id).is_some() {
             if let Some(engine) = &self.engine {
                 engine.remove_view(view_id);
             }
@@ -1535,7 +1536,7 @@ impl OutputHandler for WaylandState {
 
         for view_id in destroyed_views {
             tracing::info!("Removing surface view_id={} because its output was removed", view_id);
-            if let Some(_) = self.surfaces.remove(view_id) {
+            if self.surfaces.remove(view_id).is_some() {
                 if let Some(engine) = &self.engine {
                     engine.remove_view(view_id);
                 }
@@ -2274,18 +2275,15 @@ impl wayland_client::Dispatch<WpFractionalScaleV1, FractionalScaleData> for Wayl
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        match event {
-            wp_fractional_scale_v1::Event::PreferredScale { scale } => {
-                let new_scale = (scale as f64) / 120.0;
-                tracing::info!(
-                    "wp_fractional_scale preferred_scale={} (scale={:.3}) for view_id={}",
-                    scale,
-                    new_scale,
-                    data.view_id
-                );
-                state.handle_scale_changed(data.view_id, new_scale);
-            }
-            _ => {}
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            let new_scale = (scale as f64) / 120.0;
+            tracing::info!(
+                "wp_fractional_scale preferred_scale={} (scale={:.3}) for view_id={}",
+                scale,
+                new_scale,
+                data.view_id
+            );
+            state.handle_scale_changed(data.view_id, new_scale);
         }
     }
 }

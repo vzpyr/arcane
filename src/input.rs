@@ -287,6 +287,7 @@ impl InputState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn make_pointer_event(
         &self,
         phase: FlutterPointerPhase,

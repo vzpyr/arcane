@@ -1,3 +1,5 @@
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::ffi::CString;
@@ -34,11 +36,17 @@ impl Ord for QueuedTask {
     }
 }
 
+unsafe impl Send for QueuedTask {}
+unsafe impl Sync for QueuedTask {}
+
 pub struct TaskRunnerState {
     pub main_thread_id: ThreadId,
     pub tasks: Mutex<BinaryHeap<QueuedTask>>,
     pub ping: calloop::ping::Ping,
 }
+
+unsafe impl Send for TaskRunnerState {}
+unsafe impl Sync for TaskRunnerState {}
 
 impl TaskRunnerState {
     pub fn new(ping: calloop::ping::Ping) -> Self {
