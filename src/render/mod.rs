@@ -30,7 +30,11 @@ pub fn select_backend(
         RendererType::Auto => match egl_init(display_ptr) {
             Ok(backend) => backend,
             Err(e) => {
-                tracing::warn!("EGL initialization failed: {}. Falling back to software renderer.", e);
+                crate::logging::warn(
+                    "Failed to initialize EGL renderer, falling back to software renderer",
+                    Some("renderer"),
+                    Some(&e),
+                );
                 shm_init()
             }
         },

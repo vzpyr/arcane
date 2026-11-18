@@ -954,6 +954,7 @@ dependencies = [
  "clap",
  "hex",
  "khronos-egl",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

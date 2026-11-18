@@ -161,11 +161,10 @@ impl WaylandState {
             };
 
             if (old_scale - new_scale).abs() > 0.0001 {
-                tracing::info!(
-                    "Scale changed for view_id={}: {} -> {}",
-                    view_id,
-                    old_scale,
-                    new_scale
+                crate::logging::debug(
+                    "Surface scale changed",
+                    Some("view"),
+                    Some(&format!("view_id: {}, old: {}, new: {}", view_id, old_scale, new_scale)),
                 );
 
                 let phys_w = ((width as f64) * new_scale).round() as usize;
@@ -256,7 +255,11 @@ impl WaylandState {
             // Commit the surface so the compositor receives the newly attached buffer AND the frame callback
             wl_surface.commit();
             let _ = self.conn.flush();
-            tracing::info!("Presented view_id={}", view_id);
+            crate::logging::trace(
+                "Presented view",
+                Some("view"),
+                Some(&format!("view_id: {}", view_id)),
+            );
             true
         } else {
             true
@@ -292,7 +295,11 @@ impl WaylandState {
         let call = match StandardMethodCodec::decode_method_call(data) {
             Ok(c) => c,
             Err(e) => {
-                tracing::error!("Failed to decode method call on channel shellhost: {}", e);
+                crate::logging::error(
+                    "Failed to decode method call",
+                    Some("bridge"),
+                    Some(&format!("channel: shellhost, error: {}", e)),
+                );
                 return;
             }
         };
@@ -308,7 +315,11 @@ impl WaylandState {
             "setInputRegions" => self.handle_set_input_regions(call.args, response_handle),
             "startWindowDrag" => self.handle_start_window_drag(call.args, response_handle),
             other => {
-                tracing::warn!("Unknown method on shellhost channel: {}", other);
+                crate::logging::warn(
+                    "Ignored unknown method on shellhost channel",
+                    Some("bridge"),
+                    Some(other),
+                );
                 if let Some(engine) = &self.engine {
                     let err = StandardMethodCodec::encode_error_envelope(
                         "UNIMPLEMENTED",
@@ -329,7 +340,11 @@ impl WaylandState {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) {
             let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
             let args = v.get("args");
-            tracing::info!("Received textinput method: {}", method);
+            crate::logging::trace(
+                "Received text input method",
+                Some("bridge"),
+                Some(method),
+            );
             match method {
                 "TextInput.setClient" => {
                     if let Some(arr) = args.and_then(|a| a.as_array()) {
@@ -428,7 +443,11 @@ impl WaylandState {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) {
             let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
             let args = v.get("args");
-            tracing::info!("Received flutter/platform method: {}", method);
+            crate::logging::trace(
+                "Received platform channel method",
+                Some("bridge"),
+                Some(method),
+            );
             let response_json = match method {
                 "Clipboard.setData" => {
                     if let Some(text) = args.and_then(|a| a.get("text")).and_then(|t| t.as_str()) {
@@ -765,13 +784,13 @@ impl WaylandState {
             }),
         );
 
-        tracing::info!(
-            "Layer surface requested view_id={} namespace={} size={}x{} anchor={:?}",
-            view_id,
-            namespace,
-            width,
-            height,
-            anchor_edges
+        crate::logging::debug(
+            "Requested layer surface",
+            Some("surface"),
+            Some(&format!(
+                "view_id: {}, namespace: {}, size: {}x{}, anchor: {:?}",
+                view_id, namespace, width, height, anchor_edges
+            )),
         );
     }
 
@@ -890,7 +909,11 @@ impl WaylandState {
                 engine.remove_view(view_id);
             }
             self.render_backend.destroy_surface(view_id);
-            tracing::info!("Destroyed surface view_id={}", view_id);
+            crate::logging::debug(
+                "Destroyed surface",
+                Some("surface"),
+                Some(&format!("view_id: {}", view_id)),
+            );
         }
 
         if let Some(engine) = &self.engine {
@@ -1066,14 +1089,13 @@ impl WaylandState {
             }),
         );
 
-        tracing::info!(
-            "Window surface requested view_id={} title='{}' app_id='{}' initial_size={}x{} decorated={}",
-            view_id,
-            title,
-            app_id,
-            width,
-            height,
-            decorated
+        crate::logging::debug(
+            "Requested window surface",
+            Some("surface"),
+            Some(&format!(
+                "view_id: {}, title: '{}', app_id: '{}', size: {}x{}, decorated: {}",
+                view_id, title, app_id, width, height, decorated
+            )),
         );
     }
 
@@ -1340,7 +1362,11 @@ impl WaylandState {
             ) {
                 popup.xdg_popup().grab(seat, serial);
             } else {
-                tracing::warn!("Popup requested grab, but seat or input serial is not available");
+                crate::logging::warn(
+                    "Popup requested grab but seat or input serial is not available",
+                    Some("surface"),
+                    None,
+                );
             }
         }
 
@@ -1377,13 +1403,13 @@ impl WaylandState {
             }),
         );
 
-        tracing::info!(
-            "Popup surface requested view_id={} parent_view_id={} size={}x{} grab={}",
-            view_id,
-            parent_view_id,
-            width,
-            height,
-            grab
+        crate::logging::debug(
+            "Requested popup surface",
+            Some("surface"),
+            Some(&format!(
+                "view_id: {}, parent_view_id: {}, size: {}x{}, grab: {}",
+                view_id, parent_view_id, width, height, grab
+            )),
         );
     }
 
@@ -1410,13 +1436,25 @@ impl WaylandState {
 
         if let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) {
             if let (Some(seat), Some(serial)) = (&self.seat, self.last_pointer_button_serial) {
-                tracing::info!("Starting interactive window drag for view_id={} serial={}", view_id, serial);
+                crate::logging::debug(
+                    "Starting interactive window drag",
+                    Some("surface"),
+                    Some(&format!("view_id: {}, serial: {}", view_id, serial)),
+                );
                 state.window.move_(seat, serial);
             } else {
-                tracing::warn!("startWindowDrag: seat or pointer button serial is not available");
+                crate::logging::warn(
+                    "Failed to start window drag",
+                    Some("surface"),
+                    Some("seat or pointer button serial is not available"),
+                );
             }
         } else {
-            tracing::warn!("startWindowDrag called on non-window view_id={}", view_id);
+            crate::logging::warn(
+                "Ignored window drag request on non-window surface",
+                Some("surface"),
+                Some(&format!("view_id: {}", view_id)),
+            );
         }
 
         if let Some(engine) = &self.engine {
@@ -1467,7 +1505,11 @@ impl CompositorHandler for WaylandState {
         _surface: &wl_surface::WlSurface,
         _time: u32,
     ) {
-        tracing::debug!("Compositor frame callback fired time={}", _time);
+        crate::logging::trace(
+            "Compositor frame callback fired",
+            Some("wayland"),
+            Some(&format!("time: {}", _time)),
+        );
         self.flush_vsync();
     }
 
@@ -1535,7 +1577,11 @@ impl OutputHandler for WaylandState {
             .collect();
 
         for view_id in destroyed_views {
-            tracing::info!("Removing surface view_id={} because its output was removed", view_id);
+            crate::logging::warn(
+                "Removing surface because output was removed",
+                Some("surface"),
+                Some(&format!("view_id: {}", view_id)),
+            );
             if self.surfaces.remove(view_id).is_some() {
                 if let Some(engine) = &self.engine {
                     engine.remove_view(view_id);
@@ -1585,7 +1631,11 @@ impl SeatHandler for WaylandState {
                 ) {
                     Ok(k) => Some(k),
                     Err(e) => {
-                        tracing::warn!("Failed to create keyboard with repeat: {:?}, falling back", e);
+                        crate::logging::warn(
+                            "Failed to create keyboard with repeat, falling back to standard keyboard",
+                            Some("wayland"),
+                            Some(&format!("{:?}", e)),
+                        );
                         self.seat_state.get_keyboard(qh, &seat, None).ok()
                     }
                 }
@@ -1696,9 +1746,10 @@ impl PointerHandler for WaylandState {
                             self.input_state.current_view_id = None;
                         }
                     } else {
-                        tracing::debug!(
-                            "Suppressing spurious pointer Leave on parent view_id={} because active grab popup exists",
-                            view_id
+                        crate::logging::trace(
+                            "Suppressing spurious pointer Leave on parent view",
+                            Some("input"),
+                            Some(&format!("view_id: {}", view_id)),
                         );
                     }
                 }
@@ -1820,7 +1871,11 @@ impl KeyboardHandler for WaylandState {
     ) {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(surface) {
             self.input_state.keyboard_focused_view_id = Some(view_id);
-            tracing::info!("Keyboard focus enter view_id={}", view_id);
+            crate::logging::trace(
+                "Keyboard focus enter",
+                Some("input"),
+                Some(&format!("view_id: {}", view_id)),
+            );
         }
     }
 
@@ -1835,7 +1890,11 @@ impl KeyboardHandler for WaylandState {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(surface) {
             if self.input_state.keyboard_focused_view_id == Some(view_id) {
                 self.input_state.keyboard_focused_view_id = None;
-                tracing::info!("Keyboard focus leave view_id={}", view_id);
+                crate::logging::trace(
+                    "Keyboard focus leave",
+                    Some("input"),
+                    Some(&format!("view_id: {}", view_id)),
+                );
             }
         }
     }
@@ -1849,11 +1908,15 @@ impl KeyboardHandler for WaylandState {
         event: KeyEvent,
     ) {
         self.last_keyboard_serial = Some(serial);
-        tracing::info!(
-            "press_key raw_code={} keysym={:#x} utf8={:?}",
-            event.raw_code,
-            event.keysym.raw(),
-            event.utf8
+        crate::logging::trace(
+            "Press key event",
+            Some("input"),
+            Some(&format!(
+                "raw_code: {}, keysym: {:#x}, utf8: {:?}",
+                event.raw_code,
+                event.keysym.raw(),
+                event.utf8
+            )),
         );
         if let Some(engine) = &self.engine {
             let c_char = event.utf8.as_ref().and_then(|s| std::ffi::CString::new(s.as_str()).ok());
@@ -1950,11 +2013,13 @@ impl LayerShellHandler for WaylandState {
             (id, is_init)
         };
 
-        tracing::info!(
-            "Layer surface configure view_id={} new_size={:?} is_initial={}",
-            view_id,
-            configure.new_size,
-            is_initial
+        crate::logging::trace(
+            "Layer surface configure",
+            Some("wayland"),
+            Some(&format!(
+                "view_id: {}, new_size: {:?}, is_initial: {}",
+                view_id, configure.new_size, is_initial
+            )),
         );
 
         let Some(ManagedSurface::Layer(state)) = self.surfaces.get(view_id) else {
@@ -1973,7 +2038,11 @@ impl LayerShellHandler for WaylandState {
 
         if is_initial {
             if let Err(e) = self.render_backend.create_surface(view_id, &wl_surf, w, h, scale) {
-                tracing::error!("Failed to create render surface for view {}: {}", view_id, e);
+                crate::logging::error(
+                    "Failed to create render surface for layer view",
+                    Some("surface"),
+                    Some(&format!("view_id: {}, error: {}", view_id, e)),
+                );
                 return;
             }
 
@@ -1982,7 +2051,11 @@ impl LayerShellHandler for WaylandState {
                 let phys_h = ((h as f64) * scale).round() as usize;
 
                 if let Err(e) = engine.add_view(view_id, phys_w, phys_h, scale) {
-                    tracing::error!("FlutterEngineAddView error for view {}: {}", view_id, e);
+                    crate::logging::error(
+                        "Failed to add layer view to engine",
+                        Some("view"),
+                        Some(&format!("view_id: {}, error: {}", view_id, e)),
+                    );
                 } else {
                     engine.send_window_metrics(view_id, phys_w, phys_h, scale);
                 }
@@ -2014,7 +2087,11 @@ impl LayerShellHandler for WaylandState {
         layer: &LayerSurface,
     ) {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(layer.wl_surface()) {
-            tracing::info!("Layer surface closed for view_id={}", view_id);
+            crate::logging::debug(
+                "Layer surface closed",
+                Some("surface"),
+                Some(&format!("view_id: {}", view_id)),
+            );
             if let Some(engine) = &self.engine {
                 engine.remove_view(view_id);
             }
@@ -2032,7 +2109,11 @@ impl WindowHandler for WaylandState {
         window: &Window,
     ) {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(window.wl_surface()) {
-            tracing::info!("Window close requested for view_id={}", view_id);
+            crate::logging::debug(
+                "Window close requested",
+                Some("surface"),
+                Some(&format!("view_id: {}", view_id)),
+            );
             if let Some(engine) = &self.engine {
                 let encoded = StandardMethodCodec::encode_method_call(
                     "windowCloseRequested",
@@ -2075,11 +2156,13 @@ impl WindowHandler for WaylandState {
             (id, is_init)
         };
 
-        tracing::info!(
-            "Window surface configure view_id={} new_size={:?} is_initial={}",
-            view_id,
-            configure.new_size,
-            is_initial
+        crate::logging::trace(
+            "Window surface configure",
+            Some("wayland"),
+            Some(&format!(
+                "view_id: {}, new_size: {:?}, is_initial: {}",
+                view_id, configure.new_size, is_initial
+            )),
         );
 
         let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) else {
@@ -2098,7 +2181,11 @@ impl WindowHandler for WaylandState {
 
         if is_initial {
             if let Err(e) = self.render_backend.create_surface(view_id, &wl_surf, w, h, scale) {
-                tracing::error!("Failed to create render surface for window view {}: {}", view_id, e);
+                crate::logging::error(
+                    "Failed to create render surface for window view",
+                    Some("surface"),
+                    Some(&format!("view_id: {}, error: {}", view_id, e)),
+                );
                 return;
             }
 
@@ -2107,7 +2194,11 @@ impl WindowHandler for WaylandState {
                 let phys_h = ((h as f64) * scale).round() as usize;
 
                 if let Err(e) = engine.add_view(view_id, phys_w, phys_h, scale) {
-                    tracing::error!("FlutterEngineAddView error for window view {}: {}", view_id, e);
+                    crate::logging::error(
+                        "Failed to add window view to engine",
+                        Some("view"),
+                        Some(&format!("view_id: {}, error: {}", view_id, e)),
+                    );
                 } else {
                     engine.send_window_metrics(view_id, phys_w, phys_h, scale);
                 }
@@ -2167,13 +2258,13 @@ impl PopupHandler for WaylandState {
             (id, is_init)
         };
 
-        tracing::info!(
-            "Popup surface configure view_id={} size=({}x{}) position={:?} is_initial={}",
-            view_id,
-            config.width,
-            config.height,
-            config.position,
-            is_initial
+        crate::logging::trace(
+            "Popup surface configure",
+            Some("wayland"),
+            Some(&format!(
+                "view_id: {}, size: ({}x{}), position: {:?}, is_initial: {}",
+                view_id, config.width, config.height, config.position, is_initial
+            )),
         );
 
         let Some(ManagedSurface::Popup(state)) = self.surfaces.get(view_id) else {
@@ -2192,7 +2283,11 @@ impl PopupHandler for WaylandState {
 
         if is_initial {
             if let Err(e) = self.render_backend.create_surface(view_id, &wl_surf, w, h, scale) {
-                tracing::error!("Failed to create render surface for popup view {}: {}", view_id, e);
+                crate::logging::error(
+                    "Failed to create render surface for popup view",
+                    Some("surface"),
+                    Some(&format!("view_id: {}, error: {}", view_id, e)),
+                );
                 return;
             }
 
@@ -2201,7 +2296,11 @@ impl PopupHandler for WaylandState {
                 let phys_h = ((h as f64) * scale).round() as usize;
 
                 if let Err(e) = engine.add_view(view_id, phys_w, phys_h, scale) {
-                    tracing::error!("FlutterEngineAddView error for popup view {}: {}", view_id, e);
+                    crate::logging::error(
+                        "Failed to add popup view to engine",
+                        Some("view"),
+                        Some(&format!("view_id: {}, error: {}", view_id, e)),
+                    );
                 } else {
                     engine.send_window_metrics(view_id, phys_w, phys_h, scale);
                 }
@@ -2233,7 +2332,11 @@ impl PopupHandler for WaylandState {
         popup: &Popup,
     ) {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(popup.wl_surface()) {
-            tracing::info!("Popup done (dismissed) for view_id={}", view_id);
+            crate::logging::debug(
+                "Popup dismissed",
+                Some("surface"),
+                Some(&format!("view_id: {}", view_id)),
+            );
             if let Some(engine) = &self.engine {
                 let encoded = StandardMethodCodec::encode_method_call(
                     "windowCloseRequested",
@@ -2277,11 +2380,10 @@ impl wayland_client::Dispatch<WpFractionalScaleV1, FractionalScaleData> for Wayl
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             let new_scale = (scale as f64) / 120.0;
-            tracing::info!(
-                "wp_fractional_scale preferred_scale={} (scale={:.3}) for view_id={}",
-                scale,
-                new_scale,
-                data.view_id
+            crate::logging::trace(
+                "Fractional scale preferred scale event",
+                Some("wayland"),
+                Some(&format!("view_id: {}, scale: {:.3}", data.view_id, new_scale)),
             );
             state.handle_scale_changed(data.view_id, new_scale);
         }

@@ -74,12 +74,13 @@ impl RenderBackend for SoftwareBackend {
             },
         );
 
-        tracing::info!(
-            "Software surface created for view_id={} size={}x{} (scale={})",
-            view_id,
-            phys_width,
-            phys_height,
-            scale
+        crate::logging::debug(
+            "Created software surface",
+            Some("view"),
+            Some(&format!(
+                "view_id: {}, size: {}x{}, scale: {}",
+                view_id, phys_width, phys_height, scale
+            )),
         );
 
         Ok(())
@@ -125,14 +126,22 @@ impl RenderBackend for SoftwareBackend {
                     let copy_len = surf.raster_buffer.len().min(canvas.len());
                     canvas[..copy_len].copy_from_slice(&surf.raster_buffer[..copy_len]);
                     if let Err(e) = buffer.attach_to(&surf.wl_surface) {
-                        tracing::error!("Failed to attach SHM buffer for view {}: {:?}", view_id, e);
+                        crate::logging::error(
+                            "Failed to attach SHM buffer",
+                            Some("view"),
+                            Some(&format!("view_id: {}, error: {:?}", view_id, e)),
+                        );
                         return false;
                     }
                     surf.wl_surface.damage_buffer(0, 0, w, h);
                     true
                 }
                 Err(e) => {
-                    tracing::error!("Failed to create SHM buffer for view {}: {:?}", view_id, e);
+                    crate::logging::error(
+                        "Failed to create SHM buffer",
+                        Some("view"),
+                        Some(&format!("view_id: {}, error: {:?}", view_id, e)),
+                    );
                     false
                 }
             }

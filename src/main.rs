@@ -3,6 +3,7 @@ pub mod constants;
 pub mod engine;
 pub mod env;
 pub mod input;
+pub mod logging;
 pub mod outputs;
 pub mod render;
 pub mod sdk;
@@ -212,11 +213,15 @@ unsafe extern "C" fn vsync_callback(user_data: *mut c_void, baton: isize) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
-        .init();
-
     let cli = Cli::parse();
+
+    let (verbose, debug) = match &cli.command {
+        Some(Commands::Run { verbose, debug, .. }) => (*verbose, *debug),
+        Some(Commands::Build { verbose, debug, .. }) => (*verbose, *debug),
+        _ => (false, false),
+    };
+
+    crate::logging::init(verbose, debug);
 
     let command = match cli.command {
         Some(cmd) => cmd,
@@ -233,12 +238,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         Commands::Reload => {
-            tracing::info!("Reload requested");
+            crate::logging::info("Reload requested", Some("instance"), None);
             Ok(())
         }
 
         Commands::Stop => {
-            tracing::info!("Stop requested");
+            crate::logging::info("Stop requested", Some("instance"), None);
             Ok(())
         }
 
@@ -262,10 +267,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             std::fs::create_dir_all(&output_dir)?;
 
-            tracing::info!(
-                "Building AOT release bundle for {:?} into {:?}...",
-                project_dir,
-                output_dir
+            let start_time = std::time::Instant::now();
+            crate::logging::info(
+                "Building bundle",
+                Some("project"),
+                Some(&format!("output: {}", output_dir.display())),
             );
             let mut cmd = std::process::Command::new(&sdk_info.flutter_bin);
             for arg in FLUTTER_ASSEMBLE_BASE_ARGS {
@@ -274,10 +280,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cmd.arg("-o").arg(&output_dir);
             cmd.current_dir(&project_dir);
 
-            let status = cmd.status()?;
-            if !status.success() {
-                return Err(format!("flutter assemble failed with status: {}", status).into());
-            }
+            crate::logging::run_subprocess(&mut cmd, "flutter assemble", "flutter")
+                .map_err(|e| format!("Build failed: {}", e))?;
 
             let libapp = output_dir.join("lib/libapp.so");
             if libapp.exists() {
@@ -292,7 +296,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
-            println!("AOT release bundle built successfully in: {:?}", output_dir);
+            let duration = start_time.elapsed();
+            crate::logging::info(
+                "Build finished",
+                Some("bundle"),
+                Some(&format!("duration: {:.2}s, path: {}", duration.as_secs_f64(), output_dir.display())),
+            );
             Ok(())
         }
 
@@ -339,16 +348,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let sdk_info = resolve_and_verify_sdk()
                             .map_err(|e| format!("Flutter SDK verification failed: {}", e))?;
 
-                        tracing::info!("Compiling Flutter bundle in JIT mode using {:?}...", sdk_info.flutter_bin);
                         let mut cmd = std::process::Command::new(&sdk_info.flutter_bin);
                         for arg in FLUTTER_BUILD_BUNDLE_ARGS {
                             cmd.arg(arg);
                         }
                         cmd.current_dir(&path);
-                        let status = cmd.status()?;
-                        if !status.success() {
-                            return Err(format!("flutter build bundle failed with status: {}", status).into());
-                        }
+                        crate::logging::run_subprocess(&mut cmd, "flutter build bundle", "flutter")
+                            .map_err(|e| format!("Failed to compile Flutter bundle: {}", e))?;
                         path.join("build/flutter_assets")
                     } else if path.join("kernel_blob.bin").exists() {
                         path.clone()
@@ -380,10 +386,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err(format!("ICU data not found at {:?}", icu_data_path).into());
             }
 
-            tracing::info!("Using assets: {:?}", assets_dir);
-            tracing::info!("Using ICU data: {:?}", icu_data_path);
+            crate::logging::debug(
+                "Configuring engine assets",
+                Some("engine"),
+                Some(&format!("{:?}", assets_dir)),
+            );
+            crate::logging::debug(
+                "Configuring ICU data",
+                Some("engine"),
+                Some(&format!("{:?}", icu_data_path)),
+            );
             if let Some(ref aot) = aot_lib_path {
-                tracing::info!("Using AOT library: {:?}", aot);
+                crate::logging::debug(
+                    "Configuring AOT library",
+                    Some("engine"),
+                    Some(&format!("{:?}", aot)),
+                );
             }
 
             let mut command_line_args = Vec::new();
@@ -391,6 +409,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for flag in JIT_ENGINE_FLAGS {
                     command_line_args.push(flag.to_string());
                 }
+                crate::logging::debug(
+                    "Configured JIT engine flags",
+                    Some("engine"),
+                    Some(&format!("{:?}", command_line_args)),
+                );
             }
 
             // Set up Wayland connection
@@ -419,6 +442,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &shm,
                 None,
             )?;
+            let renderer_name = render_backend.name();
+            let wayland_display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
 
             let renderer_type = render_backend.renderer_type();
 
@@ -525,7 +550,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             state.set_engine(engine);
             state.notify_outputs_changed();
 
-            tracing::info!("Entering event loop...");
+            let mode_str = match resolved_mode {
+                Mode::Jit => "jit",
+                Mode::Aot => "aot",
+            };
+            crate::logging::info(
+                "Instance ready",
+                Some("instance"),
+                Some(&format!(
+                    "mode: {}, renderer: {}, display: {}",
+                    mode_str, renderer_name, wayland_display
+                )),
+            );
+
+            crate::logging::debug("Entering event loop", Some("engine"), None);
             while !state.exit {
                 let next_delay = if let Some(engine) = &state.engine {
                     state.task_runner.run_ready_tasks(engine.handle)

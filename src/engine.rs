@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::raw::c_void;
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
@@ -120,13 +120,51 @@ unsafe extern "C" fn post_task_callback(
 
 unsafe extern "C" fn add_view_callback(result: *const FlutterAddViewResult) {
     if !result.is_null() {
-        tracing::debug!("FlutterAddView callback added={}", (*result).added);
+        crate::logging::debug(
+            "Flutter add view callback received",
+            Some("view"),
+            Some(&format!("added: {}", (*result).added)),
+        );
     }
 }
 
 unsafe extern "C" fn remove_view_callback(result: *const FlutterRemoveViewResult) {
     if !result.is_null() {
-        tracing::debug!("FlutterRemoveView callback removed={}", (*result).removed);
+        crate::logging::debug(
+            "Flutter remove view callback received",
+            Some("view"),
+            Some(&format!("removed: {}", (*result).removed)),
+        );
+    }
+}
+
+unsafe extern "C" fn engine_log_message_callback(
+    tag: *const std::os::raw::c_char,
+    message: *const std::os::raw::c_char,
+    _user_data: *mut c_void,
+) {
+    if message.is_null() {
+        return;
+    }
+    let msg_str = CStr::from_ptr(message).to_str().unwrap_or("");
+    let tag_str = if tag.is_null() {
+        "flutter"
+    } else {
+        CStr::from_ptr(tag).to_str().unwrap_or("flutter")
+    };
+
+    let (context, clean_msg) = if msg_str.starts_with("flutter:") {
+        ("dart", msg_str.trim_start_matches("flutter:").trim())
+    } else if tag_str.contains("flutter") {
+        ("dart", msg_str.trim())
+    } else {
+        ("engine", msg_str.trim())
+    };
+
+    if clean_msg.starts_with("The Dart VM service is listening on") {
+        crate::logging::info("VM service URL", Some("engine"), Some(clean_msg));
+    } else {
+        crate::logging::debug(clean_msg, Some(context), None);
     }
 }
 
@@ -217,6 +255,7 @@ impl FlutterEngineWrapper {
             compositor,
             dart_old_gen_heap_size: -1,
             aot_data,
+            log_message_callback: Some(engine_log_message_callback),
             ..Default::default()
         };
 
@@ -251,7 +290,7 @@ impl FlutterEngineWrapper {
             return Err(format!("FlutterEngineRunInitialized failed with code {}", run_res));
         }
 
-        tracing::info!("Flutter engine initialized and running!");
+        crate::logging::debug("Flutter engine initialized and running", Some("engine"), None);
 
         Ok(Self {
             handle: engine_handle,

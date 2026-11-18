@@ -73,7 +73,11 @@ impl EglBackend {
         let (major, minor) = egl
             .initialize(display)
             .map_err(|e| format!("eglInitialize failed: {:?}", e))?;
-        tracing::info!("Initialized EGL version {}.{}", major, minor);
+        crate::logging::debug(
+            "Initialized EGL display",
+            Some("egl"),
+            Some(&format!("version: {}.{}", major, minor)),
+        );
 
         egl.bind_api(egl::OPENGL_ES_API)
             .map_err(|e| format!("eglBindAPI(OPENGL_ES_API) failed: {:?}", e))?;
@@ -121,7 +125,11 @@ impl EglBackend {
             egl::NONE,
         ];
         let pbuffer = egl.create_pbuffer_surface(display, config, &pbuffer_attribs).ok();
-        tracing::info!("EGL pbuffer support: created={}", pbuffer.is_some());
+        crate::logging::debug(
+            "EGL pbuffer support configured",
+            Some("egl"),
+            Some(&format!("available: {}", pbuffer.is_some())),
+        );
 
         Ok(Self {
             egl,
@@ -171,13 +179,13 @@ impl RenderBackend for EglBackend {
             },
         );
 
-        tracing::info!(
-            "EGL surface created for view_id={} egl_surface={:?} size={}x{} (scale={})",
-            view_id,
-            egl_surface,
-            phys_w,
-            phys_h,
-            scale
+        crate::logging::debug(
+            "Created EGL surface",
+            Some("view"),
+            Some(&format!(
+                "view_id: {}, egl_surface: {:?}, size: {}x{}, scale: {}",
+                view_id, egl_surface, phys_w, phys_h, scale
+            )),
         );
 
         Ok(())
@@ -197,11 +205,10 @@ impl RenderBackend for EglBackend {
             target._width = width;
             target._height = height;
             target._scale = scale;
-            tracing::debug!(
-                "EGL surface resized for view_id={} size={}x{}",
-                view_id,
-                phys_w,
-                phys_h
+            crate::logging::debug(
+                "Resized EGL surface",
+                Some("view"),
+                Some(&format!("view_id: {}, size: {}x{}", view_id, phys_w, phys_h)),
             );
             Ok(())
         } else {
@@ -212,7 +219,11 @@ impl RenderBackend for EglBackend {
     fn destroy_surface(&mut self, view_id: i64) {
         if let Some(target) = self.views.remove(&view_id) {
             let _ = self.egl.destroy_surface(self.display, target.egl_surface);
-            tracing::debug!("EGL surface destroyed for view_id={}", view_id);
+            crate::logging::debug(
+                "Destroyed EGL surface",
+                Some("view"),
+                Some(&format!("view_id: {}", view_id)),
+            );
         }
     }
 
@@ -225,9 +236,17 @@ impl RenderBackend for EglBackend {
                 Some(self.context),
             );
             if let Err(e) = &res {
-                tracing::error!("make_current for view_id={} FAILED: {:?}", view_id, e);
+                crate::logging::error(
+                    "Failed to make EGL context current",
+                    Some("view"),
+                    Some(&format!("view_id: {}, error: {:?}", view_id, e)),
+                );
             } else {
-                tracing::info!("make_current for view_id={} OK", view_id);
+                crate::logging::trace(
+                    "Made EGL context current",
+                    Some("view"),
+                    Some(&format!("view_id: {}", view_id)),
+                );
             }
             res.is_ok()
         } else {
@@ -239,7 +258,11 @@ impl RenderBackend for EglBackend {
             if res.is_err() {
                 let surfaceless_res = self.egl.make_current(self.display, None, None, Some(self.context));
                 if let Err(e) = &surfaceless_res {
-                    tracing::error!("make_current surfaceless FAILED: {:?}", e);
+                    crate::logging::error(
+                        "Failed to make EGL context current surfaceless",
+                        Some("egl"),
+                        Some(&format!("error: {:?}", e)),
+                    );
                 }
                 surfaceless_res.is_ok()
             } else {
@@ -265,16 +288,28 @@ impl RenderBackend for EglBackend {
             let res = self.egl.swap_buffers(self.display, target.egl_surface);
             match res {
                 Ok(_) => {
-                    tracing::info!("eglSwapBuffers OK for view_id={} egl_surface={:?}", view_id, target.egl_surface);
+                    crate::logging::trace(
+                        "Swapped EGL buffers",
+                        Some("view"),
+                        Some(&format!("view_id: {}", view_id)),
+                    );
                     true
                 }
                 Err(e) => {
-                    tracing::error!("eglSwapBuffers FAILED for view_id={} egl_surface={:?} display={:?}: {:?}", view_id, target.egl_surface, self.display, e);
+                    crate::logging::error(
+                        "Failed to swap EGL buffers",
+                        Some("view"),
+                        Some(&format!("view_id: {}, error: {:?}", view_id, e)),
+                    );
                     false
                 }
             }
         } else {
-            tracing::error!("present called for unknown view_id={}", view_id);
+            crate::logging::error(
+                "Failed to present unknown view",
+                Some("view"),
+                Some(&format!("view_id: {}", view_id)),
+            );
             true
         }
     }
