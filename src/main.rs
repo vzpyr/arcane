@@ -1,4 +1,5 @@
 pub mod bridge;
+pub mod builder;
 pub mod cli;
 pub mod constants;
 pub mod engine;
@@ -38,7 +39,7 @@ use wayland_client::{globals::registry_queue_init, Connection};
 use crate::cli::{
     parse_cli, render_general_help, render_subcommand_help, Commands, Mode,
 };
-use crate::constants::{FLUTTER_ASSEMBLE_BASE_ARGS, FLUTTER_BUILD_BUNDLE_ARGS, JIT_ENGINE_FLAGS};
+use crate::constants::{FLUTTER_BUILD_BUNDLE_ARGS, JIT_ENGINE_FLAGS};
 use crate::engine::{EngineConfig, FlutterEngineWrapper, TaskRunnerState};
 use crate::flutter_sys::*;
 use crate::render::create_render_backend;
@@ -242,46 +243,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                 }
             };
 
-            std::fs::create_dir_all(&validated.output_dir)
-                .map_err(|e| format!("Failed to create output directory: {}", e))?;
-
-            let start_time = std::time::Instant::now();
-            crate::logging::info(
-                "Building bundle",
-                Some("project"),
-                Some(&format!("output: {}", validated.output_dir.display())),
-            );
-            let mut cmd = std::process::Command::new(&validated.sdk_info.flutter_bin);
-            for arg in FLUTTER_ASSEMBLE_BASE_ARGS {
-                cmd.arg(arg);
-            }
-            cmd.arg("-o").arg(&validated.output_dir);
-            cmd.current_dir(&validated.project_dir);
-
-            crate::logging::run_subprocess(&mut cmd, "flutter assemble", "flutter")
-                .map_err(|e| format!("Build failed: {}", e))?;
-
-            let libapp = validated.output_dir.join("lib/libapp.so");
-            if libapp.exists() {
-                let app_so = validated.output_dir.join("app.so");
-                std::fs::copy(&libapp, &app_so)
-                    .map_err(|e| format!("Failed to copy libapp.so to app.so: {}", e))?;
-            }
-
-            if let Ok(engine_dir) = crate::env::verify_engine_artifacts() {
-                let icu_src = engine_dir.join("icudtl.dat");
-                if icu_src.exists() {
-                    std::fs::copy(&icu_src, validated.output_dir.join("icudtl.dat")).ok();
-                }
-            }
-
-            let duration = start_time.elapsed();
-            crate::logging::info(
-                "Build finished",
-                Some("bundle"),
-                Some(&format!("duration: {:.2}s, path: {}", duration.as_secs_f64(), validated.output_dir.display())),
-            );
-            Ok(())
+            crate::builder::execute_build(&validated).map(|_| ())
         }
 
         Commands::Run(args) => {
