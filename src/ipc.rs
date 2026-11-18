@@ -216,10 +216,28 @@ pub fn send_ipc_request(display: &str, action: &str, timeout: Duration) -> Resul
     Ok(response)
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub static RELOAD_BUSY: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpcActionOutcome {
+    Handled,
+    Done,
+}
+
+pub fn send_ipc_response(stream: &mut UnixStream, response: &IpcResponse) {
+    if let Ok(mut resp_json) = serde_json::to_string(response) {
+        resp_json.push('\n');
+        let _ = stream.write_all(resp_json.as_bytes());
+        let _ = stream.flush();
+    }
+}
+
 /// Dispatches an incoming client connection on the server side.
-pub fn handle_client_connection<F>(stream: UnixStream, mut on_action: F)
+pub fn handle_client_connection<F>(mut stream: UnixStream, mut on_action: F)
 where
-    F: FnMut(&str) -> Result<(), String>,
+    F: FnMut(&str, &mut UnixStream) -> (IpcActionOutcome, Result<(), String>),
 {
     stream.set_nonblocking(false).ok();
     if !verify_peer_uid(&stream) {
@@ -238,7 +256,7 @@ where
     }
 
     let parsed: Result<IpcRequest, _> = serde_json::from_str(&line);
-    let response = match parsed {
+    match parsed {
         Ok(req) if req.version == 1 => {
             crate::logging::debug(
                 "IPC request received",
@@ -246,75 +264,93 @@ where
                 Some(&format!("action: {}", req.action)),
             );
             match req.action.as_str() {
-                "ping" => IpcResponse {
-                    version: 1,
-                    ok: true,
-                    error: None,
-                },
+                "ping" => {
+                    let resp = IpcResponse {
+                        version: 1,
+                        ok: true,
+                        error: None,
+                    };
+                    send_ipc_response(&mut stream, &resp);
+                }
                 "stop" => {
-                    let res = on_action("stop");
-                    match res {
-                        Ok(()) => IpcResponse {
-                            version: 1,
-                            ok: true,
-                            error: None,
-                        },
-                        Err(e) => IpcResponse {
-                            version: 1,
-                            ok: false,
-                            error: Some(e),
-                        },
+                    let (outcome, res) = on_action("stop", &mut stream);
+                    if outcome == IpcActionOutcome::Done {
+                        let resp = match res {
+                            Ok(()) => IpcResponse {
+                                version: 1,
+                                ok: true,
+                                error: None,
+                            },
+                            Err(e) => IpcResponse {
+                                version: 1,
+                                ok: false,
+                                error: Some(e),
+                            },
+                        };
+                        send_ipc_response(&mut stream, &resp);
                     }
                 }
                 "reload" => {
-                    let res = on_action("reload");
-                    match res {
-                        Ok(()) => IpcResponse {
-                            version: 1,
-                            ok: true,
-                            error: None,
-                        },
-                        Err(e) => IpcResponse {
+                    if RELOAD_BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                        let resp = IpcResponse {
                             version: 1,
                             ok: false,
-                            error: Some(e),
-                        },
+                            error: Some("Reload already in progress (busy)".to_string()),
+                        };
+                        send_ipc_response(&mut stream, &resp);
+                    } else {
+                        let (outcome, res) = on_action("reload", &mut stream);
+                        if outcome == IpcActionOutcome::Done {
+                            RELOAD_BUSY.store(false, Ordering::SeqCst);
+                            let resp = match res {
+                                Ok(()) => IpcResponse {
+                                    version: 1,
+                                    ok: true,
+                                    error: None,
+                                },
+                                Err(e) => IpcResponse {
+                                    version: 1,
+                                    ok: false,
+                                    error: Some(e),
+                                },
+                            };
+                            send_ipc_response(&mut stream, &resp);
+                        }
                     }
                 }
-                other => IpcResponse {
-                    version: 1,
-                    ok: false,
-                    error: Some(format!("Unknown action '{}'", other)),
-                },
+                other => {
+                    let resp = IpcResponse {
+                        version: 1,
+                        ok: false,
+                        error: Some(format!("Unknown action '{}'", other)),
+                    };
+                    send_ipc_response(&mut stream, &resp);
+                }
             }
         }
-        Ok(req) => IpcResponse {
-            version: 1,
-            ok: false,
-            error: Some(format!("Unsupported protocol version {}", req.version)),
-        },
-        Err(e) => IpcResponse {
-            version: 1,
-            ok: false,
-            error: Some(format!("Invalid JSON request: {}", e)),
-        },
-    };
-
-    let mut resp_json = match serde_json::to_string(&response) {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    resp_json.push('\n');
-
-    let mut stream = stream;
-    let _ = stream.write_all(resp_json.as_bytes());
-    let _ = stream.flush();
+        Ok(req) => {
+            let resp = IpcResponse {
+                version: 1,
+                ok: false,
+                error: Some(format!("Unsupported protocol version {}", req.version)),
+            };
+            send_ipc_response(&mut stream, &resp);
+        }
+        Err(e) => {
+            let resp = IpcResponse {
+                version: 1,
+                ok: false,
+                error: Some(format!("Invalid JSON request: {}", e)),
+            };
+            send_ipc_response(&mut stream, &resp);
+        }
+    }
 }
 
 /// Thin client handler for `shellhost reload`.
 pub fn client_reload(display: &str) -> Result<(), String> {
     crate::logging::info("Reload requested", Some("instance"), None);
-    let resp = send_ipc_request(display, "reload", Duration::from_secs(5))?;
+    let resp = send_ipc_request(display, "reload", Duration::from_secs(30))?;
     if resp.ok {
         crate::logging::info("Reload finished", Some("instance"), None);
         Ok(())
@@ -451,17 +487,17 @@ mod tests {
         let handle = std::thread::spawn(move || {
             // 1. Ping
             let (stream, _) = listener.accept().unwrap();
-            handle_client_connection(stream, |_action| Ok(()));
+            handle_client_connection(stream, |_action, _stream| (IpcActionOutcome::Done, Ok(())));
 
             // 2. Stop
             let (stream, _) = listener.accept().unwrap();
             let mut stopped = false;
-            handle_client_connection(stream, |action| {
+            handle_client_connection(stream, |action, _stream| {
                 if action == "stop" {
                     stopped = true;
-                    Ok(())
+                    (IpcActionOutcome::Done, Ok(()))
                 } else {
-                    Err("expected stop".to_string())
+                    (IpcActionOutcome::Done, Err("expected stop".to_string()))
                 }
             });
             stopped
@@ -477,6 +513,30 @@ mod tests {
 
         let stopped = handle.join().unwrap();
         assert!(stopped);
+        drop(sock);
+    }
+
+    #[test]
+    fn test_concurrent_reload_busy_rejection() {
+        let display = "test-display-ipc-busy";
+        let sock = InstanceSocket::bind(display).expect("socket bind");
+        let listener = sock.listener.try_clone().unwrap();
+        listener.set_nonblocking(false).unwrap();
+
+        // Simulate busy reload
+        RELOAD_BUSY.store(true, Ordering::SeqCst);
+
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_client_connection(stream, |_action, _stream| (IpcActionOutcome::Done, Ok(())));
+        });
+
+        let resp = send_ipc_request(display, "reload", Duration::from_secs(1)).unwrap();
+        assert!(!resp.ok);
+        assert_eq!(resp.error.as_deref(), Some("Reload already in progress (busy)"));
+
+        handle.join().unwrap();
+        RELOAD_BUSY.store(false, Ordering::SeqCst);
         drop(sock);
     }
 

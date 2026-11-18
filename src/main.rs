@@ -543,28 +543,54 @@ fn run_command(command: Commands) -> Result<(), String> {
                 .handle()
                 .insert_source(listener_source, move |_readiness, listener, state| {
                     while let Ok((stream, _)) = listener.accept() {
-                        crate::ipc::handle_client_connection(stream, |action| match action {
+                        crate::ipc::handle_client_connection(stream, |action, client_stream| match action {
                             "stop" => {
                                 state.shutdown();
-                                Ok(())
+                                (crate::ipc::IpcActionOutcome::Done, Ok(()))
                             }
                             "reload" => match resolved_mode {
                                 Mode::Jit => {
-                                    let sdk_bin = &reload_sdk_info.as_ref().unwrap().flutter_bin;
-                                    crate::reload::trigger_jit_reload(&reload_path, sdk_bin)
+                                    let sdk_bin = reload_sdk_info.as_ref().unwrap().flutter_bin.clone();
+                                    let reload_path = reload_path.clone();
+                                    if let Ok(mut reply_stream) = client_stream.try_clone() {
+                                        std::thread::spawn(move || {
+                                            let res = crate::reload::trigger_jit_reload(&reload_path, &sdk_bin);
+                                            crate::ipc::RELOAD_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                                            let resp = match res {
+                                                Ok(()) => crate::ipc::IpcResponse {
+                                                    version: 1,
+                                                    ok: true,
+                                                    error: None,
+                                                },
+                                                Err(e) => crate::ipc::IpcResponse {
+                                                    version: 1,
+                                                    ok: false,
+                                                    error: Some(e),
+                                                },
+                                            };
+                                            crate::ipc::send_ipc_response(&mut reply_stream, &resp);
+                                        });
+                                        (crate::ipc::IpcActionOutcome::Handled, Ok(()))
+                                    } else {
+                                        let res = crate::reload::trigger_jit_reload(&reload_path, &sdk_bin);
+                                        (crate::ipc::IpcActionOutcome::Done, res)
+                                    }
                                 }
-                                Mode::Aot => crate::reload::trigger_aot_reload(
-                                    &reload_path,
-                                    state,
-                                    &reload_engine_config,
-                                    &reload_renderer_config,
-                                    &reload_compositor,
-                                    Some(platform_message_callback),
-                                    Some(vsync_callback),
-                                    state_ptr as *mut c_void,
-                                ),
+                                Mode::Aot => {
+                                    let res = crate::reload::trigger_aot_reload(
+                                        &reload_path,
+                                        state,
+                                        &reload_engine_config,
+                                        &reload_renderer_config,
+                                        &reload_compositor,
+                                        Some(platform_message_callback),
+                                        Some(vsync_callback),
+                                        state_ptr as *mut c_void,
+                                    );
+                                    (crate::ipc::IpcActionOutcome::Done, res)
+                                }
                             },
-                            _ => Err("Unknown action".to_string()),
+                            _ => (crate::ipc::IpcActionOutcome::Done, Err("Unknown action".to_string())),
                         });
                     }
                     Ok(calloop::PostAction::Continue)
@@ -598,11 +624,24 @@ fn run_command(command: Commands) -> Result<(), String> {
             while !state.exit {
                 if let Some(ref mut w) = watcher {
                     w.poll_events();
-                    if w.check_debounced() {
-                        let sdk_bin = &validated.sdk_info.as_ref().unwrap().flutter_bin;
-                        if let Err(e) = crate::reload::trigger_jit_reload(path, sdk_bin) {
-                            crate::logging::error("Watch reload failed", Some("watcher"), Some(&e));
-                        }
+                    if w.check_debounced()
+                        && crate::ipc::RELOAD_BUSY
+                            .compare_exchange(
+                                false,
+                                true,
+                                std::sync::atomic::Ordering::SeqCst,
+                                std::sync::atomic::Ordering::SeqCst,
+                            )
+                            .is_ok()
+                    {
+                        let path_clone = path.clone();
+                        let sdk_bin = validated.sdk_info.as_ref().unwrap().flutter_bin.clone();
+                        std::thread::spawn(move || {
+                            if let Err(e) = crate::reload::trigger_jit_reload(&path_clone, &sdk_bin) {
+                                crate::logging::error("Watch reload failed", Some("watcher"), Some(&e));
+                            }
+                            crate::ipc::RELOAD_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                        });
                     }
                 }
 
