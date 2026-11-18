@@ -25,7 +25,10 @@ use smithay_client_toolkit::{
     output::OutputState,
     registry::RegistryState,
     seat::SeatState,
-    shell::wlr_layer::LayerShell,
+    shell::{
+        wlr_layer::LayerShell,
+        xdg::XdgShell,
+    },
     shm::Shm,
 };
 use wayland_client::{globals::registry_queue_init, Connection};
@@ -335,6 +338,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let shm = Shm::bind(&globals, &qh)
                 .map_err(|e| format!("Failed to bind wl_shm: {}", e))?;
             let layer_shell = LayerShell::bind(&globals, &qh).ok();
+            let xdg_shell = XdgShell::bind(&globals, &qh).ok();
             let fractional_scale_manager: Option<WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
             let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
             let registry_state = RegistryState::new(&globals);
@@ -398,11 +402,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 compositor_state,
                 shm,
                 layer_shell,
+                xdg_shell,
                 fractional_scale_manager,
                 viewporter,
                 render_backend,
                 task_runner.clone(),
             ));
+            state.loop_handle = Some(event_loop.handle());
             let state_ptr = &mut *state as *mut WaylandState;
 
             #[allow(non_upper_case_globals)]

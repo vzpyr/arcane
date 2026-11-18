@@ -2,11 +2,15 @@ use std::collections::HashMap;
 use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, LayerSurface,
 };
+use smithay_client_toolkit::shell::xdg::popup::Popup;
+use smithay_client_toolkit::shell::xdg::window::Window;
+use smithay_client_toolkit::shell::xdg::XdgSurface as SctkXdgSurface;
 use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
+use wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WlEdges {
@@ -59,26 +63,93 @@ impl Drop for LayerSurfaceState {
     }
 }
 
+pub struct WindowSurfaceState {
+    pub window: Window,
+    pub configured: bool,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    pub pending_reply_handle: Option<usize>,
+    pub viewport: Option<WpViewport>,
+    pub fractional_scale: Option<WpFractionalScaleV1>,
+    pub title: String,
+    pub app_id: String,
+    pub min_size: Option<(u32, u32)>,
+    pub max_size: Option<(u32, u32)>,
+    pub decorated: bool,
+}
+
+impl Drop for WindowSurfaceState {
+    fn drop(&mut self) {
+        if let Some(vp) = self.viewport.take() {
+            vp.destroy();
+        }
+        if let Some(fs) = self.fractional_scale.take() {
+            fs.destroy();
+        }
+    }
+}
+
+pub struct PopupSurfaceState {
+    pub popup: Popup,
+    pub parent_view_id: i64,
+    pub configured: bool,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    pub pending_reply_handle: Option<usize>,
+    pub viewport: Option<WpViewport>,
+    pub fractional_scale: Option<WpFractionalScaleV1>,
+    pub grab: bool,
+}
+
+impl Drop for PopupSurfaceState {
+    fn drop(&mut self) {
+        if let Some(vp) = self.viewport.take() {
+            vp.destroy();
+        }
+        if let Some(fs) = self.fractional_scale.take() {
+            fs.destroy();
+        }
+    }
+}
+
 pub enum ManagedSurface {
     Layer(LayerSurfaceState),
+    Window(WindowSurfaceState),
+    Popup(PopupSurfaceState),
 }
 
 impl ManagedSurface {
     pub fn wl_surface(&self) -> &WlSurface {
         match self {
             ManagedSurface::Layer(state) => state.layer_surface.wl_surface(),
+            ManagedSurface::Window(state) => state.window.wl_surface(),
+            ManagedSurface::Popup(state) => state.popup.wl_surface(),
         }
     }
 
     pub fn scale(&self) -> f64 {
         match self {
             ManagedSurface::Layer(state) => state.scale,
+            ManagedSurface::Window(state) => state.scale,
+            ManagedSurface::Popup(state) => state.scale,
         }
     }
 
     pub fn is_configured(&self) -> bool {
         match self {
             ManagedSurface::Layer(state) => state.configured,
+            ManagedSurface::Window(state) => state.configured,
+            ManagedSurface::Popup(state) => state.configured,
+        }
+    }
+
+    pub fn xdg_surface(&self) -> Option<&XdgSurface> {
+        match self {
+            ManagedSurface::Layer(_) => None,
+            ManagedSurface::Window(state) => Some(state.window.xdg_surface()),
+            ManagedSurface::Popup(state) => Some(state.popup.xdg_surface()),
         }
     }
 }

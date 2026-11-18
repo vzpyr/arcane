@@ -17,13 +17,18 @@ use smithay_client_toolkit::{
             KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
             LayerSurfaceConfigure,
         },
+        xdg::{
+            popup::{Popup, PopupConfigure, PopupHandler},
+            window::{DecorationMode, Window, WindowConfigure, WindowDecorations, WindowHandler},
+            XdgPositioner, XdgShell, XdgSurface,
+        },
         WaylandSurface,
     },
     shm::{Shm, ShmHandler},
 };
 use wayland_client::{
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
-    Connection, QueueHandle,
+    Connection, Proxy, QueueHandle,
 };
 
 use crate::bridge::{StandardMethodCodec, Value};
@@ -36,13 +41,15 @@ use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport,
     wp_viewporter::WpViewporter,
 };
+use wayland_protocols::xdg::shell::client::xdg_positioner;
 use crate::flutter_sys::*;
-use crate::input::InputState;
+use crate::input::{byte_to_utf16_offset, utf16_to_byte_offset, InputState, TextInputState};
 use crate::outputs::collect_outputs;
 use crate::render::RenderBackend;
-use crate::surfaces::{validate_layer_config, LayerSurfaceState, ManagedSurface, SurfaceManager, WlEdges};
-
-
+use crate::surfaces::{
+    validate_layer_config, LayerSurfaceState, ManagedSurface, PopupSurfaceState, SurfaceManager,
+    WindowSurfaceState, WlEdges,
+};
 
 #[derive(Debug, Clone)]
 pub struct FractionalScaleData {
@@ -58,6 +65,7 @@ pub struct WaylandState {
     pub compositor_state: CompositorState,
     pub shm: Shm,
     pub layer_shell: Option<LayerShell>,
+    pub xdg_shell: Option<XdgShell>,
     pub fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
     pub viewporter: Option<WpViewporter>,
 
@@ -66,12 +74,19 @@ pub struct WaylandState {
     pub engine: Option<FlutterEngineWrapper>,
     pub task_runner: Arc<TaskRunnerState>,
     pub input_state: InputState,
+    pub text_input: TextInputState,
+    pub clipboard: String,
+    pub current_modifiers: Modifiers,
+    pub loop_handle: Option<calloop::LoopHandle<'static, WaylandState>>,
 
     pub vsync_batons: Vec<isize>,
     pub pending_frame_callback: bool,
     pub has_presented: bool,
+    pub seat: Option<wl_seat::WlSeat>,
     pub pointer: Option<wl_pointer::WlPointer>,
     pub keyboard: Option<wl_keyboard::WlKeyboard>,
+    pub last_pointer_button_serial: Option<u32>,
+    pub last_keyboard_serial: Option<u32>,
     pub exit: bool,
 }
 
@@ -85,6 +100,7 @@ impl WaylandState {
         compositor_state: CompositorState,
         shm: Shm,
         layer_shell: Option<LayerShell>,
+        xdg_shell: Option<XdgShell>,
         fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
         viewporter: Option<WpViewporter>,
         render_backend: Box<dyn RenderBackend>,
@@ -99,6 +115,7 @@ impl WaylandState {
             compositor_state,
             shm,
             layer_shell,
+            xdg_shell,
             fractional_scale_manager,
             viewporter,
             surfaces: SurfaceManager::new(),
@@ -106,11 +123,18 @@ impl WaylandState {
             engine: None,
             task_runner,
             input_state: InputState::new(),
+            text_input: TextInputState::new(),
+            clipboard: String::new(),
+            current_modifiers: Modifiers::default(),
+            loop_handle: None,
             vsync_batons: Vec::new(),
             pending_frame_callback: false,
             has_presented: false,
+            seat: None,
             pointer: None,
             keyboard: None,
+            last_pointer_button_serial: None,
+            last_keyboard_serial: None,
             exit: false,
         }
     }
@@ -119,6 +143,16 @@ impl WaylandState {
         if let Some(surface) = self.surfaces.get_mut(view_id) {
             let (old_scale, width, height) = match surface {
                 ManagedSurface::Layer(state) => {
+                    let old = state.scale;
+                    state.scale = new_scale;
+                    (old, state.width, state.height)
+                }
+                ManagedSurface::Window(state) => {
+                    let old = state.scale;
+                    state.scale = new_scale;
+                    (old, state.width, state.height)
+                }
+                ManagedSurface::Popup(state) => {
                     let old = state.scale;
                     state.scale = new_scale;
                     (old, state.width, state.height)
@@ -234,7 +268,23 @@ impl WaylandState {
         data: &[u8],
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
+        if channel == "flutter/textinput" {
+            self.handle_text_input_message(data, response_handle);
+            return;
+        }
+
+        if channel == "flutter/platform" {
+            self.handle_platform_channel_message(data, response_handle);
+            return;
+        }
+
         if channel != "shellhost" {
+            if let Some(engine) = &self.engine {
+                if !response_handle.is_null() {
+                    let empty_reply = b"";
+                    engine.send_platform_message_response(response_handle, empty_reply);
+                }
+            }
             return;
         }
 
@@ -249,6 +299,10 @@ impl WaylandState {
         match call.method.as_str() {
             "createLayerSurface" => self.handle_create_layer_surface(call.args, response_handle),
             "updateLayerSurface" => self.handle_update_layer_surface(call.args, response_handle),
+            "createWindow" => self.handle_create_window(call.args, response_handle),
+            "updateWindow" => self.handle_update_window(call.args, response_handle),
+            "createPopup" => self.handle_create_popup(call.args, response_handle),
+            "updatePopup" => self.handle_update_popup(call.args, response_handle),
             "destroySurface" => self.handle_destroy_surface(call.args, response_handle),
             "setInputRegions" => self.handle_set_input_regions(call.args, response_handle),
             "startWindowDrag" => self.handle_start_window_drag(call.args, response_handle),
@@ -264,6 +318,282 @@ impl WaylandState {
                 }
             }
         }
+    }
+
+    pub fn handle_text_input_message(
+        &mut self,
+        data: &[u8],
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) {
+            let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
+            let args = v.get("args");
+            tracing::info!("Received textinput method: {}", method);
+            match method {
+                "TextInput.setClient" => {
+                    if let Some(arr) = args.and_then(|a| a.as_array()) {
+                        if let Some(id) = arr.get(0).and_then(|i| i.as_i64()) {
+                            self.text_input.client_id = Some(id);
+                            if let Some(config) = arr.get(1) {
+                                if let Some(action) = config.get("inputAction").and_then(|a| a.as_str()) {
+                                    self.text_input.input_action = action.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+                "TextInput.setEditingState" => {
+                    if let Some(map) = args {
+                        if let Some(text) = map.get("text").and_then(|t| t.as_str()) {
+                            self.text_input.text = text.to_string();
+                        }
+                        if let Some(base) = map.get("selectionBase").and_then(|b| b.as_u64()) {
+                            self.text_input.selection_base = base as usize;
+                        }
+                        if let Some(extent) = map.get("selectionExtent").and_then(|e| e.as_u64()) {
+                            self.text_input.selection_extent = extent as usize;
+                        }
+                    }
+                }
+                "TextInput.clearClient" => {
+                    self.text_input.client_id = None;
+                }
+                "TextInput.show" | "TextInput.hide" => {}
+                _ => {}
+            }
+        }
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                // Flutter's JSONMethodCodec decodes envelope [result], so [null] is success returning null
+                let empty_reply = b"[null]";
+                engine.send_platform_message_response(response_handle, empty_reply);
+            }
+        }
+    }
+
+    pub fn send_text_input_update(&self) {
+        let Some(client_id) = self.text_input.client_id else {
+            return;
+        };
+        let Some(engine) = &self.engine else {
+            return;
+        };
+        let payload = serde_json::json!({
+            "method": "TextInputClient.updateEditingState",
+            "args": [
+                client_id,
+                {
+                    "text": self.text_input.text,
+                    "selectionBase": self.text_input.selection_base,
+                    "selectionExtent": self.text_input.selection_extent,
+                    "selectionAffinity": "TextAffinity.downstream",
+                    "selectionIsDirectional": false,
+                    "composingBase": -1,
+                    "composingExtent": -1
+                }
+            ]
+        });
+        if let Ok(msg) = serde_json::to_string(&payload) {
+            engine.send_platform_message("flutter/textinput", msg.as_bytes());
+        }
+    }
+
+    pub fn send_text_input_action(&self) {
+        let Some(client_id) = self.text_input.client_id else {
+            return;
+        };
+        let Some(engine) = &self.engine else {
+            return;
+        };
+        let action = if self.text_input.input_action.is_empty() {
+            "TextInputAction.done"
+        } else {
+            &self.text_input.input_action
+        };
+        let payload = serde_json::json!({
+            "method": "TextInputClient.performAction",
+            "args": [client_id, action]
+        });
+        if let Ok(msg) = serde_json::to_string(&payload) {
+            engine.send_platform_message("flutter/textinput", msg.as_bytes());
+        }
+    }
+
+    pub fn handle_platform_channel_message(
+        &mut self,
+        data: &[u8],
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) {
+            let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
+            let args = v.get("args");
+            tracing::info!("Received flutter/platform method: {}", method);
+            let response_json = match method {
+                "Clipboard.setData" => {
+                    if let Some(text) = args.and_then(|a| a.get("text")).and_then(|t| t.as_str()) {
+                        self.clipboard = text.to_string();
+                    }
+                    serde_json::json!([null])
+                }
+                "Clipboard.getData" => {
+                    serde_json::json!([{"text": self.clipboard}])
+                }
+                "Clipboard.hasStrings" => {
+                    serde_json::json!([{"value": !self.clipboard.is_empty()}])
+                }
+                _ => serde_json::json!([null]),
+            };
+
+            if let Some(engine) = &self.engine {
+                if !response_handle.is_null() {
+                    let reply_str = serde_json::to_string(&response_json).unwrap();
+                    engine.send_platform_message_response(response_handle, reply_str.as_bytes());
+                }
+            }
+        } else if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                engine.send_platform_message_response(response_handle, b"[null]");
+            }
+        }
+    }
+
+    pub fn handle_text_input_key(&mut self, keysym: u32, utf8: Option<&String>) {
+        if self.text_input.client_id.is_none() {
+            return;
+        }
+
+        match keysym {
+            // Backspace
+            0xff08 => {
+                if self.text_input.backspace() {
+                    self.send_text_input_update();
+                }
+            }
+            // Delete
+            0xffff => {
+                if self.text_input.delete() {
+                    self.send_text_input_update();
+                }
+            }
+            // Return / Enter (standard and numpad)
+            0xff0d | 0xff8d => {
+                self.send_text_input_action();
+            }
+            // Left arrow
+            0xff51 => {
+                let total_utf16 = self.text_input.text.encode_utf16().count();
+                let current_utf16 = self.text_input.selection_base.min(total_utf16);
+                if current_utf16 > 0 {
+                    let start_byte = utf16_to_byte_offset(&self.text_input.text, current_utf16);
+                    let prev_byte = self.text_input.text[..start_byte]
+                        .char_indices()
+                        .last()
+                        .map(|(idx, _)| idx)
+                        .unwrap_or(0);
+                    let new_utf16 = byte_to_utf16_offset(&self.text_input.text, prev_byte);
+                    self.text_input.selection_base = new_utf16;
+                    self.text_input.selection_extent = new_utf16;
+                    self.send_text_input_update();
+                }
+            }
+            // Right arrow
+            0xff53 => {
+                let total_utf16 = self.text_input.text.encode_utf16().count();
+                let current_utf16 = self.text_input.selection_base.min(total_utf16);
+                if current_utf16 < total_utf16 {
+                    let start_byte = utf16_to_byte_offset(&self.text_input.text, current_utf16);
+                    if let Some(ch) = self.text_input.text[start_byte..].chars().next() {
+                        let new_utf16 = current_utf16 + ch.len_utf16();
+                        self.text_input.selection_base = new_utf16;
+                        self.text_input.selection_extent = new_utf16;
+                        self.send_text_input_update();
+                    }
+                }
+            }
+            // Home
+            0xff50 => {
+                self.text_input.selection_base = 0;
+                self.text_input.selection_extent = 0;
+                self.send_text_input_update();
+            }
+            // End
+            0xff57 => {
+                let total_utf16 = self.text_input.text.encode_utf16().count();
+                self.text_input.selection_base = total_utf16;
+                self.text_input.selection_extent = total_utf16;
+                self.send_text_input_update();
+            }
+            _ => {
+                if let Some(s) = utf8 {
+                    if !s.is_empty() && s.chars().all(|c| !c.is_control() || c == '\t') {
+                        self.text_input.insert_text(s);
+                        self.send_text_input_update();
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn send_raw_key_event(
+        &self,
+        type_: &str,
+        raw_code: u32,
+        keysym: u32,
+        utf8: Option<&String>,
+    ) {
+        let Some(engine) = &self.engine else {
+            return;
+        };
+        let mut gtk_mods: i64 = 0;
+        if self.current_modifiers.shift {
+            gtk_mods |= 1 << 0;
+        }
+        if self.current_modifiers.caps_lock {
+            gtk_mods |= 1 << 1;
+        }
+        if self.current_modifiers.ctrl {
+            gtk_mods |= 1 << 2;
+        }
+        if self.current_modifiers.alt {
+            gtk_mods |= 1 << 3;
+        }
+        if self.current_modifiers.logo {
+            gtk_mods |= 1 << 26;
+        }
+
+        let logical = crate::input::xkb_to_logical_key(keysym);
+        let unicode = utf8.and_then(|s| s.chars().next()).map(|c| c as u32).unwrap_or(0);
+
+        let msg = serde_json::json!({
+            "type": type_,
+            "keymap": "linux",
+            "scanCode": raw_code,
+            "keyCode": keysym,
+            "modifiers": gtk_mods,
+            "toolkit": "gtk",
+            "unicodeScalarValues": unicode,
+            "specifiedLogicalKey": logical,
+        });
+
+        if let Ok(json_str) = serde_json::to_string(&msg) {
+            engine.send_platform_message("flutter/keyevent", json_str.as_bytes());
+        }
+    }
+
+    pub fn on_key_repeat(&mut self, event: KeyEvent) {
+        if let Some(engine) = &self.engine {
+            let c_char = event.utf8.as_ref().and_then(|s| std::ffi::CString::new(s.as_str()).ok());
+            let char_ptr = c_char.as_ref().map(|c| c.as_ptr());
+            let key_event = InputState::make_key_event(
+                FlutterKeyEventType_kFlutterKeyEventTypeRepeat,
+                event.raw_code,
+                event.keysym.raw(),
+                char_ptr,
+            );
+            engine.send_key_event(&key_event);
+            self.send_raw_key_event("keydown", event.raw_code, event.keysym.raw(), event.utf8.as_ref());
+        }
+        self.handle_text_input_key(event.keysym.raw(), event.utf8.as_ref());
     }
 
     fn handle_create_layer_surface(
@@ -628,12 +958,466 @@ impl WaylandState {
         }
     }
 
-    fn handle_start_window_drag(
+    fn handle_create_window(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let Some(xdg_shell) = &self.xdg_shell else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "UNSUPPORTED",
+                    "xdg_shell is not supported by compositor",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+
+        let title = args
+            .get_map_value("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("shellhost-window");
+        let app_id = args
+            .get_map_value("appId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("shellhost-window");
+        let width = args
+            .get_map_value("width")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(800.0) as u32;
+        let height = args
+            .get_map_value("height")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(600.0) as u32;
+        let min_w = args.get_map_value("minWidth").and_then(|v| v.as_f64()).map(|v| v as u32);
+        let min_h = args.get_map_value("minHeight").and_then(|v| v.as_f64()).map(|v| v as u32);
+        let max_w = args.get_map_value("maxWidth").and_then(|v| v.as_f64()).map(|v| v as u32);
+        let max_h = args.get_map_value("maxHeight").and_then(|v| v.as_f64()).map(|v| v as u32);
+        let decorated = args
+            .get_map_value("decorated")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+
+        let decorations = if decorated {
+            WindowDecorations::RequestServer
+        } else {
+            WindowDecorations::RequestClient
+        };
+
+        let wl_surface = self.compositor_state.create_surface(&self.qh);
+        let window = xdg_shell.create_window(wl_surface, decorations, &self.qh);
+        window.set_title(title);
+        window.set_app_id(app_id);
+
+        let min_size = match (min_w, min_h) {
+            (Some(w), Some(h)) => {
+                window.set_min_size(Some((w, h)));
+                Some((w, h))
+            }
+            _ => None,
+        };
+
+        let max_size = match (max_w, max_h) {
+            (Some(w), Some(h)) => {
+                window.set_max_size(Some((w, h)));
+                Some((w, h))
+            }
+            _ => None,
+        };
+
+        let view_id = self.surfaces.next_view_id();
+
+        let viewport = self.viewporter.as_ref().map(|vp| {
+            let v = vp.get_viewport(window.wl_surface(), &self.qh, ());
+            if width > 0 && height > 0 {
+                v.set_destination(width as i32, height as i32);
+            }
+            v
+        });
+
+        let fractional_scale = self.fractional_scale_manager.as_ref().map(|fsm| {
+            fsm.get_fractional_scale(window.wl_surface(), &self.qh, FractionalScaleData { view_id })
+        });
+
+        window.commit();
+        let _ = self.conn.flush();
+
+        let scale = 1.0;
+
+        self.surfaces.insert(
+            view_id,
+            ManagedSurface::Window(WindowSurfaceState {
+                window,
+                configured: false,
+                width,
+                height,
+                scale,
+                pending_reply_handle: Some(response_handle as usize),
+                viewport,
+                fractional_scale,
+                title: title.to_string(),
+                app_id: app_id.to_string(),
+                min_size,
+                max_size,
+                decorated,
+            }),
+        );
+
+        tracing::info!(
+            "Window surface requested view_id={} title='{}' app_id='{}' initial_size={}x{} decorated={}",
+            view_id,
+            title,
+            app_id,
+            width,
+            height,
+            decorated
+        );
+    }
+
+    fn handle_update_window(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let config = args.get_map_value("config");
+
+        if let (Some(ManagedSurface::Window(state)), Some(cfg)) =
+            (self.surfaces.get_mut(view_id), config)
+        {
+            if let Some(title) = cfg.get_map_value("title").and_then(|v| v.as_str()) {
+                if state.title != title {
+                    state.title = title.to_string();
+                    state.window.set_title(title);
+                }
+            }
+
+            if let Some(app_id) = cfg.get_map_value("appId").and_then(|v| v.as_str()) {
+                if state.app_id != app_id {
+                    state.app_id = app_id.to_string();
+                    state.window.set_app_id(app_id);
+                }
+            }
+
+            let min_w = cfg.get_map_value("minWidth").and_then(|v| v.as_f64()).map(|v| v as u32);
+            let min_h = cfg.get_map_value("minHeight").and_then(|v| v.as_f64()).map(|v| v as u32);
+            let new_min = match (min_w, min_h) {
+                (Some(w), Some(h)) => Some((w, h)),
+                _ => None,
+            };
+            if state.min_size != new_min {
+                state.min_size = new_min;
+                state.window.set_min_size(new_min);
+            }
+
+            let max_w = cfg.get_map_value("maxWidth").and_then(|v| v.as_f64()).map(|v| v as u32);
+            let max_h = cfg.get_map_value("maxHeight").and_then(|v| v.as_f64()).map(|v| v as u32);
+            let new_max = match (max_w, max_h) {
+                (Some(w), Some(h)) => Some((w, h)),
+                _ => None,
+            };
+            if state.max_size != new_max {
+                state.max_size = new_max;
+                state.window.set_max_size(new_max);
+            }
+
+            if let Some(dec) = cfg.get_map_value("decorated").and_then(|v| v.as_bool()) {
+                if state.decorated != dec {
+                    state.decorated = dec;
+                    let mode = if dec {
+                        DecorationMode::Server
+                    } else {
+                        DecorationMode::Client
+                    };
+                    state.window.request_decoration_mode(Some(mode));
+                }
+            }
+
+            state.window.commit();
+            let _ = self.conn.flush();
+
+            if let Some(engine) = &self.engine {
+                let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
+    fn handle_create_popup(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let Some(xdg_shell) = &self.xdg_shell else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "UNSUPPORTED",
+                    "xdg_shell is not supported by compositor",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+
+        let parent_view_id = args
+            .get_map_value("parentViewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+
+        let parent_surface = self.surfaces.get(parent_view_id);
+        if parent_surface.is_none() {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "INVALID_PARENT",
+                    &format!("Parent view {} does not exist", parent_view_id),
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        }
+
+        let anchor_x = args.get_map_value("anchorX").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let anchor_y = args.get_map_value("anchorY").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let anchor_w = args.get_map_value("anchorWidth").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
+        let anchor_h = args.get_map_value("anchorHeight").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
+
+        let width = args.get_map_value("width").and_then(|v| v.as_f64()).unwrap_or(200.0).max(1.0);
+        let height = args.get_map_value("height").and_then(|v| v.as_f64()).unwrap_or(200.0).max(1.0);
+
+        let offset_x = args.get_map_value("offsetX").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let offset_y = args.get_map_value("offsetY").and_then(|v| v.as_f64()).unwrap_or(0.0);
+
+        let gravity_idx = args.get_map_value("gravity").and_then(|v| v.as_i64()).unwrap_or(2);
+        let anchor_idx = args.get_map_value("anchor").and_then(|v| v.as_i64()).unwrap_or(6);
+        let grab = args.get_map_value("grab").and_then(|v| v.as_bool()).unwrap_or(true);
+
+        let positioner = match XdgPositioner::new(xdg_shell) {
+            Ok(p) => p,
+            Err(e) => {
+                if let Some(engine) = &self.engine {
+                    let err = StandardMethodCodec::encode_error_envelope(
+                        "POSITIONER_ERROR",
+                        &format!("Failed to create positioner: {:?}", e),
+                        &Value::Null,
+                    );
+                    engine.send_platform_message_response(response_handle, &err);
+                }
+                return;
+            }
+        };
+
+        positioner.set_size(width as i32, height as i32);
+        positioner.set_anchor_rect(anchor_x as i32, anchor_y as i32, anchor_w as i32, anchor_h as i32);
+        positioner.set_offset(offset_x as i32, offset_y as i32);
+
+        let anchor = match anchor_idx {
+            0 => xdg_positioner::Anchor::None,
+            1 => xdg_positioner::Anchor::Top,
+            2 => xdg_positioner::Anchor::Bottom,
+            3 => xdg_positioner::Anchor::Left,
+            4 => xdg_positioner::Anchor::Right,
+            5 => xdg_positioner::Anchor::TopLeft,
+            6 => xdg_positioner::Anchor::BottomLeft,
+            7 => xdg_positioner::Anchor::TopRight,
+            8 => xdg_positioner::Anchor::BottomRight,
+            _ => xdg_positioner::Anchor::None,
+        };
+        positioner.set_anchor(anchor);
+
+        let gravity = match gravity_idx {
+            0 => xdg_positioner::Gravity::None,
+            1 => xdg_positioner::Gravity::Top,
+            2 => xdg_positioner::Gravity::Bottom,
+            3 => xdg_positioner::Gravity::Left,
+            4 => xdg_positioner::Gravity::Right,
+            5 => xdg_positioner::Gravity::TopLeft,
+            6 => xdg_positioner::Gravity::BottomLeft,
+            7 => xdg_positioner::Gravity::TopRight,
+            8 => xdg_positioner::Gravity::BottomRight,
+            _ => xdg_positioner::Gravity::None,
+        };
+        positioner.set_gravity(gravity);
+
+        positioner.set_constraint_adjustment(
+            xdg_positioner::ConstraintAdjustment::SlideX
+                | xdg_positioner::ConstraintAdjustment::SlideY
+                | xdg_positioner::ConstraintAdjustment::FlipX
+                | xdg_positioner::ConstraintAdjustment::FlipY,
+        );
+
+        if xdg_shell.xdg_wm_base().version() >= 3 {
+            positioner.set_reactive();
+        }
+
+        let wl_surface = self.compositor_state.create_surface(&self.qh);
+
+        let (popup, initial_scale) = match self.surfaces.get(parent_view_id) {
+            Some(ManagedSurface::Layer(state)) => {
+                let popup = match Popup::from_surface(
+                    None,
+                    &positioner,
+                    &self.qh,
+                    wl_surface,
+                    xdg_shell,
+                ) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        if let Some(engine) = &self.engine {
+                            let err = StandardMethodCodec::encode_error_envelope(
+                                "POPUP_ERROR",
+                                &format!("Failed to create popup: {:?}", e),
+                                &Value::Null,
+                            );
+                            engine.send_platform_message_response(response_handle, &err);
+                        }
+                        return;
+                    }
+                };
+                state.layer_surface.get_popup(popup.xdg_popup());
+                (popup, state.scale)
+            }
+            Some(ManagedSurface::Window(state)) => {
+                let popup = match Popup::from_surface(
+                    Some(state.window.xdg_surface()),
+                    &positioner,
+                    &self.qh,
+                    wl_surface,
+                    xdg_shell,
+                ) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        if let Some(engine) = &self.engine {
+                            let err = StandardMethodCodec::encode_error_envelope(
+                                "POPUP_ERROR",
+                                &format!("Failed to create popup: {:?}", e),
+                                &Value::Null,
+                            );
+                            engine.send_platform_message_response(response_handle, &err);
+                        }
+                        return;
+                    }
+                };
+                (popup, state.scale)
+            }
+            Some(ManagedSurface::Popup(state)) => {
+                let popup = match Popup::from_surface(
+                    Some(state.popup.xdg_surface()),
+                    &positioner,
+                    &self.qh,
+                    wl_surface,
+                    xdg_shell,
+                ) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        if let Some(engine) = &self.engine {
+                            let err = StandardMethodCodec::encode_error_envelope(
+                                "POPUP_ERROR",
+                                &format!("Failed to create popup: {:?}", e),
+                                &Value::Null,
+                            );
+                            engine.send_platform_message_response(response_handle, &err);
+                        }
+                        return;
+                    }
+                };
+                (popup, state.scale)
+            }
+            None => unreachable!(),
+        };
+
+        if grab {
+            if let (Some(seat), Some(serial)) = (
+                &self.seat,
+                self.last_pointer_button_serial.or(self.last_keyboard_serial),
+            ) {
+                popup.xdg_popup().grab(seat, serial);
+            } else {
+                tracing::warn!("Popup requested grab, but seat or input serial is not available");
+            }
+        }
+
+        let view_id = self.surfaces.next_view_id();
+
+        let viewport = self.viewporter.as_ref().map(|vp| {
+            let v = vp.get_viewport(popup.wl_surface(), &self.qh, ());
+            if width > 0.0 && height > 0.0 {
+                v.set_destination(width as i32, height as i32);
+            }
+            v
+        });
+
+        let fractional_scale = self.fractional_scale_manager.as_ref().map(|fsm| {
+            fsm.get_fractional_scale(popup.wl_surface(), &self.qh, FractionalScaleData { view_id })
+        });
+
+        popup.wl_surface().commit();
+        let _ = self.conn.flush();
+
+        self.surfaces.insert(
+            view_id,
+            ManagedSurface::Popup(PopupSurfaceState {
+                popup,
+                parent_view_id,
+                configured: false,
+                width: width as u32,
+                height: height as u32,
+                scale: initial_scale,
+                pending_reply_handle: Some(response_handle as usize),
+                viewport,
+                fractional_scale,
+                grab,
+            }),
+        );
+
+        tracing::info!(
+            "Popup surface requested view_id={} parent_view_id={} size={}x{} grab={}",
+            view_id,
+            parent_view_id,
+            width,
+            height,
+            grab
+        );
+    }
+
+    fn handle_update_popup(
         &mut self,
         _args: Value,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
-        // Window dragging will be implemented for WindowSurface in Milestone 4
+        if let Some(engine) = &self.engine {
+            let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
+    fn handle_start_window_drag(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .as_i64()
+            .or_else(|| args.get_map_value("viewId").and_then(|v| v.as_i64()))
+            .unwrap_or(0);
+
+        if let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) {
+            if let (Some(seat), Some(serial)) = (&self.seat, self.last_pointer_button_serial) {
+                tracing::info!("Starting interactive window drag for view_id={} serial={}", view_id, serial);
+                state.window.move_(seat, serial);
+            } else {
+                tracing::warn!("startWindowDrag: seat or pointer button serial is not available");
+            }
+        } else {
+            tracing::warn!("startWindowDrag called on non-window view_id={}", view_id);
+        }
+
         if let Some(engine) = &self.engine {
             let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
             engine.send_platform_message_response(response_handle, &reply);
@@ -745,6 +1529,7 @@ impl OutputHandler for WaylandState {
                         None
                     }
                 }
+                _ => None,
             })
             .collect();
 
@@ -767,7 +1552,9 @@ impl SeatHandler for WaylandState {
         &mut self.seat_state
     }
 
-    fn new_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _seat: wl_seat::WlSeat) {}
+    fn new_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.seat = Some(seat);
+    }
 
     fn new_capability(
         &mut self,
@@ -776,6 +1563,7 @@ impl SeatHandler for WaylandState {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        self.seat = Some(seat.clone());
         if capability == Capability::Pointer && self.pointer.is_none() {
             let pointer = self
                 .seat_state
@@ -784,11 +1572,26 @@ impl SeatHandler for WaylandState {
             self.pointer = Some(pointer);
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
-            let keyboard = self
-                .seat_state
-                .get_keyboard(qh, &seat, None)
-                .expect("Failed to create keyboard");
-            self.keyboard = Some(keyboard);
+            let keyboard = if let Some(loop_handle) = self.loop_handle.clone() {
+                match self.seat_state.get_keyboard_with_repeat(
+                    qh,
+                    &seat,
+                    None,
+                    loop_handle,
+                    Box::new(|state, _kbd, event| {
+                        state.on_key_repeat(event);
+                    }),
+                ) {
+                    Ok(k) => Some(k),
+                    Err(e) => {
+                        tracing::warn!("Failed to create keyboard with repeat: {:?}, falling back", e);
+                        self.seat_state.get_keyboard(qh, &seat, None).ok()
+                    }
+                }
+            } else {
+                self.seat_state.get_keyboard(qh, &seat, None).ok()
+            };
+            self.keyboard = keyboard;
         }
     }
 
@@ -807,7 +1610,11 @@ impl SeatHandler for WaylandState {
         }
     }
 
-    fn remove_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _seat: wl_seat::WlSeat) {}
+    fn remove_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        if self.seat.as_ref() == Some(&seat) {
+            self.seat = None;
+        }
+    }
 }
 
 impl PointerHandler for WaylandState {
@@ -862,21 +1669,36 @@ impl PointerHandler for WaylandState {
                     }
                 }
                 Leave { .. } => {
-                    if let Some(engine) = &self.engine {
-                        let remove_event = self.input_state.make_pointer_event(
-                            FlutterPointerPhase_kRemove,
-                            view_id,
-                            self.input_state.pointer_x,
-                            self.input_state.pointer_y,
-                            self.input_state.buttons,
-                            FlutterPointerSignalKind_kFlutterPointerSignalKindNone,
-                            0.0,
-                            0.0,
+                    let has_grab_popup = self.surfaces.iter().any(|(_, surf)| {
+                        if let ManagedSurface::Popup(p) = surf {
+                            p.parent_view_id == view_id && p.grab
+                        } else {
+                            false
+                        }
+                    });
+
+                    if !has_grab_popup {
+                        if let Some(engine) = &self.engine {
+                            let remove_event = self.input_state.make_pointer_event(
+                                FlutterPointerPhase_kRemove,
+                                view_id,
+                                self.input_state.pointer_x,
+                                self.input_state.pointer_y,
+                                self.input_state.buttons,
+                                FlutterPointerSignalKind_kFlutterPointerSignalKindNone,
+                                0.0,
+                                0.0,
+                            );
+                            engine.send_pointer_event(&remove_event);
+                        }
+                        if self.input_state.current_view_id == Some(view_id) {
+                            self.input_state.current_view_id = None;
+                        }
+                    } else {
+                        tracing::debug!(
+                            "Suppressing spurious pointer Leave on parent view_id={} because active grab popup exists",
+                            view_id
                         );
-                        engine.send_pointer_event(&remove_event);
-                    }
-                    if self.input_state.current_view_id == Some(view_id) {
-                        self.input_state.current_view_id = None;
                     }
                 }
                 Motion { .. } => {
@@ -918,7 +1740,8 @@ impl PointerHandler for WaylandState {
                         engine.send_pointer_event(&motion_event);
                     }
                 }
-                Press { button, .. } => {
+                Press { button, serial, .. } => {
+                    self.last_pointer_button_serial = Some(serial);
                     self.input_state.pointer_x = phys_x;
                     self.input_state.pointer_y = phys_y;
                     self.input_state
@@ -938,7 +1761,8 @@ impl PointerHandler for WaylandState {
                         engine.send_pointer_event(&down_event);
                     }
                 }
-                Release { button, .. } => {
+                Release { button, serial, .. } => {
+                    self.last_pointer_button_serial = Some(serial);
                     self.input_state.pointer_x = phys_x;
                     self.input_state.pointer_y = phys_y;
                     self.input_state
@@ -995,7 +1819,7 @@ impl KeyboardHandler for WaylandState {
     ) {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(surface) {
             self.input_state.keyboard_focused_view_id = Some(view_id);
-            tracing::debug!("Keyboard focus enter view_id={}", view_id);
+            tracing::info!("Keyboard focus enter view_id={}", view_id);
         }
     }
 
@@ -1010,7 +1834,7 @@ impl KeyboardHandler for WaylandState {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(surface) {
             if self.input_state.keyboard_focused_view_id == Some(view_id) {
                 self.input_state.keyboard_focused_view_id = None;
-                tracing::debug!("Keyboard focus leave view_id={}", view_id);
+                tracing::info!("Keyboard focus leave view_id={}", view_id);
             }
         }
     }
@@ -1020,9 +1844,16 @@ impl KeyboardHandler for WaylandState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
-        _serial: u32,
+        serial: u32,
         event: KeyEvent,
     ) {
+        self.last_keyboard_serial = Some(serial);
+        tracing::info!(
+            "press_key raw_code={} keysym={:#x} utf8={:?}",
+            event.raw_code,
+            event.keysym.raw(),
+            event.utf8
+        );
         if let Some(engine) = &self.engine {
             let c_char = event.utf8.as_ref().and_then(|s| std::ffi::CString::new(s.as_str()).ok());
             let char_ptr = c_char.as_ref().map(|c| c.as_ptr());
@@ -1033,7 +1864,9 @@ impl KeyboardHandler for WaylandState {
                 char_ptr,
             );
             engine.send_key_event(&key_event);
+            self.send_raw_key_event("keydown", event.raw_code, event.keysym.raw(), event.utf8.as_ref());
         }
+        self.handle_text_input_key(event.keysym.raw(), event.utf8.as_ref());
     }
 
     fn repeat_key(
@@ -1044,17 +1877,7 @@ impl KeyboardHandler for WaylandState {
         _serial: u32,
         event: KeyEvent,
     ) {
-        if let Some(engine) = &self.engine {
-            let c_char = event.utf8.as_ref().and_then(|s| std::ffi::CString::new(s.as_str()).ok());
-            let char_ptr = c_char.as_ref().map(|c| c.as_ptr());
-            let key_event = InputState::make_key_event(
-                FlutterKeyEventType_kFlutterKeyEventTypeRepeat,
-                event.raw_code,
-                event.keysym.raw(),
-                char_ptr,
-            );
-            engine.send_key_event(&key_event);
-        }
+        self.on_key_repeat(event);
     }
 
     fn release_key(
@@ -1073,6 +1896,7 @@ impl KeyboardHandler for WaylandState {
                 None,
             );
             engine.send_key_event(&key_event);
+            self.send_raw_key_event("keyup", event.raw_code, event.keysym.raw(), None);
         }
     }
 
@@ -1082,10 +1906,11 @@ impl KeyboardHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _modifiers: Modifiers,
+        modifiers: Modifiers,
         _raw_modifiers: RawModifiers,
         _layout: u32,
     ) {
+        self.current_modifiers = modifiers;
     }
 }
 
@@ -1131,8 +1956,9 @@ impl LayerShellHandler for WaylandState {
             is_initial
         );
 
-        let surface = self.surfaces.get(view_id).unwrap();
-        let ManagedSurface::Layer(state) = surface;
+        let Some(ManagedSurface::Layer(state)) = self.surfaces.get(view_id) else {
+            return;
+        };
         let (w, h, scale) = (state.width, state.height, state.scale);
         let wl_surf = state.layer_surface.wl_surface().clone();
 
@@ -1193,6 +2019,227 @@ impl LayerShellHandler for WaylandState {
             }
             self.render_backend.destroy_surface(view_id);
             self.surfaces.remove(view_id);
+        }
+    }
+}
+
+impl WindowHandler for WaylandState {
+    fn request_close(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        window: &Window,
+    ) {
+        if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(window.wl_surface()) {
+            tracing::info!("Window close requested for view_id={}", view_id);
+            if let Some(engine) = &self.engine {
+                let encoded = StandardMethodCodec::encode_method_call(
+                    "windowCloseRequested",
+                    &Value::Int(view_id),
+                );
+                engine.send_platform_message("shellhost", &encoded);
+            }
+        }
+    }
+
+    fn configure(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        window: &Window,
+        configure: WindowConfigure,
+        _serial: u32,
+    ) {
+        let (view_id, is_initial) = {
+            let Some((id, ManagedSurface::Window(state))) =
+                self.surfaces.find_by_wl_surface_mut(window.wl_surface())
+            else {
+                return;
+            };
+
+            let conf_w = match configure.new_size.0 {
+                Some(w) => w.get(),
+                None => state.width,
+            };
+            let conf_h = match configure.new_size.1 {
+                Some(h) => h.get(),
+                None => state.height,
+            };
+
+            state.width = conf_w;
+            state.height = conf_h;
+
+            let is_init = !state.configured;
+            state.configured = true;
+            (id, is_init)
+        };
+
+        tracing::info!(
+            "Window surface configure view_id={} new_size={:?} is_initial={}",
+            view_id,
+            configure.new_size,
+            is_initial
+        );
+
+        let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) else {
+            return;
+        };
+        let (w, h, scale) = (state.width, state.height, state.scale);
+        let wl_surf = state.window.wl_surface().clone();
+
+        if let Some(vp) = &state.viewport {
+            if w > 0 && h > 0 {
+                vp.set_destination(w as i32, h as i32);
+            }
+        } else if self.fractional_scale_manager.is_none() {
+            wl_surf.set_buffer_scale(scale.round() as i32);
+        }
+
+        if is_initial {
+            if let Err(e) = self.render_backend.create_surface(view_id, &wl_surf, w, h, scale) {
+                tracing::error!("Failed to create render surface for window view {}: {}", view_id, e);
+                return;
+            }
+
+            if let Some(engine) = &self.engine {
+                let phys_w = ((w as f64) * scale).round() as usize;
+                let phys_h = ((h as f64) * scale).round() as usize;
+
+                if let Err(e) = engine.add_view(view_id, phys_w, phys_h, scale) {
+                    tracing::error!("FlutterEngineAddView error for window view {}: {}", view_id, e);
+                } else {
+                    engine.send_window_metrics(view_id, phys_w, phys_h, scale);
+                }
+
+                if let Some(ManagedSurface::Window(st)) = self.surfaces.get_mut(view_id) {
+                    if let Some(reply_handle) = st.pending_reply_handle.take() {
+                        let reply = StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
+                        engine.send_platform_message_response(
+                            reply_handle as *const FlutterPlatformMessageResponseHandle,
+                            &reply,
+                        );
+                    }
+                }
+            }
+        } else {
+            let _ = self.render_backend.resize_surface(view_id, w, h, scale);
+            if let Some(engine) = &self.engine {
+                let phys_w = ((w as f64) * scale).round() as usize;
+                let phys_h = ((h as f64) * scale).round() as usize;
+                engine.send_window_metrics(view_id, phys_w, phys_h, scale);
+            }
+        }
+    }
+}
+
+impl PopupHandler for WaylandState {
+    fn configure(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        popup: &Popup,
+        config: PopupConfigure,
+    ) {
+        let (view_id, is_initial) = {
+            let Some((id, ManagedSurface::Popup(state))) =
+                self.surfaces.find_by_wl_surface_mut(popup.wl_surface())
+            else {
+                return;
+            };
+
+            let conf_w = if config.width > 0 {
+                config.width as u32
+            } else {
+                state.width
+            };
+            let conf_h = if config.height > 0 {
+                config.height as u32
+            } else {
+                state.height
+            };
+
+            state.width = conf_w;
+            state.height = conf_h;
+
+            let is_init = !state.configured;
+            state.configured = true;
+            (id, is_init)
+        };
+
+        tracing::info!(
+            "Popup surface configure view_id={} size=({}x{}) position={:?} is_initial={}",
+            view_id,
+            config.width,
+            config.height,
+            config.position,
+            is_initial
+        );
+
+        let Some(ManagedSurface::Popup(state)) = self.surfaces.get(view_id) else {
+            return;
+        };
+        let (w, h, scale) = (state.width, state.height, state.scale);
+        let wl_surf = state.popup.wl_surface().clone();
+
+        if let Some(vp) = &state.viewport {
+            if w > 0 && h > 0 {
+                vp.set_destination(w as i32, h as i32);
+            }
+        } else if self.fractional_scale_manager.is_none() {
+            wl_surf.set_buffer_scale(scale.round() as i32);
+        }
+
+        if is_initial {
+            if let Err(e) = self.render_backend.create_surface(view_id, &wl_surf, w, h, scale) {
+                tracing::error!("Failed to create render surface for popup view {}: {}", view_id, e);
+                return;
+            }
+
+            if let Some(engine) = &self.engine {
+                let phys_w = ((w as f64) * scale).round() as usize;
+                let phys_h = ((h as f64) * scale).round() as usize;
+
+                if let Err(e) = engine.add_view(view_id, phys_w, phys_h, scale) {
+                    tracing::error!("FlutterEngineAddView error for popup view {}: {}", view_id, e);
+                } else {
+                    engine.send_window_metrics(view_id, phys_w, phys_h, scale);
+                }
+
+                if let Some(ManagedSurface::Popup(st)) = self.surfaces.get_mut(view_id) {
+                    if let Some(reply_handle) = st.pending_reply_handle.take() {
+                        let reply = StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
+                        engine.send_platform_message_response(
+                            reply_handle as *const FlutterPlatformMessageResponseHandle,
+                            &reply,
+                        );
+                    }
+                }
+            }
+        } else {
+            let _ = self.render_backend.resize_surface(view_id, w, h, scale);
+            if let Some(engine) = &self.engine {
+                let phys_w = ((w as f64) * scale).round() as usize;
+                let phys_h = ((h as f64) * scale).round() as usize;
+                engine.send_window_metrics(view_id, phys_w, phys_h, scale);
+            }
+        }
+    }
+
+    fn done(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        popup: &Popup,
+    ) {
+        if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(popup.wl_surface()) {
+            tracing::info!("Popup done (dismissed) for view_id={}", view_id);
+            if let Some(engine) = &self.engine {
+                let encoded = StandardMethodCodec::encode_method_call(
+                    "windowCloseRequested",
+                    &Value::Int(view_id),
+                );
+                engine.send_platform_message("shellhost", &encoded);
+            }
         }
     }
 }
