@@ -100,6 +100,14 @@ impl InstanceLock {
     }
 }
 
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        if let Ok(p) = lock_path(&self.display) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// RAII wrapper for the IPC Unix domain socket.
 pub struct InstanceSocket {
     pub listener: UnixListener,
