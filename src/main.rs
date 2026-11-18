@@ -4,6 +4,7 @@ pub mod constants;
 pub mod engine;
 pub mod env;
 pub mod input;
+pub mod ipc;
 pub mod logging;
 pub mod outputs;
 pub mod render;
@@ -218,13 +219,13 @@ fn run_command(command: Commands) -> Result<(), String> {
         Commands::Help { .. } => unreachable!(),
 
         Commands::Reload(_) => {
-            crate::logging::info("Reload requested", Some("instance"), None);
-            Ok(())
+            let display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            crate::ipc::client_reload(&display)
         }
 
         Commands::Stop(_) => {
-            crate::logging::info("Stop requested", Some("instance"), None);
-            Ok(())
+            let display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            crate::ipc::client_stop(&display)
         }
 
         Commands::Build(args) => {
@@ -290,6 +291,10 @@ fn run_command(command: Commands) -> Result<(), String> {
                     std::process::exit(1);
                 }
             };
+
+            let wayland_display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            let lock = crate::ipc::InstanceLock::acquire(&wayland_display)?;
+            let instance_socket = crate::ipc::InstanceSocket::bind(&wayland_display)?;
 
             let path = &validated.path;
             let resolved_mode = validated.mode;
@@ -437,6 +442,56 @@ fn run_command(command: Commands) -> Result<(), String> {
                 .insert(event_loop.handle())
                 .map_err(|e| format!("Failed to insert wayland source: {}", e))?;
 
+            // IPC server event source
+            let listener_source = calloop::generic::Generic::new(
+                instance_socket
+                    .listener
+                    .try_clone()
+                    .map_err(|e| format!("Failed to clone IPC socket listener: {}", e))?,
+                calloop::Interest::READ,
+                calloop::Mode::Level,
+            );
+            event_loop
+                .handle()
+                .insert_source(listener_source, |_readiness, listener, state| {
+                    while let Ok((stream, _)) = listener.accept() {
+                        crate::ipc::handle_client_connection(stream, |action| match action {
+                            "stop" => {
+                                state.shutdown();
+                                Ok(())
+                            }
+                            "reload" => {
+                                // Reload logic hooked in milestone 5
+                                Ok(())
+                            }
+                            _ => Err("Unknown action".to_string()),
+                        });
+                    }
+                    Ok(calloop::PostAction::Continue)
+                })
+                .map_err(|e| format!("Failed to insert IPC source: {}", e))?;
+
+            // Signal handler source for SIGINT and SIGTERM
+            use calloop::signals::{Signal, Signals};
+            let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM])
+                .map_err(|e| format!("Failed to create signal source: {}", e))?;
+            event_loop
+                .handle()
+                .insert_source(signals, |event, _metadata, state| {
+                    let sig_name = match event.signal() {
+                        Signal::SIGINT => "SIGINT",
+                        Signal::SIGTERM => "SIGTERM",
+                        _ => "SIGNAL",
+                    };
+                    crate::logging::info(
+                        "Shutdown signal received",
+                        Some("instance"),
+                        Some(sig_name),
+                    );
+                    state.shutdown();
+                })
+                .map_err(|e| format!("Failed to insert signal source: {}", e))?;
+
             // Stable Box for WaylandState
             let mut state = Box::new(WaylandState::new(
                 conn,
@@ -546,6 +601,10 @@ fn run_command(command: Commands) -> Result<(), String> {
                     .dispatch(next_delay, &mut *state)
                     .map_err(|e| format!("Event loop dispatch error: {}", e))?;
             }
+
+            state.shutdown();
+            drop(instance_socket);
+            drop(lock);
 
             Ok(())
         }

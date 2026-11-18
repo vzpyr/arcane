@@ -199,6 +199,10 @@ impl SurfaceManager {
         self.surfaces.is_empty()
     }
 
+    pub fn clear(&mut self) {
+        self.surfaces.clear();
+    }
+
     pub fn find_by_wl_surface(&self, wl_surface: &WlSurface) -> Option<(i64, &ManagedSurface)> {
         for (&view_id, surface) in &self.surfaces {
             if surface.wl_surface() == wl_surface {

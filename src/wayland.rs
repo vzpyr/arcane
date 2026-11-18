@@ -140,6 +140,15 @@ impl WaylandState {
         }
     }
 
+    pub fn shutdown(&mut self) {
+        crate::logging::info("Shutting down instance", Some("instance"), None);
+        self.surfaces.clear();
+        if let Some(engine) = self.engine.take() {
+            drop(engine);
+        }
+        self.exit = true;
+    }
+
     pub fn handle_scale_changed(&mut self, view_id: i64, new_scale: f64) {
         if let Some(surface) = self.surfaces.get_mut(view_id) {
             let (old_scale, width, height) = match surface {
