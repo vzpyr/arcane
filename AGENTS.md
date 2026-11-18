@@ -26,7 +26,14 @@ shellhost/
 ├── engine.json               # Pinned Flutter engine commit hash, URLs, and checksums
 ├── .engine/                  # Local engine artifacts (libflutter_engine.so, headers, icudtl.dat)
 ├── src/
-│   ├── main.rs               # CLI commands (run, build, fetch-engine), Calloop loop, engine bootstrap
+│   ├── main.rs               # CLI commands (run, build, reload, stop), Calloop loop, engine bootstrap
+│   ├── cli.rs                # CLI parser, generated help, option definitions
+│   ├── validation.rs         # Validation layer for paths, environment, SDK, bundles
+│   ├── builder.rs            # AOT bundle builder, atomic swap, temp directory
+│   ├── manifest.rs           # AOT bundle manifest.json schema and validation
+│   ├── ipc.rs                # Single-instance mutual exclusion, Unix socket server/client
+│   ├── reload.rs             # JIT hot-reload (VM service) and AOT engine reload
+│   ├── watcher.rs            # Inotify-based file watcher with debouncing
 │   ├── engine.rs             # Flutter C Embedder API wrapper, TaskRunnerState, AOT lifecycle
 │   ├── wayland.rs            # SCTK state handlers, registry, seat, fractional scale, viewporter
 │   ├── surfaces.rs           # SurfaceManager: tracks LayerSurface, WindowSurface, PopupSurface
@@ -128,7 +135,7 @@ cargo run -- run examples/spike
 cargo run -- run examples/spike --renderer software
 
 # Build AOT release bundle
-cargo run -- build examples/spike -o dist/spike
+cargo run -- build examples/spike dist/spike
 
 # Run built AOT bundle
 cargo run -- run dist/spike

@@ -56,6 +56,9 @@ pub fn get_xdg_runtime_dir() -> Option<String> {
 /// Pinned engine revision hash baked in at compile time from engine.json via build.rs.
 pub const PINNED_ENGINE_REVISION: &str = env!("SHELLHOST_PINNED_ENGINE_REVISION");
 
+/// Package version baked in at compile time from Cargo.toml.
+pub const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Path to the engine directory populated by build.rs, baked in at compile time.
 /// This deterministic path does not depend on the runtime current working directory.
 pub const COMPILED_ENGINE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.engine");
