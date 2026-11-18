@@ -27,7 +27,7 @@ impl Level {
     }
 }
 
-static MAX_LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
+static MAX_LEVEL: AtomicU8 = AtomicU8::new(Level::Warn as u8);
 
 /// Strips ANSI escape codes and unprintable control characters from input.
 pub fn strip_ansi(input: &str) -> String {
@@ -208,9 +208,9 @@ pub fn init(verbose: bool, debug: bool) {
     let max = if debug {
         Level::Trace
     } else if verbose {
-        Level::Debug
-    } else {
         Level::Info
+    } else {
+        Level::Warn
     };
     MAX_LEVEL.store(max as u8, Ordering::SeqCst);
 
@@ -414,5 +414,24 @@ mod tests {
         assert!(Level::Warn < Level::Info);
         assert!(Level::Info < Level::Debug);
         assert!(Level::Debug < Level::Trace);
+    }
+
+    #[test]
+    fn test_level_filtering_defaults_and_flags() {
+        // Default: Warn (Error and Warn only)
+        init(false, false);
+        assert_eq!(get_max_level(), Level::Warn);
+
+        // Verbose: Info (adds Info)
+        init(true, false);
+        assert_eq!(get_max_level(), Level::Info);
+
+        // Debug: Trace (adds Debug and Trace)
+        init(false, true);
+        assert_eq!(get_max_level(), Level::Trace);
+
+        // Both: Debug wins -> Trace
+        init(true, true);
+        assert_eq!(get_max_level(), Level::Trace);
     }
 }
