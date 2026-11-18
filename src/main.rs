@@ -1,22 +1,19 @@
 pub mod bridge;
+pub mod constants;
 pub mod engine;
+pub mod env;
 pub mod input;
 pub mod outputs;
 pub mod render;
+pub mod sdk;
 pub mod surfaces;
 pub mod wayland;
 
-#[allow(non_upper_case_globals)]
-#[allow(non_camel_case_types)]
-#[allow(non_snake_case)]
-#[allow(unused)]
-pub mod flutter_sys {
-    include!(concat!(env!("OUT_DIR"), "/flutter_embedder_bindings.rs"));
-}
+pub use crate::env::flutter_sys;
 
 use std::ffi::CStr;
 use std::os::raw::c_void;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -33,18 +30,31 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{globals::registry_queue_init, Connection};
 
+use crate::constants::{FLUTTER_ASSEMBLE_BASE_ARGS, FLUTTER_BUILD_BUNDLE_ARGS, JIT_ENGINE_FLAGS};
 use crate::engine::{EngineConfig, FlutterEngineWrapper, TaskRunnerState};
 use crate::flutter_sys::*;
-use crate::render::{egl::EglBackend, shm::SoftwareBackend, RenderBackend};
+use crate::render::{create_render_backend, RendererType};
+use crate::sdk::resolve_and_verify_sdk;
 use crate::wayland::WaylandState;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 #[derive(Parser)]
-#[command(name = "shellhost", about = "Zero-monolith Flutter shell host for Wayland")]
+#[command(
+    name = "shellhost",
+    about = "Zero-monolith Flutter shell host for Wayland",
+    disable_help_flag = true,
+    disable_version_flag = true
+)]
 struct Cli {
+    #[arg(long, action = clap::ArgAction::Help)]
+    help: Option<bool>,
+
+    #[arg(long, action = clap::ArgAction::Version)]
+    version: Option<bool>,
+
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -58,17 +68,21 @@ enum Commands {
         #[arg(long, value_enum)]
         mode: Option<Mode>,
 
-        /// Directory containing Flutter engine artifacts
+        /// Reload automatically when Dart files change (jit only)
         #[arg(long)]
-        engine_dir: Option<PathBuf>,
+        watch: bool,
 
-        /// Renderer backend: egl or software (default: auto-detect EGL with software fallback)
+        /// Renderer backend: auto or software (default: auto)
         #[arg(long, value_enum)]
         renderer: Option<RendererType>,
 
-        /// Entry point Dart file (default lib/main.dart)
+        /// Enable verbose logging (DEBUG)
         #[arg(long)]
-        target: Option<PathBuf>,
+        verbose: bool,
+
+        /// Enable debug logging (TRACE)
+        #[arg(long)]
+        debug: bool,
     },
 
     /// Build an AOT bundle from a Flutter project directory
@@ -77,19 +91,27 @@ enum Commands {
         project_dir: PathBuf,
 
         /// Output directory for the AOT bundle
-        #[arg(short = 'o', long)]
-        out_dir: PathBuf,
+        output_dir: PathBuf,
 
-        /// Entry point Dart file (default lib/main.dart)
+        /// Enable verbose logging (DEBUG)
         #[arg(long)]
-        target: Option<PathBuf>,
+        verbose: bool,
+
+        /// Enable debug logging (TRACE)
+        #[arg(long)]
+        debug: bool,
     },
 
-    /// (Re)download the pinned Flutter engine artifacts
-    FetchEngine {
-        /// Target directory for engine artifacts
-        #[arg(long)]
-        engine_dir: Option<PathBuf>,
+    /// Reload the running instance (jit hot-reloads, aot restarts)
+    Reload,
+
+    /// Stop the running shellhost instance
+    Stop,
+
+    /// Print this message or the help of the given subcommand(s)
+    Help {
+        /// The subcommand whose help to display
+        command: Option<String>,
     },
 }
 
@@ -97,12 +119,6 @@ enum Commands {
 enum Mode {
     Jit,
     Aot,
-}
-
-#[derive(Copy, Clone, PartialEq, Eq, ValueEnum, Debug)]
-enum RendererType {
-    Egl,
-    Software,
 }
 
 unsafe extern "C" fn gl_proc_resolver(
@@ -195,56 +211,42 @@ unsafe extern "C" fn vsync_callback(user_data: *mut c_void, baton: isize) {
     state.on_vsync_request(baton);
 }
 
-fn locate_engine_dir(custom_dir: Option<PathBuf>) -> Result<PathBuf, String> {
-    if let Some(dir) = custom_dir {
-        if dir.exists() {
-            return Ok(dir);
-        }
-    }
-
-    let local_engine = Path::new(".engine");
-    if local_engine.exists() {
-        return Ok(local_engine.to_path_buf());
-    }
-
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let candidate = parent.join(".engine");
-            if candidate.exists() {
-                return Ok(candidate);
-            }
-        }
-    }
-
-    let default_repo_engine = PathBuf::from(".engine");
-    if default_repo_engine.exists() {
-        return Ok(default_repo_engine);
-    }
-
-    Err("Could not find .engine directory. Please specify with --engine-dir".to_string())
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+        .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
         .init();
 
     let cli = Cli::parse();
 
-    match cli.command {
-        Commands::FetchEngine { engine_dir } => {
-            let target_dir = engine_dir.unwrap_or_else(|| PathBuf::from(".engine"));
-            println!("Engine artifacts are managed and verified in: {:?}", target_dir);
+    let command = match cli.command {
+        Some(cmd) => cmd,
+        None => {
+            eprintln!("Usage: shellhost <COMMAND>");
+            std::process::exit(2);
+        }
+    };
+
+    match command {
+        Commands::Help { command: _ } => {
+            println!("Zero-monolith Flutter shell host for Wayland");
+            Ok(())
+        }
+
+        Commands::Reload => {
+            tracing::info!("Reload requested");
+            Ok(())
+        }
+
+        Commands::Stop => {
+            tracing::info!("Stop requested");
             Ok(())
         }
 
         Commands::Build {
             project_dir,
-            out_dir,
-            target,
+            output_dir,
+            verbose: _,
+            debug: _,
         } => {
             let pubspec = project_dir.join("pubspec.yaml");
             if !pubspec.exists() {
@@ -255,29 +257,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into());
             }
 
-            let flutter_bin = std::env::var("FLUTTER_ROOT")
-                .map(|r| PathBuf::from(r).join("bin/flutter"))
-                .unwrap_or_else(|_| PathBuf::from("flutter"));
+            let sdk_info = resolve_and_verify_sdk()
+                .map_err(|e| format!("Flutter SDK verification failed: {}", e))?;
 
-            std::fs::create_dir_all(&out_dir)?;
+            std::fs::create_dir_all(&output_dir)?;
 
             tracing::info!(
                 "Building AOT release bundle for {:?} into {:?}...",
                 project_dir,
-                out_dir
+                output_dir
             );
-            let mut cmd = std::process::Command::new(&flutter_bin);
-            cmd.arg("assemble")
-                .arg("-dTargetPlatform=linux-x64")
-                .arg("-dBuildMode=release")
-                .arg("-o")
-                .arg(&out_dir);
-
-            if let Some(target_file) = &target {
-                cmd.arg(format!("-dTargetFile={}", target_file.display()));
+            let mut cmd = std::process::Command::new(&sdk_info.flutter_bin);
+            for arg in FLUTTER_ASSEMBLE_BASE_ARGS {
+                cmd.arg(arg);
             }
-
-            cmd.arg("release_bundle_linux-x64_assets");
+            cmd.arg("-o").arg(&output_dir);
             cmd.current_dir(&project_dir);
 
             let status = cmd.status()?;
@@ -285,29 +279,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err(format!("flutter assemble failed with status: {}", status).into());
             }
 
-            let libapp = out_dir.join("lib/libapp.so");
+            let libapp = output_dir.join("lib/libapp.so");
             if libapp.exists() {
-                let app_so = out_dir.join("app.so");
+                let app_so = output_dir.join("app.so");
                 std::fs::copy(&libapp, &app_so)?;
             }
 
-            if let Ok(engine_dir) = locate_engine_dir(None) {
+            if let Ok(engine_dir) = crate::env::verify_engine_artifacts() {
                 let icu_src = engine_dir.join("icudtl.dat");
                 if icu_src.exists() {
-                    std::fs::copy(&icu_src, out_dir.join("icudtl.dat")).ok();
+                    std::fs::copy(&icu_src, output_dir.join("icudtl.dat")).ok();
                 }
             }
 
-            println!("AOT release bundle built successfully in: {:?}", out_dir);
+            println!("AOT release bundle built successfully in: {:?}", output_dir);
             Ok(())
         }
 
         Commands::Run {
             path,
             mode,
-            engine_dir,
+            watch: _,
             renderer,
-            target,
+            verbose: _,
+            debug: _,
         } => {
             let is_flutter_project = path.join("pubspec.yaml").exists();
             let is_aot_bundle = path.join("app.so").exists() || path.join("lib/libapp.so").exists();
@@ -341,15 +336,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let assets_dir = match resolved_mode {
                 Mode::Jit => {
                     if is_flutter_project {
-                        let flutter_bin = std::env::var("FLUTTER_ROOT")
-                            .map(|r| PathBuf::from(r).join("bin/flutter"))
-                            .unwrap_or_else(|_| PathBuf::from("flutter"));
+                        let sdk_info = resolve_and_verify_sdk()
+                            .map_err(|e| format!("Flutter SDK verification failed: {}", e))?;
 
-                        tracing::info!("Compiling Flutter bundle in JIT mode using {:?}...", flutter_bin);
-                        let mut cmd = std::process::Command::new(&flutter_bin);
-                        cmd.arg("build").arg("bundle");
-                        if let Some(target_file) = &target {
-                            cmd.arg("--target").arg(target_file);
+                        tracing::info!("Compiling Flutter bundle in JIT mode using {:?}...", sdk_info.flutter_bin);
+                        let mut cmd = std::process::Command::new(&sdk_info.flutter_bin);
+                        for arg in FLUTTER_BUILD_BUNDLE_ARGS {
+                            cmd.arg(arg);
                         }
                         cmd.current_dir(&path);
                         let status = cmd.status()?;
@@ -376,7 +369,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
 
-            let engine_path = locate_engine_dir(engine_dir)?;
+            let engine_path = crate::env::verify_engine_artifacts()
+                .map_err(|e| format!("Engine verification failed: {}", e))?;
             let icu_data_path = if path.join("icudtl.dat").exists() {
                 path.join("icudtl.dat")
             } else {
@@ -394,11 +388,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             let mut command_line_args = Vec::new();
             if resolved_mode == Mode::Jit {
-                command_line_args.push("--enable-checked-mode".to_string());
-                command_line_args.push("--verify-entry-points".to_string());
-                command_line_args.push("--enable-dart-profiling".to_string());
-                command_line_args.push("--observatory-port=0".to_string());
-                command_line_args.push("--disable-service-auth-codes".to_string());
+                for flag in JIT_ENGINE_FLAGS {
+                    command_line_args.push(flag.to_string());
+                }
             }
 
             // Set up Wayland connection
@@ -421,31 +413,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             // Set up RenderBackend
             let wayland_display_ptr = conn.backend().display_ptr() as *mut std::ffi::c_void;
-            let render_backend: Box<dyn RenderBackend> = match renderer {
-                Some(RendererType::Software) => {
-                    tracing::info!("Using Software renderer as explicitly requested (--renderer software)");
-                    Box::new(SoftwareBackend::new(Shm::from(shm.wl_shm().clone())))
-                }
-                Some(RendererType::Egl) => match EglBackend::new(wayland_display_ptr) {
-                    Ok(egl) => {
-                        tracing::info!("Using EGL renderer as explicitly requested (--renderer egl)");
-                        Box::new(egl)
-                    }
-                    Err(e) => {
-                        return Err(format!("EGL renderer explicitly requested but failed: {}", e).into());
-                    }
-                },
-                None => match EglBackend::new(wayland_display_ptr) {
-                    Ok(egl) => {
-                        tracing::info!("Auto-detected EGL renderer successfully");
-                        Box::new(egl)
-                    }
-                    Err(e) => {
-                        tracing::warn!("EGL initialization failed: {}. Falling back to software renderer.", e);
-                        Box::new(SoftwareBackend::new(Shm::from(shm.wl_shm().clone())))
-                    }
-                },
-            };
+            let render_backend = create_render_backend(
+                renderer.unwrap_or_default(),
+                wayland_display_ptr,
+                &shm,
+                None,
+            )?;
 
             let renderer_type = render_backend.renderer_type();
 

@@ -97,6 +97,7 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", engine_dir.display());
     println!("cargo:rustc-link-lib=dylib=flutter_engine");
     println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN,-rpath,{}", engine_dir.display());
+    println!("cargo:rustc-env=SHELLHOST_PINNED_ENGINE_REVISION={}", config.engine_hash);
     println!("cargo:rerun-if-changed=engine.json");
     println!("cargo:rerun-if-changed={}", header_path.display());
 }

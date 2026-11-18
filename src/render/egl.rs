@@ -64,10 +64,6 @@ pub struct EglBackend {
 
 impl EglBackend {
     pub fn new(wayland_display_ptr: *mut std::ffi::c_void) -> Result<Self, String> {
-        if std::env::var("SHELLHOST_TEST_EGL_FAIL").is_ok() {
-            return Err("Simulated EGL initialization failure for testing fallback".to_string());
-        }
-
         let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
             .map_err(|e| format!("Failed to dynamically load EGL 1.5: {:?}", e))?;
 
