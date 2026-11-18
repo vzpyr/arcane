@@ -12,16 +12,7 @@ This document is the single source of truth for AI agents and human contributors
 1. **Zero Monolith:** The Rust host knows **nothing** of desktop shell widgets (bars, app launchers, system trays, battery monitors, notifications) or desktop protocols (MPRIS, PulseAudio/PipeWire, NetworkManager, brightness, etc.). All desktop shell logic lives entirely in Dart/Flutter.
 2. **Single Engine & VM, Multiple Views:** Exactly **one** Flutter Engine instance and one Dart VM instance drive all native Wayland surfaces simultaneously using Flutter's multi-view embedder API (`FlutterEngineAddView`, `FlutterEngineRemoveView`).
 3. **Single-Threaded Event Loop:** All event dispatching, task execution, Wayland communication, and rendering coordination are driven on a single thread using [`calloop`](https://docs.rs/calloop). Engine tasks wake the event loop via Calloop's ping mechanism (`calloop::ping`).
-4. **Strict Protocol Whitelist:** The Rust host communicates only via standard, minimal Wayland protocols:
-   - `wl_compositor`
-   - `wl_output`
-   - `wl_seat` (pointer, keyboard)
-   - `wl_shm`
-   - `zwlr_layer_shell_v1`
-   - `xdg_shell` (xdg_wm_base, xdg_toplevel, xdg_popup, xdg_positioner)
-   - `zxdg_decoration_manager_v1`
-   - `wp_fractional_scale_manager_v1`
-   - `wp_viewporter`
+4. **Sanctioned Protocol Scope:** The Rust host communicates only via standard, minimal Wayland protocols for windowing, surfaces, and seat input (e.g., `wl_compositor`, `wl_output`, `wl_seat`, `wl_shm`, `zwlr_layer_shell_v1`, `xdg_shell`, `zxdg_decoration_manager_v1`, `wp_fractional_scale_manager_v1`, `wp_viewporter`). Additional core Wayland windowing protocols (such as session lock, screencopy, activation, or cursor shape) may be integrated as needed, but desktop services and widget logic remain strictly in Dart.
 5. **Interactive Testing Constraint:** **NEVER** simulate cursor movements or dispatch Hyprland actions (`hyprctl dispatch movecursor`, etc.) automatically during interactive tests. Always prompt the user with clear instructions for what to test on screen.
 
 ---
