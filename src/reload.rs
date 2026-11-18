@@ -13,20 +13,34 @@ use crate::manifest::BundleManifest;
 use crate::surfaces::ManagedSurface;
 use crate::wayland::WaylandState;
 
-/// Triggers hot-reload on the Dart VM service via JSON-RPC over loopback HTTP.
-pub fn hot_reload_dart(vm_url: &str) -> Result<(), String> {
-    let base = vm_url.trim_end_matches('/');
+fn url_encode_component(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                out.push(b as char);
+            }
+            _ => {
+                use std::fmt::Write;
+                let _ = write!(out, "%{:02X}", b);
+            }
+        }
+    }
+    out
+}
 
-    let get_vm_body = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": "1",
-        "method": "getVM"
-    });
+/// Triggers hot-reload on the Dart VM service via GET request over loopback HTTP.
+pub fn hot_reload_dart(vm_url: &str, project_dir: &Path) -> Result<(), String> {
+    let base = if vm_url.ends_with('/') {
+        vm_url.to_string()
+    } else {
+        format!("{}/", vm_url)
+    };
 
-    let vm_resp_reader = ureq::post(base)
+    let get_vm_url = format!("{}getVM", base);
+    let vm_resp_reader = ureq::get(&get_vm_url)
         .timeout(Duration::from_secs(5))
-        .set("Content-Type", "application/json")
-        .send_string(&get_vm_body.to_string())
+        .call()
         .map_err(|e| format!("Failed to call getVM on Dart VM service: {}", e))?
         .into_reader();
 
@@ -39,19 +53,18 @@ pub fn hot_reload_dart(vm_url: &str) -> Result<(), String> {
         .and_then(|iso| iso["id"].as_str())
         .ok_or_else(|| "No isolate found in VM service response".to_string())?;
 
-    let reload_body = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": "2",
-        "method": "reloadSources",
-        "params": {
-            "isolateId": isolate_id
-        }
-    });
+    let kernel_blob = project_dir.join("build/flutter_assets/kernel_blob.bin");
+    let mut reload_url = format!("{}reloadSources?isolateId={}", base, url_encode_component(isolate_id));
+    if kernel_blob.exists() {
+        let abs_kernel = kernel_blob.canonicalize().unwrap_or(kernel_blob);
+        let kernel_uri = format!("file://{}", abs_kernel.display());
+        reload_url.push_str("&rootLibUri=");
+        reload_url.push_str(&url_encode_component(&kernel_uri));
+    }
 
-    let reload_resp_reader = ureq::post(base)
+    let reload_resp_reader = ureq::get(&reload_url)
         .timeout(Duration::from_secs(5))
-        .set("Content-Type", "application/json")
-        .send_string(&reload_body.to_string())
+        .call()
         .map_err(|e| format!("Failed to call reloadSources on Dart VM service: {}", e))?
         .into_reader();
 
@@ -99,7 +112,7 @@ pub fn trigger_jit_reload(project_dir: &Path, flutter_bin: &Path) -> Result<(), 
 
     // 2. Request VM service reload
     if let Some(url) = get_vm_service_url() {
-        hot_reload_dart(&url).inspect_err(|e| {
+        hot_reload_dart(&url, project_dir).inspect_err(|e| {
             crate::logging::error("VM service hot reload failed", Some("reload"), Some(e));
         })?;
     } else {
@@ -188,4 +201,18 @@ pub fn trigger_aot_reload(
     state.notify_outputs_changed();
     crate::logging::info("Reload finished", Some("instance"), None);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_url_encode_component() {
+        assert_eq!(url_encode_component("hello-world_123.test~"), "hello-world_123.test~");
+        assert_eq!(url_encode_component("isolates/12345"), "isolates/12345");
+        assert_eq!(url_encode_component("file:///path/to/kernel_blob.bin"), "file:///path/to/kernel_blob.bin");
+        assert_eq!(url_encode_component("path with spaces/file"), "path%20with%20spaces/file");
+        assert_eq!(url_encode_component("token=abc+123&foo"), "token%3Dabc%2B123%26foo");
+    }
 }
