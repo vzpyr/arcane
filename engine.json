@@ -1,0 +1,13 @@
+{
+  "engine_hash": "89c39edfdfae2949f6806e4a315c0c08522238b7",
+  "files": {
+    "embedder": {
+      "url": "https://storage.googleapis.com/flutter_infra_release/flutter/89c39edfdfae2949f6806e4a315c0c08522238b7/linux-x64/linux-x64-embedder.zip",
+      "sha256": "e84427cd4a660ffbb572e0b2b6c7f03bc2d21b9d95d75b6d71c382546698c093"
+    },
+    "artifacts": {
+      "url": "https://storage.googleapis.com/flutter_infra_release/flutter/89c39edfdfae2949f6806e4a315c0c08522238b7/linux-x64/artifacts.zip",
+      "sha256": "2b67cca37fd5b99ed15d2f0b831c7d62478ff77895f40f47ca864b14c6d421f6"
+    }
+  }
+}

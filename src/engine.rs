@@ -1,0 +1,343 @@
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::ffi::CString;
+use std::os::raw::c_void;
+use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
+
+use crate::flutter_sys::*;
+
+#[derive(Copy, Clone)]
+pub struct QueuedTask {
+    pub target_time: u64,
+    pub task: FlutterTask,
+}
+
+impl PartialEq for QueuedTask {
+    fn eq(&self, other: &Self) -> bool {
+        self.target_time == other.target_time
+    }
+}
+
+impl Eq for QueuedTask {}
+
+impl PartialOrd for QueuedTask {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for QueuedTask {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Reverse order for min-heap
+        other.target_time.cmp(&self.target_time)
+    }
+}
+
+pub struct TaskRunnerState {
+    pub main_thread_id: ThreadId,
+    pub tasks: Mutex<BinaryHeap<QueuedTask>>,
+    pub ping: calloop::ping::Ping,
+}
+
+impl TaskRunnerState {
+    pub fn new(ping: calloop::ping::Ping) -> Self {
+        Self {
+            main_thread_id: std::thread::current().id(),
+            tasks: Mutex::new(BinaryHeap::new()),
+            ping,
+        }
+    }
+
+    pub fn post_task(&self, task: FlutterTask, target_time: u64) {
+        {
+            let mut tasks = self.tasks.lock().unwrap();
+            tasks.push(QueuedTask { target_time, task });
+        }
+        self.ping.ping();
+    }
+
+    pub fn run_ready_tasks(&self, engine: FlutterEngine) -> Option<std::time::Duration> {
+        let now = unsafe { FlutterEngineGetCurrentTime() };
+        loop {
+            let next_task = {
+                let mut tasks = self.tasks.lock().unwrap();
+                if let Some(top) = tasks.peek() {
+                    if top.target_time <= now {
+                        tasks.pop()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+
+            if let Some(task) = next_task {
+                unsafe {
+                    FlutterEngineRunTask(engine, &task.task);
+                }
+            } else {
+                break;
+            }
+        }
+
+        let tasks = self.tasks.lock().unwrap();
+        if let Some(top) = tasks.peek() {
+            let current = unsafe { FlutterEngineGetCurrentTime() };
+            if top.target_time > current {
+                Some(std::time::Duration::from_nanos(top.target_time - current))
+            } else {
+                Some(std::time::Duration::ZERO)
+            }
+        } else {
+            None
+        }
+    }
+}
+
+unsafe extern "C" fn runs_task_on_current_thread(user_data: *mut c_void) -> bool {
+    let runner = &*(user_data as *const TaskRunnerState);
+    std::thread::current().id() == runner.main_thread_id
+}
+
+unsafe extern "C" fn post_task_callback(
+    task: FlutterTask,
+    target_time_nanos: u64,
+    user_data: *mut c_void,
+) {
+    let runner = &*(user_data as *const TaskRunnerState);
+    runner.post_task(task, target_time_nanos);
+}
+
+unsafe extern "C" fn add_view_callback(result: *const FlutterAddViewResult) {
+    if !result.is_null() {
+        tracing::debug!("FlutterAddView callback added={}", (*result).added);
+    }
+}
+
+unsafe extern "C" fn remove_view_callback(result: *const FlutterRemoveViewResult) {
+    if !result.is_null() {
+        tracing::debug!("FlutterRemoveView callback removed={}", (*result).removed);
+    }
+}
+
+pub struct EngineConfig {
+    pub assets_path: String,
+    pub icu_data_path: String,
+    pub command_line_args: Vec<String>,
+}
+
+pub struct FlutterEngineWrapper {
+    pub handle: FlutterEngine,
+    pub task_runner: Arc<TaskRunnerState>,
+}
+
+impl FlutterEngineWrapper {
+    pub fn new(
+        config: EngineConfig,
+        task_runner: Arc<TaskRunnerState>,
+        renderer_config: &FlutterRendererConfig,
+        compositor: &FlutterCompositor,
+        platform_message_callback: FlutterPlatformMessageCallback,
+        vsync_callback: VsyncCallback,
+        engine_user_data: *mut c_void,
+    ) -> Result<Self, String> {
+        let c_assets_path = CString::new(config.assets_path).unwrap();
+        let c_icu_path = CString::new(config.icu_data_path).unwrap();
+
+        let mut c_args: Vec<CString> = Vec::new();
+        c_args.push(CString::new("shellhost").unwrap());
+        for arg in config.command_line_args {
+            c_args.push(CString::new(arg).unwrap());
+        }
+        let c_arg_ptrs: Vec<*const std::os::raw::c_char> =
+            c_args.iter().map(|s| s.as_ptr()).collect();
+
+        let task_runner_desc = FlutterTaskRunnerDescription {
+            struct_size: std::mem::size_of::<FlutterTaskRunnerDescription>(),
+            user_data: Arc::as_ptr(&task_runner) as *mut c_void,
+            runs_task_on_current_thread_callback: Some(runs_task_on_current_thread),
+            post_task_callback: Some(post_task_callback),
+            identifier: 1,
+            destruction_callback: None,
+        };
+
+        let custom_task_runners = FlutterCustomTaskRunners {
+            struct_size: std::mem::size_of::<FlutterCustomTaskRunners>(),
+            platform_task_runner: &task_runner_desc,
+            render_task_runner: &task_runner_desc,
+            thread_priority_setter: None,
+            ui_task_runner: std::ptr::null(),
+        };
+
+        let project_args = FlutterProjectArgs {
+            struct_size: std::mem::size_of::<FlutterProjectArgs>(),
+            assets_path: c_assets_path.as_ptr(),
+            icu_data_path: c_icu_path.as_ptr(),
+            command_line_argc: c_arg_ptrs.len() as i32,
+            command_line_argv: c_arg_ptrs.as_ptr(),
+            platform_message_callback,
+            vsync_callback,
+            custom_task_runners: &custom_task_runners,
+            shutdown_dart_vm_when_done: true,
+            compositor,
+            dart_old_gen_heap_size: -1,
+            ..Default::default()
+        };
+
+        let mut engine_handle: FlutterEngine = std::ptr::null_mut();
+
+        let result = unsafe {
+            FlutterEngineInitialize(
+                FLUTTER_ENGINE_VERSION as usize,
+                renderer_config,
+                &project_args,
+                engine_user_data,
+                &mut engine_handle,
+            )
+        };
+
+        if result != FlutterEngineResult_kSuccess {
+            return Err(format!("FlutterEngineInitialize failed with code {}", result));
+        }
+
+        let run_res = unsafe { FlutterEngineRunInitialized(engine_handle) };
+        if run_res != FlutterEngineResult_kSuccess {
+            return Err(format!("FlutterEngineRunInitialized failed with code {}", run_res));
+        }
+
+        tracing::info!("Flutter engine initialized and running!");
+
+        Ok(Self {
+            handle: engine_handle,
+            task_runner,
+        })
+    }
+
+    pub fn add_view(
+        &self,
+        view_id: i64,
+        width: usize,
+        height: usize,
+        pixel_ratio: f64,
+    ) -> Result<(), String> {
+        let metrics = FlutterWindowMetricsEvent {
+            struct_size: std::mem::size_of::<FlutterWindowMetricsEvent>(),
+            width,
+            height,
+            pixel_ratio,
+            left: 0,
+            top: 0,
+            physical_view_inset_top: 0.0,
+            physical_view_inset_right: 0.0,
+            physical_view_inset_bottom: 0.0,
+            physical_view_inset_left: 0.0,
+            display_id: 0,
+            view_id,
+            has_constraints: false,
+            min_width_constraint: 0,
+            max_width_constraint: 0,
+            min_height_constraint: 0,
+            max_height_constraint: 0,
+        };
+
+        let info = FlutterAddViewInfo {
+            struct_size: std::mem::size_of::<FlutterAddViewInfo>(),
+            view_id,
+            view_metrics: &metrics,
+            user_data: std::ptr::null_mut(),
+            add_view_callback: Some(add_view_callback),
+        };
+
+        let res = unsafe { FlutterEngineAddView(self.handle, &info) };
+        if res == FlutterEngineResult_kSuccess {
+            Ok(())
+        } else {
+            Err(format!("FlutterEngineAddView failed with code {}", res))
+        }
+    }
+
+    pub fn remove_view(&self, view_id: i64) {
+        let info = FlutterRemoveViewInfo {
+            struct_size: std::mem::size_of::<FlutterRemoveViewInfo>(),
+            view_id,
+            user_data: std::ptr::null_mut(),
+            remove_view_callback: Some(remove_view_callback),
+        };
+        unsafe { FlutterEngineRemoveView(self.handle, &info) };
+    }
+
+    pub fn send_window_metrics(
+        &self,
+        view_id: i64,
+        width: usize,
+        height: usize,
+        pixel_ratio: f64,
+    ) {
+        let metrics = FlutterWindowMetricsEvent {
+            struct_size: std::mem::size_of::<FlutterWindowMetricsEvent>(),
+            width,
+            height,
+            pixel_ratio,
+            left: 0,
+            top: 0,
+            physical_view_inset_top: 0.0,
+            physical_view_inset_right: 0.0,
+            physical_view_inset_bottom: 0.0,
+            physical_view_inset_left: 0.0,
+            display_id: 0,
+            view_id,
+            has_constraints: false,
+            min_width_constraint: 0,
+            max_width_constraint: 0,
+            min_height_constraint: 0,
+            max_height_constraint: 0,
+        };
+        unsafe { FlutterEngineSendWindowMetricsEvent(self.handle, &metrics) };
+    }
+
+    pub fn send_pointer_event(&self, event: &FlutterPointerEvent) {
+        unsafe { FlutterEngineSendPointerEvent(self.handle, event, 1) };
+    }
+
+    pub fn send_platform_message(&self, channel: &str, message: &[u8]) {
+        let c_channel = CString::new(channel).unwrap();
+        let msg = FlutterPlatformMessage {
+            struct_size: std::mem::size_of::<FlutterPlatformMessage>(),
+            channel: c_channel.as_ptr(),
+            message: message.as_ptr(),
+            message_size: message.len(),
+            response_handle: std::ptr::null(),
+        };
+        unsafe { FlutterEngineSendPlatformMessage(self.handle, &msg) };
+    }
+
+    pub fn send_platform_message_response(
+        &self,
+        handle: *const FlutterPlatformMessageResponseHandle,
+        data: &[u8],
+    ) {
+        if !handle.is_null() {
+            unsafe {
+                FlutterEngineSendPlatformMessageResponse(
+                    self.handle,
+                    handle,
+                    data.as_ptr(),
+                    data.len(),
+                );
+            }
+        }
+    }
+}
+
+impl Drop for FlutterEngineWrapper {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                FlutterEngineDeinitialize(self.handle);
+                FlutterEngineShutdown(self.handle);
+            }
+        }
+    }
+}

@@ -1,0 +1,150 @@
+use std::collections::HashMap;
+use smithay_client_toolkit::shell::wlr_layer::{
+    Anchor, LayerSurface,
+};
+use smithay_client_toolkit::shell::WaylandSurface;
+use wayland_client::protocol::wl_surface::WlSurface;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WlEdges {
+    pub top: bool,
+    pub bottom: bool,
+    pub left: bool,
+    pub right: bool,
+}
+
+impl WlEdges {
+    pub fn to_sctk_anchor(self) -> Anchor {
+        let mut anchor = Anchor::empty();
+        if self.top {
+            anchor |= Anchor::TOP;
+        }
+        if self.bottom {
+            anchor |= Anchor::BOTTOM;
+        }
+        if self.left {
+            anchor |= Anchor::LEFT;
+        }
+        if self.right {
+            anchor |= Anchor::RIGHT;
+        }
+        anchor
+    }
+}
+
+pub struct LayerSurfaceState {
+    pub layer_surface: LayerSurface,
+    pub configured: bool,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    pub anchor: WlEdges,
+    pub pending_reply_handle: Option<usize>,
+}
+
+pub enum ManagedSurface {
+    Layer(LayerSurfaceState),
+}
+
+impl ManagedSurface {
+    pub fn wl_surface(&self) -> &WlSurface {
+        match self {
+            ManagedSurface::Layer(state) => state.layer_surface.wl_surface(),
+        }
+    }
+
+    pub fn scale(&self) -> f64 {
+        match self {
+            ManagedSurface::Layer(state) => state.scale,
+        }
+    }
+
+    pub fn is_configured(&self) -> bool {
+        match self {
+            ManagedSurface::Layer(state) => state.configured,
+        }
+    }
+}
+
+pub struct SurfaceManager {
+    next_view_id: i64,
+    surfaces: HashMap<i64, ManagedSurface>,
+}
+
+impl SurfaceManager {
+    pub fn new() -> Self {
+        Self {
+            next_view_id: 1,
+            surfaces: HashMap::new(),
+        }
+    }
+
+    pub fn next_view_id(&mut self) -> i64 {
+        let id = self.next_view_id;
+        self.next_view_id += 1;
+        id
+    }
+
+    pub fn insert(&mut self, view_id: i64, surface: ManagedSurface) {
+        self.surfaces.insert(view_id, surface);
+    }
+
+    pub fn get(&self, view_id: i64) -> Option<&ManagedSurface> {
+        self.surfaces.get(&view_id)
+    }
+
+    pub fn get_mut(&mut self, view_id: i64) -> Option<&mut ManagedSurface> {
+        self.surfaces.get_mut(&view_id)
+    }
+
+    pub fn remove(&mut self, view_id: i64) -> Option<ManagedSurface> {
+        self.surfaces.remove(&view_id)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.surfaces.is_empty()
+    }
+
+    pub fn find_by_wl_surface(&self, wl_surface: &WlSurface) -> Option<(i64, &ManagedSurface)> {
+        for (&view_id, surface) in &self.surfaces {
+            if surface.wl_surface() == wl_surface {
+                return Some((view_id, surface));
+            }
+        }
+        None
+    }
+
+    pub fn find_by_wl_surface_mut(
+        &mut self,
+        wl_surface: &WlSurface,
+    ) -> Option<(i64, &mut ManagedSurface)> {
+        for (&view_id, surface) in &mut self.surfaces {
+            if surface.wl_surface() == wl_surface {
+                return Some((view_id, surface));
+            }
+        }
+        None
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&i64, &ManagedSurface)> {
+        self.surfaces.iter()
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&i64, &mut ManagedSurface)> {
+        self.surfaces.iter_mut()
+    }
+}
+
+pub fn validate_layer_config(
+    width: u32,
+    height: u32,
+    anchor: &WlEdges,
+) -> Result<(), &'static str> {
+    if width == 0 && !(anchor.left && anchor.right) {
+        return Err("Zero width is only legal when anchored to both left and right edges");
+    }
+    if height == 0 && !(anchor.top && anchor.bottom) {
+        return Err("Zero height is only legal when anchored to both top and bottom edges");
+    }
+    Ok(())
+}
