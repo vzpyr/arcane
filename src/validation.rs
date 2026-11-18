@@ -178,47 +178,12 @@ pub fn validate_output_dir(path: &Path, context: &str) -> Result<PathBuf, Valida
 
         let mut entries = read_dir.peekable();
         if entries.peek().is_some() {
-            // Not empty. Must be a previous shellhost bundle with manifest.json
-            let manifest_path = canonical.join("manifest.json");
-            if !manifest_path.exists() {
+            // Not empty. Must be a previous shellhost bundle with valid manifest.json
+            if let Err(e) = crate::manifest::BundleManifest::read_and_validate(&canonical) {
                 return Err(ValidationError::new(
                     "Path validation failed",
                     context,
-                    format!(
-                        "{}: output directory is non-empty and not a valid shellhost bundle",
-                        canonical.display()
-                    ),
-                ));
-            }
-
-            // Verify manifest.json format is valid
-            let manifest_bytes = match std::fs::read(&manifest_path) {
-                Ok(b) => b,
-                Err(e) => {
-                    return Err(ValidationError::new(
-                        "Path validation failed",
-                        context,
-                        format!("{}: failed to read manifest.json: {}", manifest_path.display(), e),
-                    ));
-                }
-            };
-
-            let manifest_json: serde_json::Value = match serde_json::from_slice(&manifest_bytes) {
-                Ok(v) => v,
-                Err(e) => {
-                    return Err(ValidationError::new(
-                        "Path validation failed",
-                        context,
-                        format!("{}: invalid manifest.json: {}", manifest_path.display(), e),
-                    ));
-                }
-            };
-
-            if manifest_json.get("format").and_then(|v| v.as_u64()) != Some(1) {
-                return Err(ValidationError::new(
-                    "Path validation failed",
-                    context,
-                    format!("{}: manifest format must be 1", manifest_path.display()),
+                    format!("{}: output directory is non-empty and not a valid shellhost bundle ({})", canonical.display(), e),
                 ));
             }
         }
@@ -444,7 +409,36 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
         ));
     }
 
-    // 5. Flutter SDK check for JIT mode
+    // 5. Bundle checks for AOT mode
+    if detected_mode == Some(Mode::Aot) {
+        if let Some(ref path) = canonical_path {
+            if let Err(e) = crate::manifest::BundleManifest::read_and_validate(path) {
+                errors.push(ValidationError::new(
+                    "Manifest validation failed",
+                    "manifest",
+                    e,
+                ));
+            }
+
+            let has_app_so = path.join("app.so").exists() || path.join("lib/libapp.so").exists();
+            if !has_app_so {
+                errors.push(ValidationError::new(
+                    "Bundle validation failed",
+                    "bundle",
+                    format!("{}: missing app.so or lib/libapp.so", path.display()),
+                ));
+            }
+            if !path.join("flutter_assets").exists() {
+                errors.push(ValidationError::new(
+                    "Bundle validation failed",
+                    "bundle",
+                    format!("{}: missing flutter_assets directory", path.display()),
+                ));
+            }
+        }
+    }
+
+    // 6. Flutter SDK check for JIT mode
     let mut sdk_info = None;
     if detected_mode == Some(Mode::Jit) {
         match resolve_and_verify_sdk() {
@@ -461,7 +455,7 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
         }
     }
 
-    // 6. Engine artifacts verification
+    // 7. Engine artifacts verification
     if let Err(e) = crate::env::verify_engine_artifacts() {
         errors.push(ValidationError::new(
             "Engine verification failed",
@@ -604,10 +598,11 @@ mod tests {
         fs::write(non_bundle.join("random.txt"), "hello").unwrap();
         assert!(validate_output_dir(&non_bundle, "test").is_err());
 
-        // 4. Non-empty directory with valid manifest.json (format: 1) is OK
+        // 4. Non-empty directory with valid manifest.json (format: 1, correct engine) is OK
         let bundle = temp.join("bundle");
         fs::create_dir_all(&bundle).unwrap();
-        fs::write(bundle.join("manifest.json"), r#"{"format": 1, "engine": "abc"}"#).unwrap();
+        let manifest = crate::manifest::BundleManifest::for_pinned_engine();
+        manifest.write_to_dir(&bundle).unwrap();
         assert!(validate_output_dir(&bundle, "test").is_ok());
 
         // 5. Non-empty directory with invalid manifest format is rejected

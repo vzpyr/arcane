@@ -9,6 +9,8 @@ use std::thread::ThreadId;
 
 use crate::flutter_sys::*;
 
+pub type VsyncCallback = Option<unsafe extern "C" fn(user_data: *mut c_void, baton: isize)>;
+
 #[derive(Copy, Clone)]
 pub struct QueuedTask {
     pub target_time: u64,
@@ -138,6 +140,18 @@ unsafe extern "C" fn remove_view_callback(result: *const FlutterRemoveViewResult
     }
 }
 
+static VM_SERVICE_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn set_vm_service_url(url: String) {
+    if let Ok(mut lock) = VM_SERVICE_URL.lock() {
+        *lock = Some(url);
+    }
+}
+
+pub fn get_vm_service_url() -> Option<String> {
+    VM_SERVICE_URL.lock().ok().and_then(|lock| lock.clone())
+}
+
 unsafe extern "C" fn engine_log_message_callback(
     tag: *const std::os::raw::c_char,
     message: *const std::os::raw::c_char,
@@ -162,12 +176,17 @@ unsafe extern "C" fn engine_log_message_callback(
     };
 
     if clean_msg.starts_with("The Dart VM service is listening on") {
+        if let Some(pos) = clean_msg.find("http://") {
+            let url = clean_msg[pos..].trim().to_string();
+            set_vm_service_url(url);
+        }
         crate::logging::info("VM service URL", Some("engine"), Some(clean_msg));
     } else {
         crate::logging::debug(clean_msg, Some(context), None);
     }
 }
 
+#[derive(Clone)]
 pub struct EngineConfig {
     pub assets_path: String,
     pub icu_data_path: String,

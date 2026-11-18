@@ -6,11 +6,14 @@ pub mod env;
 pub mod input;
 pub mod ipc;
 pub mod logging;
+pub mod manifest;
 pub mod outputs;
 pub mod render;
+pub mod reload;
 pub mod sdk;
 pub mod surfaces;
 pub mod validation;
+pub mod watcher;
 pub mod wayland;
 
 pub use crate::env::flutter_sys;
@@ -442,35 +445,6 @@ fn run_command(command: Commands) -> Result<(), String> {
                 .insert(event_loop.handle())
                 .map_err(|e| format!("Failed to insert wayland source: {}", e))?;
 
-            // IPC server event source
-            let listener_source = calloop::generic::Generic::new(
-                instance_socket
-                    .listener
-                    .try_clone()
-                    .map_err(|e| format!("Failed to clone IPC socket listener: {}", e))?,
-                calloop::Interest::READ,
-                calloop::Mode::Level,
-            );
-            event_loop
-                .handle()
-                .insert_source(listener_source, |_readiness, listener, state| {
-                    while let Ok((stream, _)) = listener.accept() {
-                        crate::ipc::handle_client_connection(stream, |action| match action {
-                            "stop" => {
-                                state.shutdown();
-                                Ok(())
-                            }
-                            "reload" => {
-                                // Reload logic hooked in milestone 5
-                                Ok(())
-                            }
-                            _ => Err("Unknown action".to_string()),
-                        });
-                    }
-                    Ok(calloop::PostAction::Continue)
-                })
-                .map_err(|e| format!("Failed to insert IPC source: {}", e))?;
-
             // Signal handler source for SIGINT and SIGTERM
             use calloop::signals::{Signal, Signals};
             let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM])
@@ -563,7 +537,7 @@ fn run_command(command: Commands) -> Result<(), String> {
             };
 
             let engine = FlutterEngineWrapper::new(
-                engine_config,
+                engine_config.clone(),
                 task_runner,
                 &renderer_config,
                 &compositor,
@@ -575,6 +549,63 @@ fn run_command(command: Commands) -> Result<(), String> {
 
             state.set_engine(engine);
             state.notify_outputs_changed();
+
+            let reload_path = path.clone();
+            let reload_sdk_info = validated.sdk_info.clone();
+            let reload_engine_config = engine_config.clone();
+            let reload_renderer_config = renderer_config;
+            let reload_compositor = compositor;
+
+            // IPC server event source
+            let listener_source = calloop::generic::Generic::new(
+                instance_socket
+                    .listener
+                    .try_clone()
+                    .map_err(|e| format!("Failed to clone IPC socket listener: {}", e))?,
+                calloop::Interest::READ,
+                calloop::Mode::Level,
+            );
+            event_loop
+                .handle()
+                .insert_source(listener_source, move |_readiness, listener, state| {
+                    while let Ok((stream, _)) = listener.accept() {
+                        crate::ipc::handle_client_connection(stream, |action| match action {
+                            "stop" => {
+                                state.shutdown();
+                                Ok(())
+                            }
+                            "reload" => match resolved_mode {
+                                Mode::Jit => {
+                                    let sdk_bin = &reload_sdk_info.as_ref().unwrap().flutter_bin;
+                                    crate::reload::trigger_jit_reload(&reload_path, sdk_bin)
+                                }
+                                Mode::Aot => crate::reload::trigger_aot_reload(
+                                    &reload_path,
+                                    state,
+                                    &reload_engine_config,
+                                    &reload_renderer_config,
+                                    &reload_compositor,
+                                    Some(platform_message_callback),
+                                    Some(vsync_callback),
+                                    state_ptr as *mut c_void,
+                                ),
+                            },
+                            _ => Err("Unknown action".to_string()),
+                        });
+                    }
+                    Ok(calloop::PostAction::Continue)
+                })
+                .map_err(|e| format!("Failed to insert IPC source: {}", e))?;
+
+            // Watcher for JIT mode
+            let mut watcher = if validated.watch {
+                Some(
+                    crate::watcher::ProjectWatcher::new(path)
+                        .map_err(|e| format!("Failed to initialize file watcher: {}", e))?,
+                )
+            } else {
+                None
+            };
 
             let mode_str = match resolved_mode {
                 Mode::Jit => "jit",
@@ -591,14 +622,34 @@ fn run_command(command: Commands) -> Result<(), String> {
 
             crate::logging::debug("Entering event loop", Some("engine"), None);
             while !state.exit {
+                if let Some(ref mut w) = watcher {
+                    w.poll_events();
+                    if w.check_debounced() {
+                        let sdk_bin = &validated.sdk_info.as_ref().unwrap().flutter_bin;
+                        if let Err(e) = crate::reload::trigger_jit_reload(path, sdk_bin) {
+                            crate::logging::error("Watch reload failed", Some("watcher"), Some(&e));
+                        }
+                    }
+                }
+
                 let next_delay = if let Some(engine) = &state.engine {
                     state.task_runner.run_ready_tasks(engine.handle)
                 } else {
                     None
                 };
 
+                let timeout = if watcher.is_some() {
+                    Some(
+                        next_delay
+                            .unwrap_or(std::time::Duration::from_millis(50))
+                            .min(std::time::Duration::from_millis(50)),
+                    )
+                } else {
+                    next_delay
+                };
+
                 event_loop
-                    .dispatch(next_delay, &mut *state)
+                    .dispatch(timeout, &mut *state)
                     .map_err(|e| format!("Event loop dispatch error: {}", e))?;
             }
 
