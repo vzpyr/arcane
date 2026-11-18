@@ -382,8 +382,17 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
                 }
             }
         } else {
-            // Auto-detect mode
-            if is_project {
+            // Auto-detect mode: requires --mode if both signatures are present
+            if is_project && is_bundle {
+                errors.push(ValidationError::new(
+                    "Validation failed",
+                    "mode",
+                    format!(
+                        "{}: directory contains both a Flutter project (pubspec.yaml) and an AOT bundle (manifest.json/app.so); --mode jit or --mode aot is required",
+                        path.display()
+                    ),
+                ));
+            } else if is_project {
                 detected_mode = Some(Mode::Jit);
             } else if is_bundle {
                 detected_mode = Some(Mode::Aot);
@@ -610,6 +619,57 @@ mod tests {
         fs::create_dir_all(&bad_bundle).unwrap();
         fs::write(bad_bundle.join("manifest.json"), r#"{"format": 2}"#).unwrap();
         assert!(validate_output_dir(&bad_bundle, "test").is_err());
+
+        fs::remove_dir_all(&temp).ok();
+    }
+
+    #[test]
+    fn test_mode_detection_both_requires_mode() {
+        let temp = std::env::temp_dir().join("test_shellhost_both_signatures");
+        fs::create_dir_all(&temp).unwrap();
+
+        // Add pubspec.yaml
+        fs::write(temp.join("pubspec.yaml"), "name: both\n").unwrap();
+        // Add AOT manifest.json and app.so
+        let manifest = crate::manifest::BundleManifest::for_pinned_engine();
+        manifest.write_to_dir(&temp).unwrap();
+        fs::write(temp.join("app.so"), "dummy").unwrap();
+        fs::create_dir_all(temp.join("flutter_assets")).unwrap();
+
+        let run_args = RunArgs {
+            help: None,
+            path: temp.clone(),
+            mode: None, // No mode specified
+            watch: false,
+            renderer: crate::render::RendererType::Auto,
+            verbose: false,
+            debug: false,
+        };
+
+        let res = validate_run(&run_args);
+        assert!(res.is_err());
+        let errors = res.err().unwrap();
+        assert!(errors.iter().any(|e| e.context == "mode" && e.detail.contains("--mode jit or --mode aot is required")));
+
+        // Specifying explicit mode resolves it
+        let run_args_jit = RunArgs {
+            mode: Some(Mode::Jit),
+            ..run_args.clone()
+        };
+        // Should succeed on mode detection (might fail on Flutter SDK if not in environment, but mode validation passes)
+        let res_jit = validate_run(&run_args_jit);
+        if let Err(ref errs) = res_jit {
+            assert!(!errs.iter().any(|e| e.context == "mode"));
+        }
+
+        let run_args_aot = RunArgs {
+            mode: Some(Mode::Aot),
+            ..run_args
+        };
+        let res_aot = validate_run(&run_args_aot);
+        if let Err(ref errs) = res_aot {
+            assert!(!errs.iter().any(|e| e.context == "mode"));
+        }
 
         fs::remove_dir_all(&temp).ok();
     }
