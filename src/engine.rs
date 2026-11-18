@@ -301,6 +301,10 @@ impl FlutterEngineWrapper {
         unsafe { FlutterEngineSendPointerEvent(self.handle, event, 1) };
     }
 
+    pub fn send_key_event(&self, event: &FlutterKeyEvent) {
+        unsafe { FlutterEngineSendKeyEvent(self.handle, event, None, std::ptr::null_mut()) };
+    }
+
     pub fn send_platform_message(&self, channel: &str, message: &[u8]) {
         let c_channel = CString::new(channel).unwrap();
         let msg = FlutterPlatformMessage {

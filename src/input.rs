@@ -4,6 +4,7 @@ use wayland_client::protocol::wl_pointer::ButtonState;
 #[derive(Default)]
 pub struct InputState {
     pub current_view_id: Option<i64>,
+    pub keyboard_focused_view_id: Option<i64>,
     pub pointer_x: f64,
     pub pointer_y: f64,
     pub buttons: i64,
@@ -12,6 +13,28 @@ pub struct InputState {
 impl InputState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn make_key_event(
+        type_: FlutterKeyEventType,
+        raw_code: u32,
+        keysym: u32,
+        character: Option<*const std::os::raw::c_char>,
+    ) -> FlutterKeyEvent {
+        let timestamp_micros = unsafe { FlutterEngineGetCurrentTime() / 1000 } as f64;
+        let physical = ((raw_code + 8) as u64) | 0x00070000;
+        let logical = 0x1100000000 | (keysym as u64);
+
+        FlutterKeyEvent {
+            struct_size: std::mem::size_of::<FlutterKeyEvent>(),
+            timestamp: timestamp_micros,
+            type_,
+            physical,
+            logical,
+            character: character.unwrap_or(std::ptr::null()),
+            synthesized: false,
+            device_type: FlutterKeyEventDeviceType_kFlutterKeyEventDeviceTypeKeyboard,
+        }
     }
 
     pub fn make_pointer_event(

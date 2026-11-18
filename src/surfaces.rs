@@ -3,7 +3,10 @@ use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, LayerSurface,
 };
 use smithay_client_toolkit::shell::WaylandSurface;
+use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
+use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WlEdges {
@@ -40,6 +43,20 @@ pub struct LayerSurfaceState {
     pub scale: f64,
     pub anchor: WlEdges,
     pub pending_reply_handle: Option<usize>,
+    pub target_output: Option<WlOutput>,
+    pub viewport: Option<WpViewport>,
+    pub fractional_scale: Option<WpFractionalScaleV1>,
+}
+
+impl Drop for LayerSurfaceState {
+    fn drop(&mut self) {
+        if let Some(vp) = self.viewport.take() {
+            vp.destroy();
+        }
+        if let Some(fs) = self.fractional_scale.take() {
+            fs.destroy();
+        }
+    }
 }
 
 pub enum ManagedSurface {

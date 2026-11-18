@@ -34,6 +34,8 @@ use crate::engine::{EngineConfig, FlutterEngineWrapper, TaskRunnerState};
 use crate::flutter_sys::*;
 use crate::render::{egl::EglBackend, shm::SoftwareBackend, RenderBackend};
 use crate::wayland::WaylandState;
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 #[derive(Parser)]
 #[command(name = "shellhost", about = "Zero-monolith Flutter shell host for Wayland")]
@@ -333,6 +335,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let shm = Shm::bind(&globals, &qh)
                 .map_err(|e| format!("Failed to bind wl_shm: {}", e))?;
             let layer_shell = LayerShell::bind(&globals, &qh).ok();
+            let fractional_scale_manager: Option<WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+            let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
             let registry_state = RegistryState::new(&globals);
 
             // Set up RenderBackend
@@ -394,6 +398,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 compositor_state,
                 shm,
                 layer_shell,
+                fractional_scale_manager,
+                viewporter,
                 render_backend,
                 task_runner.clone(),
             ));
@@ -461,6 +467,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("Failed to create Flutter engine: {}", e))?;
 
             state.set_engine(engine);
+            state.notify_outputs_changed();
 
             tracing::info!("Entering event loop...");
             while !state.exit {

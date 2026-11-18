@@ -28,6 +28,14 @@ use wayland_client::{
 
 use crate::bridge::{StandardMethodCodec, Value};
 use crate::engine::{FlutterEngineWrapper, TaskRunnerState};
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
+use wayland_protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport,
+    wp_viewporter::WpViewporter,
+};
 use crate::flutter_sys::*;
 use crate::input::InputState;
 use crate::outputs::collect_outputs;
@@ -35,6 +43,11 @@ use crate::render::RenderBackend;
 use crate::surfaces::{validate_layer_config, LayerSurfaceState, ManagedSurface, SurfaceManager, WlEdges};
 
 
+
+#[derive(Debug, Clone)]
+pub struct FractionalScaleData {
+    pub view_id: i64,
+}
 
 pub struct WaylandState {
     pub conn: Connection,
@@ -45,6 +58,8 @@ pub struct WaylandState {
     pub compositor_state: CompositorState,
     pub shm: Shm,
     pub layer_shell: Option<LayerShell>,
+    pub fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
+    pub viewporter: Option<WpViewporter>,
 
     pub surfaces: SurfaceManager,
     pub render_backend: Box<dyn RenderBackend>,
@@ -70,6 +85,8 @@ impl WaylandState {
         compositor_state: CompositorState,
         shm: Shm,
         layer_shell: Option<LayerShell>,
+        fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
+        viewporter: Option<WpViewporter>,
         render_backend: Box<dyn RenderBackend>,
         task_runner: Arc<TaskRunnerState>,
     ) -> Self {
@@ -82,6 +99,8 @@ impl WaylandState {
             compositor_state,
             shm,
             layer_shell,
+            fractional_scale_manager,
+            viewporter,
             surfaces: SurfaceManager::new(),
             render_backend,
             engine: None,
@@ -93,6 +112,36 @@ impl WaylandState {
             pointer: None,
             keyboard: None,
             exit: false,
+        }
+    }
+
+    pub fn handle_scale_changed(&mut self, view_id: i64, new_scale: f64) {
+        if let Some(surface) = self.surfaces.get_mut(view_id) {
+            let (old_scale, width, height) = match surface {
+                ManagedSurface::Layer(state) => {
+                    let old = state.scale;
+                    state.scale = new_scale;
+                    (old, state.width, state.height)
+                }
+            };
+
+            if (old_scale - new_scale).abs() > 0.0001 {
+                tracing::info!(
+                    "Scale changed for view_id={}: {} -> {}",
+                    view_id,
+                    old_scale,
+                    new_scale
+                );
+
+                let phys_w = ((width as f64) * new_scale).round() as usize;
+                let phys_h = ((height as f64) * new_scale).round() as usize;
+
+                let _ = self.render_backend.resize_surface(view_id, width, height, new_scale);
+
+                if let Some(engine) = &self.engine {
+                    engine.send_window_metrics(view_id, phys_w, phys_h, new_scale);
+                }
+            }
         }
     }
 
@@ -346,12 +395,26 @@ impl WaylandState {
             layer_surface.set_margin(top, right, bottom, left);
         }
 
+        let view_id = self.surfaces.next_view_id();
+
+        let viewport = self.viewporter.as_ref().map(|vp| {
+            let v = vp.get_viewport(layer_surface.wl_surface(), &self.qh, ());
+            if width > 0 && height > 0 {
+                v.set_destination(width as i32, height as i32);
+            }
+            v
+        });
+
+        let fractional_scale = self.fractional_scale_manager.as_ref().map(|fsm| {
+            fsm.get_fractional_scale(layer_surface.wl_surface(), &self.qh, FractionalScaleData { view_id })
+        });
+
         layer_surface.commit();
         let _ = self.conn.flush();
 
-        let view_id = self.surfaces.next_view_id();
         let scale = target_output
-            .and_then(|o| self.output_state.info(&o))
+            .as_ref()
+            .and_then(|o| self.output_state.info(o))
             .map(|i| i.scale_factor.max(1) as f64)
             .unwrap_or(1.0);
 
@@ -365,6 +428,9 @@ impl WaylandState {
                 scale,
                 anchor: anchor_edges,
                 pending_reply_handle: Some(response_handle as usize),
+                target_output,
+                viewport,
+                fractional_scale,
             }),
         );
 
@@ -392,14 +458,18 @@ impl WaylandState {
         if let (Some(ManagedSurface::Layer(state)), Some(cfg)) =
             (self.surfaces.get_mut(view_id), config)
         {
+            let mut new_width = state.width;
+            let mut new_height = state.height;
+            let mut new_anchor = state.anchor;
+
             if let Some(w) = cfg.get_map_value("width").and_then(|v| v.as_f64()) {
-                state.width = w as u32;
+                new_width = w as u32;
             }
             if let Some(h) = cfg.get_map_value("height").and_then(|v| v.as_f64()) {
-                state.height = h as u32;
+                new_height = h as u32;
             }
             if let Some(anchor_map) = cfg.get_map_value("anchor") {
-                state.anchor = WlEdges {
+                new_anchor = WlEdges {
                     top: anchor_map
                         .get_map_value("top")
                         .and_then(|v| v.as_bool())
@@ -417,12 +487,33 @@ impl WaylandState {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(state.anchor.right),
                 };
-                state
-                    .layer_surface
-                    .set_anchor(state.anchor.to_sctk_anchor());
             }
 
+            if let Err(msg) = validate_layer_config(new_width, new_height, &new_anchor) {
+                if let Some(engine) = &self.engine {
+                    let err = StandardMethodCodec::encode_error_envelope(
+                        "INVALID_CONFIG",
+                        msg,
+                        &Value::Null,
+                    );
+                    engine.send_platform_message_response(response_handle, &err);
+                }
+                return;
+            }
+
+            state.width = new_width;
+            state.height = new_height;
+            state.anchor = new_anchor;
+            state
+                .layer_surface
+                .set_anchor(state.anchor.to_sctk_anchor());
             state.layer_surface.set_size(state.width, state.height);
+
+            if let Some(vp) = &state.viewport {
+                if state.width > 0 && state.height > 0 {
+                    vp.set_destination(state.width as i32, state.height as i32);
+                }
+            }
 
             if let Some(zone) = cfg.get_map_value("exclusiveZone").and_then(|v| v.as_i64()) {
                 state.layer_surface.set_exclusive_zone(zone as i32);
@@ -568,16 +659,9 @@ impl CompositorHandler for WaylandState {
         surface: &wl_surface::WlSurface,
         new_factor: i32,
     ) {
-        if let Some((view_id, ManagedSurface::Layer(state))) =
-            self.surfaces.find_by_wl_surface_mut(surface)
-        {
-            state.scale = new_factor.max(1) as f64;
-            let (w, h, scale) = (state.width, state.height, state.scale);
-            let _ = self.render_backend.resize_surface(view_id, w, h, scale);
-            if let Some(engine) = &self.engine {
-                let phys_w = ((w as f64) * scale).round() as usize;
-                let phys_h = ((h as f64) * scale).round() as usize;
-                engine.send_window_metrics(view_id, phys_w, phys_h, scale);
+        if self.fractional_scale_manager.is_none() {
+            if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(surface) {
+                self.handle_scale_changed(view_id, new_factor.max(1) as f64);
             }
         }
     }
@@ -648,8 +732,32 @@ impl OutputHandler for WaylandState {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        output: wl_output::WlOutput,
     ) {
+        let destroyed_views: Vec<i64> = self
+            .surfaces
+            .iter()
+            .filter_map(|(&id, surface)| match surface {
+                ManagedSurface::Layer(state) => {
+                    if state.target_output.as_ref() == Some(&output) {
+                        Some(id)
+                    } else {
+                        None
+                    }
+                }
+            })
+            .collect();
+
+        for view_id in destroyed_views {
+            tracing::info!("Removing surface view_id={} because its output was removed", view_id);
+            if let Some(_) = self.surfaces.remove(view_id) {
+                if let Some(engine) = &self.engine {
+                    engine.remove_view(view_id);
+                }
+                self.render_backend.destroy_surface(view_id);
+            }
+        }
+
         self.notify_outputs_changed();
     }
 }
@@ -880,11 +988,15 @@ impl KeyboardHandler for WaylandState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
-        _surface: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _serial: u32,
         _raw: &[u32],
         _keysyms: &[smithay_client_toolkit::seat::keyboard::Keysym],
     ) {
+        if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(surface) {
+            self.input_state.keyboard_focused_view_id = Some(view_id);
+            tracing::debug!("Keyboard focus enter view_id={}", view_id);
+        }
     }
 
     fn leave(
@@ -892,9 +1004,15 @@ impl KeyboardHandler for WaylandState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
-        _surface: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _serial: u32,
     ) {
+        if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(surface) {
+            if self.input_state.keyboard_focused_view_id == Some(view_id) {
+                self.input_state.keyboard_focused_view_id = None;
+                tracing::debug!("Keyboard focus leave view_id={}", view_id);
+            }
+        }
     }
 
     fn press_key(
@@ -903,8 +1021,19 @@ impl KeyboardHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _event: KeyEvent,
+        event: KeyEvent,
     ) {
+        if let Some(engine) = &self.engine {
+            let c_char = event.utf8.as_ref().and_then(|s| std::ffi::CString::new(s.as_str()).ok());
+            let char_ptr = c_char.as_ref().map(|c| c.as_ptr());
+            let key_event = InputState::make_key_event(
+                FlutterKeyEventType_kFlutterKeyEventTypeDown,
+                event.raw_code,
+                event.keysym.raw(),
+                char_ptr,
+            );
+            engine.send_key_event(&key_event);
+        }
     }
 
     fn repeat_key(
@@ -913,8 +1042,19 @@ impl KeyboardHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _event: KeyEvent,
+        event: KeyEvent,
     ) {
+        if let Some(engine) = &self.engine {
+            let c_char = event.utf8.as_ref().and_then(|s| std::ffi::CString::new(s.as_str()).ok());
+            let char_ptr = c_char.as_ref().map(|c| c.as_ptr());
+            let key_event = InputState::make_key_event(
+                FlutterKeyEventType_kFlutterKeyEventTypeRepeat,
+                event.raw_code,
+                event.keysym.raw(),
+                char_ptr,
+            );
+            engine.send_key_event(&key_event);
+        }
     }
 
     fn release_key(
@@ -923,8 +1063,17 @@ impl KeyboardHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _event: KeyEvent,
+        event: KeyEvent,
     ) {
+        if let Some(engine) = &self.engine {
+            let key_event = InputState::make_key_event(
+                FlutterKeyEventType_kFlutterKeyEventTypeUp,
+                event.raw_code,
+                event.keysym.raw(),
+                None,
+            );
+            engine.send_key_event(&key_event);
+        }
     }
 
     fn update_modifiers(
@@ -986,6 +1135,14 @@ impl LayerShellHandler for WaylandState {
         let ManagedSurface::Layer(state) = surface;
         let (w, h, scale) = (state.width, state.height, state.scale);
         let wl_surf = state.layer_surface.wl_surface().clone();
+
+        if let Some(vp) = &state.viewport {
+            if w > 0 && h > 0 {
+                vp.set_destination(w as i32, h as i32);
+            }
+        } else if self.fractional_scale_manager.is_none() {
+            wl_surf.set_buffer_scale(scale.round() as i32);
+        }
 
         if is_initial {
             if let Err(e) = self.render_backend.create_surface(view_id, &wl_surf, w, h, scale) {
@@ -1056,3 +1213,32 @@ impl ProvidesRegistryState for WaylandState {
 }
 
 smithay_client_toolkit::delegate_dispatch2!(WaylandState);
+
+wayland_client::delegate_noop!(WaylandState: ignore WpFractionalScaleManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore WpViewporter);
+wayland_client::delegate_noop!(WaylandState: ignore WpViewport);
+
+impl wayland_client::Dispatch<WpFractionalScaleV1, FractionalScaleData> for WaylandState {
+    fn event(
+        state: &mut Self,
+        _proxy: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        data: &FractionalScaleData,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wp_fractional_scale_v1::Event::PreferredScale { scale } => {
+                let new_scale = (scale as f64) / 120.0;
+                tracing::info!(
+                    "wp_fractional_scale preferred_scale={} (scale={:.3}) for view_id={}",
+                    scale,
+                    new_scale,
+                    data.view_id
+                );
+                state.handle_scale_changed(data.view_id, new_scale);
+            }
+            _ => {}
+        }
+    }
+}
