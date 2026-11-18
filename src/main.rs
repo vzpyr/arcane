@@ -1,4 +1,5 @@
 pub mod bridge;
+pub mod cli;
 pub mod constants;
 pub mod engine;
 pub mod env;
@@ -8,16 +9,15 @@ pub mod outputs;
 pub mod render;
 pub mod sdk;
 pub mod surfaces;
+pub mod validation;
 pub mod wayland;
 
 pub use crate::env::flutter_sys;
 
 use std::ffi::CStr;
 use std::os::raw::c_void;
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use clap::{Parser, Subcommand, ValueEnum};
 use smithay_client_toolkit::{
     compositor::CompositorState,
     output::OutputState,
@@ -31,96 +31,17 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{globals::registry_queue_init, Connection};
 
+use crate::cli::{
+    parse_cli, render_general_help, render_subcommand_help, Commands, Mode,
+};
 use crate::constants::{FLUTTER_ASSEMBLE_BASE_ARGS, FLUTTER_BUILD_BUNDLE_ARGS, JIT_ENGINE_FLAGS};
 use crate::engine::{EngineConfig, FlutterEngineWrapper, TaskRunnerState};
 use crate::flutter_sys::*;
-use crate::render::{create_render_backend, RendererType};
-use crate::sdk::resolve_and_verify_sdk;
+use crate::render::create_render_backend;
+use crate::validation::{validate_build, validate_run};
 use crate::wayland::WaylandState;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
-
-#[derive(Parser)]
-#[command(
-    name = "shellhost",
-    about = "Zero-monolith Flutter shell host for Wayland",
-    disable_help_flag = true,
-    disable_version_flag = true
-)]
-struct Cli {
-    #[arg(long, action = clap::ArgAction::Help)]
-    help: Option<bool>,
-
-    #[arg(long, action = clap::ArgAction::Version)]
-    version: Option<bool>,
-
-    #[command(subcommand)]
-    command: Option<Commands>,
-}
-
-#[derive(Subcommand)]
-enum Commands {
-    /// Run a Flutter shell application
-    Run {
-        /// Path to Flutter project directory or built bundle directory
-        path: PathBuf,
-
-        /// Execution mode: jit (dev) or aot (release)
-        #[arg(long, value_enum)]
-        mode: Option<Mode>,
-
-        /// Reload automatically when Dart files change (jit only)
-        #[arg(long)]
-        watch: bool,
-
-        /// Renderer backend: auto or software (default: auto)
-        #[arg(long, value_enum)]
-        renderer: Option<RendererType>,
-
-        /// Enable verbose logging (DEBUG)
-        #[arg(long)]
-        verbose: bool,
-
-        /// Enable debug logging (TRACE)
-        #[arg(long)]
-        debug: bool,
-    },
-
-    /// Build an AOT bundle from a Flutter project directory
-    Build {
-        /// Flutter project directory
-        project_dir: PathBuf,
-
-        /// Output directory for the AOT bundle
-        output_dir: PathBuf,
-
-        /// Enable verbose logging (DEBUG)
-        #[arg(long)]
-        verbose: bool,
-
-        /// Enable debug logging (TRACE)
-        #[arg(long)]
-        debug: bool,
-    },
-
-    /// Reload the running instance (jit hot-reloads, aot restarts)
-    Reload,
-
-    /// Stop the running shellhost instance
-    Stop,
-
-    /// Print this message or the help of the given subcommand(s)
-    Help {
-        /// The subcommand whose help to display
-        command: Option<String>,
-    },
-}
-
-#[derive(Copy, Clone, PartialEq, Eq, ValueEnum, Debug)]
-enum Mode {
-    Jit,
-    Aot,
-}
 
 unsafe extern "C" fn gl_proc_resolver(
     user_data: *mut c_void,
@@ -212,87 +133,141 @@ unsafe extern "C" fn vsync_callback(user_data: *mut c_void, baton: isize) {
     state.on_vsync_request(baton);
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
+fn main() {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args.len() <= 1 {
+        let help = render_general_help();
+        eprint!("{}", help);
+        std::process::exit(2);
+    }
 
-    let (verbose, debug) = match &cli.command {
-        Some(Commands::Run { verbose, debug, .. }) => (*verbose, *debug),
-        Some(Commands::Build { verbose, debug, .. }) => (*verbose, *debug),
+    let cli = match parse_cli(&args) {
+        Ok(c) => c,
+        Err(err) => match err.kind() {
+            clap::error::ErrorKind::DisplayHelp => {
+                print!("{}", err.render());
+                std::process::exit(0);
+            }
+            clap::error::ErrorKind::DisplayVersion => {
+                print!("{}", err.render());
+                std::process::exit(0);
+            }
+            _ => {
+                crate::logging::init(false, false);
+                let clean = crate::logging::strip_ansi(&err.render().to_string());
+                let first_line = clean.lines().next().unwrap_or("syntax error").trim();
+                crate::logging::error("CLI parse error", Some("cli"), Some(first_line));
+                let subcmd = args.get(1).and_then(|s| s.to_str()).unwrap_or("");
+                if ["run", "build", "reload", "stop", "help"].contains(&subcmd) {
+                    eprintln!("Run 'shellhost help {}' for usage", subcmd);
+                } else {
+                    eprintln!("Run 'shellhost help' for usage");
+                }
+                std::process::exit(2);
+            }
+        },
+    };
+
+    let command = match cli.command {
+        Some(cmd) => cmd,
+        None => {
+            let help = render_general_help();
+            eprint!("{}", help);
+            std::process::exit(2);
+        }
+    };
+
+    if let Commands::Help { ref command } = command {
+        if let Some(ref subcmd) = command {
+            if let Some(sub_help) = render_subcommand_help(subcmd) {
+                print!("{}", sub_help);
+                std::process::exit(0);
+            } else {
+                crate::logging::init(false, false);
+                crate::logging::error(
+                    "Unknown subcommand for help",
+                    Some("cli"),
+                    Some(&format!("subcommand '{}' does not exist", subcmd)),
+                );
+                eprintln!("Run 'shellhost help' for usage");
+                std::process::exit(2);
+            }
+        } else {
+            let help = render_general_help();
+            print!("{}", help);
+            std::process::exit(0);
+        }
+    }
+
+    let (verbose, debug) = match &command {
+        Commands::Run(args) => (args.verbose, args.debug),
+        Commands::Build(args) => (args.verbose, args.debug),
         _ => (false, false),
     };
 
     crate::logging::init(verbose, debug);
 
-    let command = match cli.command {
-        Some(cmd) => cmd,
-        None => {
-            eprintln!("Usage: shellhost <COMMAND>");
-            std::process::exit(2);
-        }
-    };
+    if let Err(e) = run_command(command) {
+        crate::logging::error("Execution failed", None, Some(&e));
+        std::process::exit(1);
+    }
+}
 
+fn run_command(command: Commands) -> Result<(), String> {
     match command {
-        Commands::Help { command: _ } => {
-            println!("Zero-monolith Flutter shell host for Wayland");
-            Ok(())
-        }
+        Commands::Help { .. } => unreachable!(),
 
-        Commands::Reload => {
+        Commands::Reload(_) => {
             crate::logging::info("Reload requested", Some("instance"), None);
             Ok(())
         }
 
-        Commands::Stop => {
+        Commands::Stop(_) => {
             crate::logging::info("Stop requested", Some("instance"), None);
             Ok(())
         }
 
-        Commands::Build {
-            project_dir,
-            output_dir,
-            verbose: _,
-            debug: _,
-        } => {
-            let pubspec = project_dir.join("pubspec.yaml");
-            if !pubspec.exists() {
-                return Err(format!(
-                    "Directory {:?} is not a valid Flutter project (pubspec.yaml not found)",
-                    project_dir
-                )
-                .into());
-            }
+        Commands::Build(args) => {
+            let validated = match validate_build(&args) {
+                Ok(v) => v,
+                Err(errors) => {
+                    for err in errors {
+                        crate::logging::error(&err.message, Some(&err.context), Some(&err.detail));
+                    }
+                    std::process::exit(1);
+                }
+            };
 
-            let sdk_info = resolve_and_verify_sdk()
-                .map_err(|e| format!("Flutter SDK verification failed: {}", e))?;
-
-            std::fs::create_dir_all(&output_dir)?;
+            std::fs::create_dir_all(&validated.output_dir)
+                .map_err(|e| format!("Failed to create output directory: {}", e))?;
 
             let start_time = std::time::Instant::now();
             crate::logging::info(
                 "Building bundle",
                 Some("project"),
-                Some(&format!("output: {}", output_dir.display())),
+                Some(&format!("output: {}", validated.output_dir.display())),
             );
-            let mut cmd = std::process::Command::new(&sdk_info.flutter_bin);
+            let mut cmd = std::process::Command::new(&validated.sdk_info.flutter_bin);
             for arg in FLUTTER_ASSEMBLE_BASE_ARGS {
                 cmd.arg(arg);
             }
-            cmd.arg("-o").arg(&output_dir);
-            cmd.current_dir(&project_dir);
+            cmd.arg("-o").arg(&validated.output_dir);
+            cmd.current_dir(&validated.project_dir);
 
             crate::logging::run_subprocess(&mut cmd, "flutter assemble", "flutter")
                 .map_err(|e| format!("Build failed: {}", e))?;
 
-            let libapp = output_dir.join("lib/libapp.so");
+            let libapp = validated.output_dir.join("lib/libapp.so");
             if libapp.exists() {
-                let app_so = output_dir.join("app.so");
-                std::fs::copy(&libapp, &app_so)?;
+                let app_so = validated.output_dir.join("app.so");
+                std::fs::copy(&libapp, &app_so)
+                    .map_err(|e| format!("Failed to copy libapp.so to app.so: {}", e))?;
             }
 
             if let Ok(engine_dir) = crate::env::verify_engine_artifacts() {
                 let icu_src = engine_dir.join("icudtl.dat");
                 if icu_src.exists() {
-                    std::fs::copy(&icu_src, output_dir.join("icudtl.dat")).ok();
+                    std::fs::copy(&icu_src, validated.output_dir.join("icudtl.dat")).ok();
                 }
             }
 
@@ -300,30 +275,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             crate::logging::info(
                 "Build finished",
                 Some("bundle"),
-                Some(&format!("duration: {:.2}s, path: {}", duration.as_secs_f64(), output_dir.display())),
+                Some(&format!("duration: {:.2}s, path: {}", duration.as_secs_f64(), validated.output_dir.display())),
             );
             Ok(())
         }
 
-        Commands::Run {
-            path,
-            mode,
-            watch: _,
-            renderer,
-            verbose: _,
-            debug: _,
-        } => {
-            let is_flutter_project = path.join("pubspec.yaml").exists();
-            let is_aot_bundle = path.join("app.so").exists() || path.join("lib/libapp.so").exists();
-            let resolved_mode = mode.unwrap_or({
-                if is_flutter_project {
-                    Mode::Jit
-                } else if is_aot_bundle {
-                    Mode::Aot
-                } else {
-                    Mode::Jit
+        Commands::Run(args) => {
+            let validated = match validate_run(&args) {
+                Ok(v) => v,
+                Err(errors) => {
+                    for err in errors {
+                        crate::logging::error(&err.message, Some(&err.context), Some(&err.detail));
+                    }
+                    std::process::exit(1);
                 }
-            });
+            };
+
+            let path = &validated.path;
+            let resolved_mode = validated.mode;
 
             let aot_lib_path = match resolved_mode {
                 Mode::Aot => {
@@ -335,8 +304,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return Err(format!(
                             "AOT mode selected but neither app.so nor lib/libapp.so found in {:?}",
                             path
-                        )
-                        .into());
+                        ));
                     }
                 }
                 Mode::Jit => None,
@@ -344,15 +312,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             let assets_dir = match resolved_mode {
                 Mode::Jit => {
+                    let is_flutter_project = path.join("pubspec.yaml").exists();
                     if is_flutter_project {
-                        let sdk_info = resolve_and_verify_sdk()
-                            .map_err(|e| format!("Flutter SDK verification failed: {}", e))?;
+                        let sdk_info = validated
+                            .sdk_info
+                            .as_ref()
+                            .ok_or_else(|| "Flutter SDK not available for JIT mode".to_string())?;
 
                         let mut cmd = std::process::Command::new(&sdk_info.flutter_bin);
                         for arg in FLUTTER_BUILD_BUNDLE_ARGS {
                             cmd.arg(arg);
                         }
-                        cmd.current_dir(&path);
+                        cmd.current_dir(path);
                         crate::logging::run_subprocess(&mut cmd, "flutter build bundle", "flutter")
                             .map_err(|e| format!("Failed to compile Flutter bundle: {}", e))?;
                         path.join("build/flutter_assets")
@@ -363,7 +334,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } else if path.join("flutter_assets").exists() {
                         path.join("flutter_assets")
                     } else {
-                        return Err(format!("Cannot find Flutter assets in {:?}", path).into());
+                        return Err(format!("Cannot find Flutter assets in {:?}", path));
                     }
                 }
                 Mode::Aot => {
@@ -383,7 +354,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 engine_path.join("icudtl.dat")
             };
             if !icu_data_path.exists() {
-                return Err(format!("ICU data not found at {:?}", icu_data_path).into());
+                return Err(format!("ICU data not found at {:?}", icu_data_path));
             }
 
             crate::logging::debug(
@@ -437,7 +408,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Set up RenderBackend
             let wayland_display_ptr = conn.backend().display_ptr() as *mut std::ffi::c_void;
             let render_backend = create_render_backend(
-                renderer.unwrap_or_default(),
+                validated.renderer,
                 wayland_display_ptr,
                 &shm,
                 None,

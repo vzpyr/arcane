@@ -1,0 +1,621 @@
+//! Validation layer for shellhost.
+//!
+//! Validates paths, environment variables, permissions, and Flutter SDK requirements
+//! before any side effects occur. Reports all independent failures in a single batch.
+
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use crate::cli::{BuildArgs, Mode, RunArgs};
+use crate::env::{get_wayland_display, get_xdg_runtime_dir};
+use crate::sdk::{resolve_and_verify_sdk, SdkInfo};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationError {
+    pub message: String,
+    pub context: String,
+    pub detail: String,
+}
+
+impl ValidationError {
+    pub fn new(message: impl Into<String>, context: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            context: context.into(),
+            detail: detail.into(),
+        }
+    }
+}
+
+/// Validates that an input path exists, is a directory, is readable and traversable,
+/// contains no NUL bytes, and returns its canonicalized PathBuf.
+pub fn validate_input_dir(path: &Path, context: &str) -> Result<PathBuf, ValidationError> {
+    let path_str = path.display().to_string();
+
+    if path.as_os_str().is_empty() {
+        return Err(ValidationError::new(
+            "Path validation failed",
+            context,
+            "path must not be empty",
+        ));
+    }
+
+    if path.as_os_str().as_bytes().contains(&0) {
+        return Err(ValidationError::new(
+            "Path validation failed",
+            context,
+            format!("{}: path contains NUL byte", path_str),
+        ));
+    }
+
+    if !path.exists() {
+        return Err(ValidationError::new(
+            "Path validation failed",
+            context,
+            format!("{}: directory does not exist", path_str),
+        ));
+    }
+
+    if !path.is_dir() {
+        return Err(ValidationError::new(
+            "Path validation failed",
+            context,
+            format!("{}: path is not a directory", path_str),
+        ));
+    }
+
+    let canonical = match path.canonicalize() {
+        Ok(c) => c,
+        Err(e) => {
+            return Err(ValidationError::new(
+                "Path validation failed",
+                context,
+                format!("{}: failed to canonicalize: {}", path_str, e),
+            ));
+        }
+    };
+
+    // Check readable and traversable permissions via libc::access
+    let cstr = match CString::new(canonical.as_os_str().as_bytes()) {
+        Ok(c) => c,
+        Err(_) => {
+            return Err(ValidationError::new(
+                "Path validation failed",
+                context,
+                format!("{}: path contains NUL byte", path_str),
+            ));
+        }
+    };
+
+    let ret = unsafe { libc::access(cstr.as_ptr(), libc::R_OK | libc::X_OK) };
+    if ret != 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(ValidationError::new(
+            "Path validation failed",
+            context,
+            format!("{}: directory is not readable and traversable: {}", canonical.display(), err),
+        ));
+    }
+
+    Ok(canonical)
+}
+
+/// Validates an output directory path for the build command.
+/// The output directory must be missing, empty, or a previous shellhost bundle.
+pub fn validate_output_dir(path: &Path, context: &str) -> Result<PathBuf, ValidationError> {
+    let path_str = path.display().to_string();
+
+    if path.as_os_str().is_empty() {
+        return Err(ValidationError::new(
+            "Path validation failed",
+            context,
+            "path must not be empty",
+        ));
+    }
+
+    if path.as_os_str().as_bytes().contains(&0) {
+        return Err(ValidationError::new(
+            "Path validation failed",
+            context,
+            format!("{}: path contains NUL byte", path_str),
+        ));
+    }
+
+    if path.exists() {
+        if !path.is_dir() {
+            return Err(ValidationError::new(
+                "Path validation failed",
+                context,
+                format!("{}: output path exists and is not a directory", path_str),
+            ));
+        }
+
+        let canonical = match path.canonicalize() {
+            Ok(c) => c,
+            Err(e) => {
+                return Err(ValidationError::new(
+                    "Path validation failed",
+                    context,
+                    format!("{}: failed to canonicalize: {}", path_str, e),
+                ));
+            }
+        };
+
+        // Check writable and traversable
+        let cstr = match CString::new(canonical.as_os_str().as_bytes()) {
+            Ok(c) => c,
+            Err(_) => {
+                return Err(ValidationError::new(
+                    "Path validation failed",
+                    context,
+                    format!("{}: path contains NUL byte", path_str),
+                ));
+            }
+        };
+        let ret = unsafe { libc::access(cstr.as_ptr(), libc::W_OK | libc::X_OK) };
+        if ret != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(ValidationError::new(
+                "Path validation failed",
+                context,
+                format!("{}: output directory is not writable: {}", canonical.display(), err),
+            ));
+        }
+
+        // Check rule: missing, empty, or previous shellhost bundle
+        let read_dir = match std::fs::read_dir(&canonical) {
+            Ok(rd) => rd,
+            Err(e) => {
+                return Err(ValidationError::new(
+                    "Path validation failed",
+                    context,
+                    format!("{}: failed to read directory: {}", canonical.display(), e),
+                ));
+            }
+        };
+
+        let mut entries = read_dir.peekable();
+        if entries.peek().is_some() {
+            // Not empty. Must be a previous shellhost bundle with manifest.json
+            let manifest_path = canonical.join("manifest.json");
+            if !manifest_path.exists() {
+                return Err(ValidationError::new(
+                    "Path validation failed",
+                    context,
+                    format!(
+                        "{}: output directory is non-empty and not a valid shellhost bundle",
+                        canonical.display()
+                    ),
+                ));
+            }
+
+            // Verify manifest.json format is valid
+            let manifest_bytes = match std::fs::read(&manifest_path) {
+                Ok(b) => b,
+                Err(e) => {
+                    return Err(ValidationError::new(
+                        "Path validation failed",
+                        context,
+                        format!("{}: failed to read manifest.json: {}", manifest_path.display(), e),
+                    ));
+                }
+            };
+
+            let manifest_json: serde_json::Value = match serde_json::from_slice(&manifest_bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    return Err(ValidationError::new(
+                        "Path validation failed",
+                        context,
+                        format!("{}: invalid manifest.json: {}", manifest_path.display(), e),
+                    ));
+                }
+            };
+
+            if manifest_json.get("format").and_then(|v| v.as_u64()) != Some(1) {
+                return Err(ValidationError::new(
+                    "Path validation failed",
+                    context,
+                    format!("{}: manifest format must be 1", manifest_path.display()),
+                ));
+            }
+        }
+
+        Ok(canonical)
+    } else {
+        // Does not exist. Find the deepest existing ancestor and check permissions.
+        let mut ancestor = path.parent();
+        while let Some(anc) = ancestor {
+            if anc.as_os_str().is_empty() || anc == Path::new("") {
+                ancestor = Some(Path::new("."));
+                break;
+            }
+            if anc.exists() {
+                break;
+            }
+            ancestor = anc.parent();
+        }
+
+        let existing_ancestor = ancestor.unwrap_or_else(|| Path::new("."));
+        let canonical_ancestor = match existing_ancestor.canonicalize() {
+            Ok(c) => c,
+            Err(e) => {
+                return Err(ValidationError::new(
+                    "Path validation failed",
+                    context,
+                    format!("{}: failed to canonicalize parent: {}", existing_ancestor.display(), e),
+                ));
+            }
+        };
+
+        let cstr = match CString::new(canonical_ancestor.as_os_str().as_bytes()) {
+            Ok(c) => c,
+            Err(_) => {
+                return Err(ValidationError::new(
+                    "Path validation failed",
+                    context,
+                    format!("{}: parent path contains NUL byte", existing_ancestor.display()),
+                ));
+            }
+        };
+        let ret = unsafe { libc::access(cstr.as_ptr(), libc::W_OK | libc::X_OK) };
+        if ret != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(ValidationError::new(
+                "Path validation failed",
+                context,
+                format!("{}: parent directory is not writable: {}", canonical_ancestor.display(), err),
+            ));
+        }
+
+        // Return canonicalized parent joined with remaining components
+        let relative = path.strip_prefix(existing_ancestor).unwrap_or(path);
+        Ok(canonical_ancestor.join(relative))
+    }
+}
+
+/// Validates the runtime environment for the `run` command:
+/// - XDG_RUNTIME_DIR set, exists, is a directory, owned by current user
+/// - WAYLAND_DISPLAY set and non-empty
+pub fn validate_run_environment(errors: &mut Vec<ValidationError>) {
+    match get_xdg_runtime_dir() {
+        None => {
+            errors.push(ValidationError::new(
+                "Environment validation failed",
+                "env",
+                "XDG_RUNTIME_DIR is not set",
+            ));
+        }
+        Some(val) if val.trim().is_empty() => {
+            errors.push(ValidationError::new(
+                "Environment validation failed",
+                "env",
+                "XDG_RUNTIME_DIR is empty",
+            ));
+        }
+        Some(val) => {
+            let path = PathBuf::from(&val);
+            if !path.exists() {
+                errors.push(ValidationError::new(
+                    "Environment validation failed",
+                    "env",
+                    format!("XDG_RUNTIME_DIR '{}' does not exist", val),
+                ));
+            } else if !path.is_dir() {
+                errors.push(ValidationError::new(
+                    "Environment validation failed",
+                    "env",
+                    format!("XDG_RUNTIME_DIR '{}' is not a directory", val),
+                ));
+            } else {
+                match path.metadata() {
+                    Ok(meta) => {
+                        let uid = meta.uid();
+                        let current_uid = unsafe { libc::getuid() };
+                        if uid != current_uid {
+                            errors.push(ValidationError::new(
+                                "Environment validation failed",
+                                "env",
+                                format!(
+                                    "XDG_RUNTIME_DIR '{}' is owned by uid {}, expected {}",
+                                    val, uid, current_uid
+                                ),
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        errors.push(ValidationError::new(
+                            "Environment validation failed",
+                            "env",
+                            format!("failed to read metadata of XDG_RUNTIME_DIR '{}': {}", val, e),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    match get_wayland_display() {
+        None => {
+            errors.push(ValidationError::new(
+                "Environment validation failed",
+                "env",
+                "WAYLAND_DISPLAY is not set",
+            ));
+        }
+        Some(val) if val.trim().is_empty() => {
+            errors.push(ValidationError::new(
+                "Environment validation failed",
+                "env",
+                "WAYLAND_DISPLAY is empty",
+            ));
+        }
+        Some(_) => {}
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ValidatedRunArgs {
+    pub path: PathBuf,
+    pub mode: Mode,
+    pub watch: bool,
+    pub renderer: crate::render::RendererType,
+    pub sdk_info: Option<SdkInfo>,
+}
+
+/// Validates arguments and environment for `shellhost run`.
+pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationError>> {
+    let mut errors = Vec::new();
+
+    // 1. Validate environment
+    validate_run_environment(&mut errors);
+
+    // 2. Validate input path
+    let canonical_path = match validate_input_dir(&args.path, "path") {
+        Ok(p) => Some(p),
+        Err(e) => {
+            errors.push(e);
+            None
+        }
+    };
+
+    // 3. Mode detection and consistency
+    let mut detected_mode = args.mode;
+    if let Some(ref path) = canonical_path {
+        let is_project = path.join("pubspec.yaml").exists();
+        let is_bundle = path.join("manifest.json").exists()
+            || path.join("app.so").exists()
+            || path.join("lib/libapp.so").exists();
+
+        if let Some(explicit_mode) = args.mode {
+            match explicit_mode {
+                Mode::Jit => {
+                    if !is_project {
+                        errors.push(ValidationError::new(
+                            "Validation failed",
+                            "mode",
+                            format!(
+                                "{}: JIT mode requested but pubspec.yaml not found in directory",
+                                path.display()
+                            ),
+                        ));
+                    }
+                }
+                Mode::Aot => {
+                    if !is_bundle {
+                        errors.push(ValidationError::new(
+                            "Validation failed",
+                            "mode",
+                            format!(
+                                "{}: AOT mode requested but neither manifest.json nor app.so found",
+                                path.display()
+                            ),
+                        ));
+                    }
+                }
+            }
+        } else {
+            // Auto-detect mode
+            if is_project {
+                detected_mode = Some(Mode::Jit);
+            } else if is_bundle {
+                detected_mode = Some(Mode::Aot);
+            } else {
+                errors.push(ValidationError::new(
+                    "Validation failed",
+                    "path",
+                    format!(
+                        "{}: directory is neither a Flutter project (missing pubspec.yaml) nor an AOT bundle (missing app.so/manifest.json)",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+    }
+
+    // 4. Watch flag check: watch is jit only
+    if args.watch && detected_mode == Some(Mode::Aot) {
+        errors.push(ValidationError::new(
+            "Validation failed",
+            "watch",
+            "--watch cannot be used in AOT mode (jit only)",
+        ));
+    }
+
+    // 5. Flutter SDK check for JIT mode
+    let mut sdk_info = None;
+    if detected_mode == Some(Mode::Jit) {
+        match resolve_and_verify_sdk() {
+            Ok(info) => {
+                sdk_info = Some(info);
+            }
+            Err(e) => {
+                errors.push(ValidationError::new(
+                    "Flutter SDK validation failed",
+                    "sdk",
+                    e,
+                ));
+            }
+        }
+    }
+
+    // 6. Engine artifacts verification
+    if let Err(e) = crate::env::verify_engine_artifacts() {
+        errors.push(ValidationError::new(
+            "Engine verification failed",
+            "engine",
+            e,
+        ));
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    Ok(ValidatedRunArgs {
+        path: canonical_path.unwrap(),
+        mode: detected_mode.unwrap(),
+        watch: args.watch,
+        renderer: args.renderer,
+        sdk_info,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct ValidatedBuildArgs {
+    pub project_dir: PathBuf,
+    pub output_dir: PathBuf,
+    pub sdk_info: SdkInfo,
+}
+
+/// Validates arguments for `shellhost build`.
+pub fn validate_build(args: &BuildArgs) -> Result<ValidatedBuildArgs, Vec<ValidationError>> {
+    let mut errors = Vec::new();
+
+    // 1. Validate project directory
+    let canonical_project = match validate_input_dir(&args.project_dir, "project_dir") {
+        Ok(p) => {
+            let pubspec = p.join("pubspec.yaml");
+            if !pubspec.exists() {
+                errors.push(ValidationError::new(
+                    "Validation failed",
+                    "project_dir",
+                    format!("{}: pubspec.yaml not found", p.display()),
+                ));
+                None
+            } else {
+                Some(p)
+            }
+        }
+        Err(e) => {
+            errors.push(e);
+            None
+        }
+    };
+
+    // 2. Validate output directory
+    let canonical_output = match validate_output_dir(&args.output_dir, "output_dir") {
+        Ok(p) => Some(p),
+        Err(e) => {
+            errors.push(e);
+            None
+        }
+    };
+
+    // 3. Flutter SDK check
+    let mut sdk_info = None;
+    match resolve_and_verify_sdk() {
+        Ok(info) => {
+            sdk_info = Some(info);
+        }
+        Err(e) => {
+            errors.push(ValidationError::new(
+                "Flutter SDK validation failed",
+                "sdk",
+                e,
+            ));
+        }
+    }
+
+    // 4. Engine artifacts verification
+    if let Err(e) = crate::env::verify_engine_artifacts() {
+        errors.push(ValidationError::new(
+            "Engine verification failed",
+            "engine",
+            e,
+        ));
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    Ok(ValidatedBuildArgs {
+        project_dir: canonical_project.unwrap(),
+        output_dir: canonical_output.unwrap(),
+        sdk_info: sdk_info.unwrap(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn test_validate_input_dir() {
+        let temp = std::env::temp_dir().join("test_shellhost_validate_input");
+        fs::create_dir_all(&temp).unwrap();
+
+        assert!(validate_input_dir(&temp, "test").is_ok());
+
+        let non_existent = temp.join("does_not_exist");
+        assert!(validate_input_dir(&non_existent, "test").is_err());
+
+        let file = temp.join("file.txt");
+        fs::write(&file, "hello").unwrap();
+        assert!(validate_input_dir(&file, "test").is_err());
+
+        let empty = PathBuf::from("");
+        assert!(validate_input_dir(&empty, "test").is_err());
+
+        fs::remove_dir_all(&temp).ok();
+    }
+
+    #[test]
+    fn test_validate_output_dir_rules() {
+        let temp = std::env::temp_dir().join("test_shellhost_validate_output");
+        fs::create_dir_all(&temp).unwrap();
+
+        // 1. Missing directory whose parent exists is OK
+        let missing = temp.join("sub_missing");
+        assert!(validate_output_dir(&missing, "test").is_ok());
+
+        // 2. Empty directory is OK
+        let empty = temp.join("empty_dir");
+        fs::create_dir_all(&empty).unwrap();
+        assert!(validate_output_dir(&empty, "test").is_ok());
+
+        // 3. Non-empty directory without manifest is rejected
+        let non_bundle = temp.join("non_bundle");
+        fs::create_dir_all(&non_bundle).unwrap();
+        fs::write(non_bundle.join("random.txt"), "hello").unwrap();
+        assert!(validate_output_dir(&non_bundle, "test").is_err());
+
+        // 4. Non-empty directory with valid manifest.json (format: 1) is OK
+        let bundle = temp.join("bundle");
+        fs::create_dir_all(&bundle).unwrap();
+        fs::write(bundle.join("manifest.json"), r#"{"format": 1, "engine": "abc"}"#).unwrap();
+        assert!(validate_output_dir(&bundle, "test").is_ok());
+
+        // 5. Non-empty directory with invalid manifest format is rejected
+        let bad_bundle = temp.join("bad_bundle");
+        fs::create_dir_all(&bad_bundle).unwrap();
+        fs::write(bad_bundle.join("manifest.json"), r#"{"format": 2}"#).unwrap();
+        assert!(validate_output_dir(&bad_bundle, "test").is_err());
+
+        fs::remove_dir_all(&temp).ok();
+    }
+}
