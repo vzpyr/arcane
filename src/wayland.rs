@@ -34,43 +34,7 @@ use crate::outputs::collect_outputs;
 use crate::render::RenderBackend;
 use crate::surfaces::{validate_layer_config, LayerSurfaceState, ManagedSurface, SurfaceManager, WlEdges};
 
-struct SurfaceUserData {
-    state_ptr: *mut WaylandState,
-    view_id: i64,
-}
 
-unsafe extern "C" fn make_surface_current(
-    user_data: *mut c_void,
-    state_changed: *mut bool,
-) -> bool {
-    let data = &*(user_data as *const SurfaceUserData);
-    tracing::info!("make_surface_current called for view_id={}", data.view_id);
-    let state = &mut *data.state_ptr;
-    let ok = state.render_backend.make_current(data.view_id);
-    if !state_changed.is_null() {
-        *state_changed = false;
-    }
-    ok
-}
-
-unsafe extern "C" fn clear_surface_current(
-    user_data: *mut c_void,
-    state_changed: *mut bool,
-) -> bool {
-    let data = &*(user_data as *const SurfaceUserData);
-    tracing::debug!("clear_surface_current called for view_id={}", data.view_id);
-    if !state_changed.is_null() {
-        *state_changed = false;
-    }
-    true
-}
-
-unsafe extern "C" fn destroy_surface_user_data(user_data: *mut c_void) {
-    if !user_data.is_null() {
-        let data = Box::from_raw(user_data as *mut SurfaceUserData);
-        tracing::info!("destroy_surface_user_data called for view_id={}", data.view_id);
-    }
-}
 
 pub struct WaylandState {
     pub conn: Connection,
@@ -181,35 +145,12 @@ impl WaylandState {
         config: &FlutterBackingStoreConfig,
         backing_store_out: &mut FlutterBackingStore,
     ) -> bool {
-        let view_id = config.view_id;
-        tracing::info!("create_backing_store view_id={}", view_id);
-        let user_data = Box::into_raw(Box::new(SurfaceUserData {
-            state_ptr: self as *mut WaylandState,
-            view_id,
-        }));
-
-        backing_store_out.struct_size = std::mem::size_of::<FlutterBackingStore>();
-        backing_store_out.user_data = user_data as *mut c_void;
-        backing_store_out.type_ = FlutterBackingStoreType_kFlutterBackingStoreTypeOpenGL;
-        backing_store_out.did_update = true;
-
-        backing_store_out.__bindgen_anon_1.open_gl.type_ =
-            FlutterOpenGLTargetType_kFlutterOpenGLTargetTypeSurface;
-        backing_store_out.__bindgen_anon_1.open_gl.__bindgen_anon_1.surface =
-            FlutterOpenGLSurface {
-                struct_size: std::mem::size_of::<FlutterOpenGLSurface>(),
-                user_data: user_data as *mut c_void,
-                make_current_callback: Some(make_surface_current),
-                clear_current_callback: Some(clear_surface_current),
-                destruction_callback: Some(destroy_surface_user_data),
-                format: 0x8058, // GL_RGBA8
-            };
-
-        true
+        let state_ptr = self as *mut WaylandState as *mut c_void;
+        self.render_backend.create_backing_store(config, backing_store_out, state_ptr)
     }
 
-    pub fn collect_backing_store(&mut self, _renderer: &FlutterBackingStore) -> bool {
-        true
+    pub fn collect_backing_store(&mut self, renderer: &FlutterBackingStore) -> bool {
+        self.render_backend.collect_backing_store(renderer)
     }
 
     pub fn present_view(&mut self, present_info: &FlutterPresentViewInfo) -> bool {

@@ -1,9 +1,13 @@
 pub mod egl;
+pub mod shm;
 
+use std::ffi::c_void;
 use wayland_client::protocol::wl_surface::WlSurface;
+use crate::flutter_sys::*;
 
 pub trait RenderBackend {
     fn name(&self) -> &'static str;
+    fn renderer_type(&self) -> FlutterRendererType;
 
     fn create_surface(
         &mut self,
@@ -36,5 +40,14 @@ pub trait RenderBackend {
         false
     }
 
-    fn get_proc_address(&self, procname: &str) -> *mut std::ffi::c_void;
+    fn get_proc_address(&self, procname: &str) -> *mut c_void;
+
+    fn create_backing_store(
+        &mut self,
+        config: &FlutterBackingStoreConfig,
+        backing_store_out: &mut FlutterBackingStore,
+        state_ptr: *mut c_void,
+    ) -> bool;
+
+    fn collect_backing_store(&mut self, renderer: &FlutterBackingStore) -> bool;
 }

@@ -1,10 +1,46 @@
 use std::collections::HashMap;
+use std::ffi::c_void;
 use khronos_egl as egl;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::Proxy;
 use wayland_egl::WlEglSurface;
 
+use crate::flutter_sys::*;
 use super::RenderBackend;
+
+struct EglSurfaceUserData {
+    backend_ptr: *mut EglBackend,
+    view_id: i64,
+}
+
+unsafe extern "C" fn make_surface_current(
+    user_data: *mut c_void,
+    state_changed: *mut bool,
+) -> bool {
+    let data = &*(user_data as *const EglSurfaceUserData);
+    let backend = &*data.backend_ptr;
+    let ok = backend.make_current(data.view_id);
+    if !state_changed.is_null() {
+        *state_changed = false;
+    }
+    ok
+}
+
+unsafe extern "C" fn clear_surface_current(
+    _user_data: *mut c_void,
+    state_changed: *mut bool,
+) -> bool {
+    if !state_changed.is_null() {
+        *state_changed = false;
+    }
+    true
+}
+
+unsafe extern "C" fn destroy_surface_user_data(user_data: *mut c_void) {
+    if !user_data.is_null() {
+        drop(Box::from_raw(user_data as *mut EglSurfaceUserData));
+    }
+}
 
 struct EglViewTarget {
     wl_egl: WlEglSurface,
@@ -26,6 +62,10 @@ pub struct EglBackend {
 
 impl EglBackend {
     pub fn new(wayland_display_ptr: *mut std::ffi::c_void) -> Result<Self, String> {
+        if std::env::var("SHELLHOST_TEST_EGL_FAIL").is_ok() {
+            return Err("Simulated EGL initialization failure for testing fallback".to_string());
+        }
+
         let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
             .map_err(|e| format!("Failed to dynamically load EGL 1.5: {:?}", e))?;
 
@@ -257,11 +297,51 @@ impl RenderBackend for EglBackend {
             .is_ok()
     }
 
-    fn get_proc_address(&self, procname: &str) -> *mut std::ffi::c_void {
+    fn get_proc_address(&self, procname: &str) -> *mut c_void {
         self.egl
             .get_proc_address(procname)
-            .map(|f| f as *mut std::ffi::c_void)
+            .map(|f| f as *mut c_void)
             .unwrap_or(std::ptr::null_mut())
+    }
+
+    fn renderer_type(&self) -> FlutterRendererType {
+        FlutterRendererType_kOpenGL
+    }
+
+    fn create_backing_store(
+        &mut self,
+        config: &FlutterBackingStoreConfig,
+        backing_store_out: &mut FlutterBackingStore,
+        _state_ptr: *mut c_void,
+    ) -> bool {
+        let view_id = config.view_id;
+        let user_data = Box::into_raw(Box::new(EglSurfaceUserData {
+            backend_ptr: self as *mut EglBackend,
+            view_id,
+        }));
+
+        backing_store_out.struct_size = std::mem::size_of::<FlutterBackingStore>();
+        backing_store_out.user_data = user_data as *mut c_void;
+        backing_store_out.type_ = FlutterBackingStoreType_kFlutterBackingStoreTypeOpenGL;
+        backing_store_out.did_update = true;
+
+        backing_store_out.__bindgen_anon_1.open_gl.type_ =
+            FlutterOpenGLTargetType_kFlutterOpenGLTargetTypeSurface;
+        backing_store_out.__bindgen_anon_1.open_gl.__bindgen_anon_1.surface =
+            FlutterOpenGLSurface {
+                struct_size: std::mem::size_of::<FlutterOpenGLSurface>(),
+                user_data: user_data as *mut c_void,
+                make_current_callback: Some(make_surface_current),
+                clear_current_callback: Some(clear_surface_current),
+                destruction_callback: Some(destroy_surface_user_data),
+                format: 0x8058, // GL_RGBA8
+            };
+
+        true
+    }
+
+    fn collect_backing_store(&mut self, _renderer: &FlutterBackingStore) -> bool {
+        true
     }
 }
 

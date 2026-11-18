@@ -32,7 +32,7 @@ use wayland_client::{globals::registry_queue_init, Connection};
 
 use crate::engine::{EngineConfig, FlutterEngineWrapper, TaskRunnerState};
 use crate::flutter_sys::*;
-use crate::render::{egl::EglBackend, RenderBackend};
+use crate::render::{egl::EglBackend, shm::SoftwareBackend, RenderBackend};
 use crate::wayland::WaylandState;
 
 #[derive(Parser)]
@@ -57,9 +57,9 @@ enum Commands {
         #[arg(long)]
         engine_dir: Option<PathBuf>,
 
-        /// Renderer backend: egl or software
-        #[arg(long, value_enum, default_value_t = RendererType::Egl)]
-        renderer: RendererType,
+        /// Renderer backend: egl or software (default: auto-detect EGL with software fallback)
+        #[arg(long, value_enum)]
+        renderer: Option<RendererType>,
 
         /// Entry point Dart file (default lib/main.dart)
         #[arg(long)]
@@ -128,6 +128,15 @@ unsafe extern "C" fn gl_fbo_callback(_user_data: *mut c_void) -> u32 {
 }
 
 unsafe extern "C" fn gl_present(_user_data: *mut c_void) -> bool {
+    true
+}
+
+unsafe extern "C" fn software_surface_present_callback(
+    _user_data: *mut c_void,
+    _allocation: *const c_void,
+    _row_bytes: usize,
+    _height: usize,
+) -> bool {
     true
 }
 
@@ -329,19 +338,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Set up RenderBackend
             let wayland_display_ptr = conn.backend().display_ptr() as *mut std::ffi::c_void;
             let render_backend: Box<dyn RenderBackend> = match renderer {
-                RendererType::Egl => {
-                    match EglBackend::new(wayland_display_ptr) {
-                        Ok(egl) => Box::new(egl),
-                        Err(e) => {
-                            tracing::error!("EGL initialization failed: {}", e);
-                            return Err(format!("EGL initialization failed: {}", e).into());
-                        }
+                Some(RendererType::Software) => {
+                    tracing::info!("Using Software renderer as explicitly requested (--renderer software)");
+                    Box::new(SoftwareBackend::new(Shm::from(shm.wl_shm().clone())))
+                }
+                Some(RendererType::Egl) => match EglBackend::new(wayland_display_ptr) {
+                    Ok(egl) => {
+                        tracing::info!("Using EGL renderer as explicitly requested (--renderer egl)");
+                        Box::new(egl)
                     }
-                }
-                RendererType::Software => {
-                    return Err("Software renderer fallback will be implemented in Milestone 2".into());
-                }
+                    Err(e) => {
+                        return Err(format!("EGL renderer explicitly requested but failed: {}", e).into());
+                    }
+                },
+                None => match EglBackend::new(wayland_display_ptr) {
+                    Ok(egl) => {
+                        tracing::info!("Auto-detected EGL renderer successfully");
+                        Box::new(egl)
+                    }
+                    Err(e) => {
+                        tracing::warn!("EGL initialization failed: {}. Falling back to software renderer.", e);
+                        Box::new(SoftwareBackend::new(Shm::from(shm.wl_shm().clone())))
+                    }
+                },
             };
+
+            let renderer_type = render_backend.renderer_type();
 
             // Single-threaded Calloop event loop
             let mut event_loop = calloop::EventLoop::<WaylandState>::try_new()
@@ -377,25 +399,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ));
             let state_ptr = &mut *state as *mut WaylandState;
 
-            let renderer_config = FlutterRendererConfig {
-                type_: FlutterRendererType_kOpenGL,
-                __bindgen_anon_1: FlutterRendererConfig__bindgen_ty_1 {
-                    open_gl: FlutterOpenGLRendererConfig {
-                        struct_size: std::mem::size_of::<FlutterOpenGLRendererConfig>(),
-                        make_current: Some(gl_make_current),
-                        clear_current: Some(gl_clear_current),
-                        present: Some(gl_present),
-                        fbo_callback: Some(gl_fbo_callback),
-                        make_resource_current: Some(gl_make_resource_current),
-                        fbo_reset_after_present: false,
-                        surface_transformation: None,
-                        gl_proc_resolver: Some(gl_proc_resolver),
-                        gl_external_texture_frame_callback: None,
-                        fbo_with_frame_info_callback: None,
-                        present_with_info: None,
-                        populate_existing_damage: None,
+            #[allow(non_upper_case_globals)]
+            let renderer_config = match renderer_type {
+                FlutterRendererType_kOpenGL => FlutterRendererConfig {
+                    type_: FlutterRendererType_kOpenGL,
+                    __bindgen_anon_1: FlutterRendererConfig__bindgen_ty_1 {
+                        open_gl: FlutterOpenGLRendererConfig {
+                            struct_size: std::mem::size_of::<FlutterOpenGLRendererConfig>(),
+                            make_current: Some(gl_make_current),
+                            clear_current: Some(gl_clear_current),
+                            present: Some(gl_present),
+                            fbo_callback: Some(gl_fbo_callback),
+                            make_resource_current: Some(gl_make_resource_current),
+                            fbo_reset_after_present: false,
+                            surface_transformation: None,
+                            gl_proc_resolver: Some(gl_proc_resolver),
+                            gl_external_texture_frame_callback: None,
+                            fbo_with_frame_info_callback: None,
+                            present_with_info: None,
+                            populate_existing_damage: None,
+                        },
                     },
                 },
+                FlutterRendererType_kSoftware => FlutterRendererConfig {
+                    type_: FlutterRendererType_kSoftware,
+                    __bindgen_anon_1: FlutterRendererConfig__bindgen_ty_1 {
+                        software: FlutterSoftwareRendererConfig {
+                            struct_size: std::mem::size_of::<FlutterSoftwareRendererConfig>(),
+                            surface_present_callback: Some(software_surface_present_callback),
+                        },
+                    },
+                },
+                _ => unreachable!(),
             };
 
             let compositor = FlutterCompositor {

@@ -92,6 +92,7 @@ fn main() {
     bindings
         .write_to_file(&bindings_path)
         .expect("Couldn't write bindings!");
+    let _ = bindings.write_to_file(engine_dir.join("bindings.rs"));
 
     println!("cargo:rustc-link-search=native={}", engine_dir.display());
     println!("cargo:rustc-link-lib=dylib=flutter_engine");
