@@ -137,24 +137,29 @@ impl WaylandState {
     }
 
     pub fn on_vsync_request(&mut self, baton: isize) {
-        if let Some(engine) = &self.engine {
-            if !self.has_presented || self.surfaces.is_empty() {
-                let now = unsafe { FlutterEngineGetCurrentTime() };
-                unsafe {
-                    FlutterEngineOnVsync(engine.handle, baton, now, now + 16_666_666);
-                }
-                return;
+        let Some(engine) = &self.engine else {
+            return;
+        };
+
+        if !self.has_presented || self.surfaces.is_empty() {
+            let now = unsafe { FlutterEngineGetCurrentTime() };
+            unsafe {
+                FlutterEngineOnVsync(engine.handle, baton, now, now + 16_666_666);
             }
+            return;
         }
 
-        self.vsync_batons.push(baton);
         if !self.pending_frame_callback {
-            if let Some((_, surface)) = self.surfaces.iter().next() {
-                let wl_surf = surface.wl_surface().clone();
-                wl_surf.frame(&self.qh, FrameCallbackData(wl_surf.clone()));
-                self.pending_frame_callback = true;
-                let _ = self.conn.flush();
+            // No frame is currently in-flight with the compositor; immediately fulfill
+            // vsync so Flutter can draw the first animation/interaction frame without delay.
+            let now = unsafe { FlutterEngineGetCurrentTime() };
+            unsafe {
+                FlutterEngineOnVsync(engine.handle, baton, now, now + 16_666_666);
             }
+        } else {
+            // A frame has already been committed and is awaiting the compositor's next vblank.
+            // Queue this vsync request; it will be fulfilled as soon as `frame()` fires.
+            self.vsync_batons.push(baton);
         }
     }
 
@@ -219,12 +224,12 @@ impl WaylandState {
             self.render_backend.present(view_id);
             self.has_presented = true;
 
-            // Commit the surface so the compositor receives the newly attached buffer
-            wl_surface.commit();
-
-            // Request frame callback for vsync
+            // Request frame callback for vsync BEFORE committing
             wl_surface.frame(&self.qh, FrameCallbackData(wl_surface.clone()));
             self.pending_frame_callback = true;
+
+            // Commit the surface so the compositor receives the newly attached buffer AND the frame callback
+            wl_surface.commit();
             let _ = self.conn.flush();
             tracing::info!("Presented view_id={}", view_id);
             true
@@ -652,6 +657,7 @@ impl CompositorHandler for WaylandState {
         _surface: &wl_surface::WlSurface,
         _time: u32,
     ) {
+        tracing::debug!("Compositor frame callback fired time={}", _time);
         self.flush_vsync();
     }
 
@@ -828,13 +834,28 @@ impl PointerHandler for WaylandState {
                     self.input_state.pointer_x = phys_x;
                     self.input_state.pointer_y = phys_y;
 
-                    let phase = if self.input_state.buttons != 0 {
-                        FlutterPointerPhase_kMove
-                    } else {
-                        FlutterPointerPhase_kHover
-                    };
-
                     if let Some(engine) = &self.engine {
+                        if self.input_state.current_view_id != Some(view_id) {
+                            self.input_state.current_view_id = Some(view_id);
+                            let add_event = self.input_state.make_pointer_event(
+                                FlutterPointerPhase_kAdd,
+                                view_id,
+                                phys_x,
+                                phys_y,
+                                self.input_state.buttons,
+                                FlutterPointerSignalKind_kFlutterPointerSignalKindNone,
+                                0.0,
+                                0.0,
+                            );
+                            engine.send_pointer_event(&add_event);
+                        }
+
+                        let phase = if self.input_state.buttons != 0 {
+                            FlutterPointerPhase_kMove
+                        } else {
+                            FlutterPointerPhase_kHover
+                        };
+
                         let motion_event = self.input_state.make_pointer_event(
                             phase,
                             view_id,
