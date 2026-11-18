@@ -14,6 +14,7 @@ use crate::sdk::{resolve_and_verify_sdk, SdkInfo};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
+    pub is_usage_error: bool,
     pub message: String,
     pub context: String,
     pub detail: String,
@@ -22,6 +23,16 @@ pub struct ValidationError {
 impl ValidationError {
     pub fn new(message: impl Into<String>, context: impl Into<String>, detail: impl Into<String>) -> Self {
         Self {
+            is_usage_error: false,
+            message: message.into(),
+            context: context.into(),
+            detail: detail.into(),
+        }
+    }
+
+    pub fn usage(message: impl Into<String>, context: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            is_usage_error: true,
             message: message.into(),
             context: context.into(),
             detail: detail.into(),
@@ -358,8 +369,8 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
             match explicit_mode {
                 Mode::Jit => {
                     if !is_project {
-                        errors.push(ValidationError::new(
-                            "Validation failed",
+                        errors.push(ValidationError::usage(
+                            "Usage error",
                             "mode",
                             format!(
                                 "{}: JIT mode requested but pubspec.yaml not found in directory",
@@ -370,8 +381,8 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
                 }
                 Mode::Aot => {
                     if !is_bundle {
-                        errors.push(ValidationError::new(
-                            "Validation failed",
+                        errors.push(ValidationError::usage(
+                            "Usage error",
                             "mode",
                             format!(
                                 "{}: AOT mode requested but neither manifest.json nor app.so found",
@@ -384,8 +395,8 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
         } else {
             // Auto-detect mode: requires --mode if both signatures are present
             if is_project && is_bundle {
-                errors.push(ValidationError::new(
-                    "Validation failed",
+                errors.push(ValidationError::usage(
+                    "Usage error",
                     "mode",
                     format!(
                         "{}: directory contains both a Flutter project (pubspec.yaml) and an AOT bundle (manifest.json/app.so); --mode jit or --mode aot is required",
@@ -411,8 +422,8 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
 
     // 4. Watch flag check: watch is jit only
     if args.watch && detected_mode == Some(Mode::Aot) {
-        errors.push(ValidationError::new(
-            "Validation failed",
+        errors.push(ValidationError::usage(
+            "Usage error",
             "watch",
             "--watch cannot be used in AOT mode (jit only)",
         ));
@@ -670,6 +681,75 @@ mod tests {
         if let Err(ref errs) = res_aot {
             assert!(!errs.iter().any(|e| e.context == "mode"));
         }
+
+        fs::remove_dir_all(&temp).ok();
+    }
+
+    #[test]
+    fn test_usage_error_flags_and_mode_mismatch() {
+        let temp = std::env::temp_dir().join("test_shellhost_usage_errors");
+        let proj_dir = temp.join("proj_only");
+        let bundle_dir = temp.join("bundle_only");
+        fs::create_dir_all(&proj_dir).unwrap();
+        fs::create_dir_all(&bundle_dir).unwrap();
+
+        fs::write(proj_dir.join("pubspec.yaml"), "name: p\n").unwrap();
+
+        let manifest = crate::manifest::BundleManifest::for_pinned_engine();
+        manifest.write_to_dir(&bundle_dir).unwrap();
+        fs::write(bundle_dir.join("app.so"), "dummy").unwrap();
+
+        // 1. --watch with AOT bundle -> is_usage_error = true
+        let run_watch_aot = RunArgs {
+            help: None,
+            path: bundle_dir.clone(),
+            mode: None,
+            watch: true,
+            renderer: crate::render::RendererType::Auto,
+            verbose: false,
+            debug: false,
+        };
+        let errs = validate_run(&run_watch_aot).err().unwrap();
+        assert!(errs.iter().any(|e| e.is_usage_error && e.context == "watch"));
+
+        // 2. --mode aot on project only -> is_usage_error = true
+        let run_mismatch_aot = RunArgs {
+            help: None,
+            path: proj_dir.clone(),
+            mode: Some(Mode::Aot),
+            watch: false,
+            renderer: crate::render::RendererType::Auto,
+            verbose: false,
+            debug: false,
+        };
+        let errs = validate_run(&run_mismatch_aot).err().unwrap();
+        assert!(errs.iter().any(|e| e.is_usage_error && e.context == "mode"));
+
+        // 3. --mode jit on bundle only -> is_usage_error = true
+        let run_mismatch_jit = RunArgs {
+            help: None,
+            path: bundle_dir.clone(),
+            mode: Some(Mode::Jit),
+            watch: false,
+            renderer: crate::render::RendererType::Auto,
+            verbose: false,
+            debug: false,
+        };
+        let errs = validate_run(&run_mismatch_jit).err().unwrap();
+        assert!(errs.iter().any(|e| e.is_usage_error && e.context == "mode"));
+
+        // 4. Missing path -> is_usage_error = false
+        let run_missing = RunArgs {
+            help: None,
+            path: temp.join("nonexistent"),
+            mode: None,
+            watch: false,
+            renderer: crate::render::RendererType::Auto,
+            verbose: false,
+            debug: false,
+        };
+        let errs = validate_run(&run_missing).err().unwrap();
+        assert!(!errs.iter().any(|e| e.is_usage_error));
 
         fs::remove_dir_all(&temp).ok();
     }

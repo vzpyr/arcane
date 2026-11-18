@@ -236,10 +236,16 @@ fn run_command(command: Commands) -> Result<(), String> {
             let validated = match validate_build(&args) {
                 Ok(v) => v,
                 Err(errors) => {
+                    let has_usage_err = errors.iter().any(|e| e.is_usage_error);
                     for err in errors {
                         crate::logging::error(&err.message, Some(&err.context), Some(&err.detail));
                     }
-                    std::process::exit(1);
+                    if has_usage_err {
+                        eprintln!("Run 'shellhost help build' for usage");
+                        std::process::exit(2);
+                    } else {
+                        std::process::exit(1);
+                    }
                 }
             };
 
@@ -250,10 +256,16 @@ fn run_command(command: Commands) -> Result<(), String> {
             let validated = match validate_run(&args) {
                 Ok(v) => v,
                 Err(errors) => {
+                    let has_usage_err = errors.iter().any(|e| e.is_usage_error);
                     for err in errors {
                         crate::logging::error(&err.message, Some(&err.context), Some(&err.detail));
                     }
-                    std::process::exit(1);
+                    if has_usage_err {
+                        eprintln!("Run 'shellhost help run' for usage");
+                        std::process::exit(2);
+                    } else {
+                        std::process::exit(1);
+                    }
                 }
             };
 
