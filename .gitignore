@@ -3,3 +3,5 @@
 .dart_tool/
 build/
 .DS_Store
+**/linux/flutter/ephemeral/
+**/linux/

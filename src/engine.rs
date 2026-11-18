@@ -133,12 +133,14 @@ unsafe extern "C" fn remove_view_callback(result: *const FlutterRemoveViewResult
 pub struct EngineConfig {
     pub assets_path: String,
     pub icu_data_path: String,
+    pub aot_lib_path: Option<String>,
     pub command_line_args: Vec<String>,
 }
 
 pub struct FlutterEngineWrapper {
     pub handle: FlutterEngine,
     pub task_runner: Arc<TaskRunnerState>,
+    pub aot_data: FlutterEngineAOTData,
 }
 
 impl FlutterEngineWrapper {
@@ -153,6 +155,29 @@ impl FlutterEngineWrapper {
     ) -> Result<Self, String> {
         let c_assets_path = CString::new(config.assets_path).unwrap();
         let c_icu_path = CString::new(config.icu_data_path).unwrap();
+
+        let mut aot_data: FlutterEngineAOTData = std::ptr::null_mut();
+        let mut _c_elf_path: Option<CString> = None;
+        if let Some(ref aot_path) = config.aot_lib_path {
+            let elf_path = std::fs::canonicalize(aot_path)
+                .map_err(|e| format!("Failed to canonicalize AOT ELF path {:?}: {}", aot_path, e))?;
+            let c_str = CString::new(elf_path.to_str().unwrap())
+                .map_err(|e| format!("Invalid AOT ELF path: {}", e))?;
+            let aot_source = FlutterEngineAOTDataSource {
+                type_: FlutterEngineAOTDataSourceType_kFlutterEngineAOTDataSourceTypeElfPath,
+                __bindgen_anon_1: FlutterEngineAOTDataSource__bindgen_ty_1 {
+                    elf_path: c_str.as_ptr(),
+                },
+            };
+            let aot_res = unsafe { FlutterEngineCreateAOTData(&aot_source, &mut aot_data) };
+            if aot_res != FlutterEngineResult_kSuccess {
+                return Err(format!(
+                    "FlutterEngineCreateAOTData failed with code {}. Note: AOT mode requires an AOT-capable Flutter engine binary.",
+                    aot_res
+                ));
+            }
+            _c_elf_path = Some(c_str);
+        }
 
         let mut c_args: Vec<CString> = Vec::new();
         c_args.push(CString::new("shellhost").unwrap());
@@ -191,6 +216,7 @@ impl FlutterEngineWrapper {
             shutdown_dart_vm_when_done: true,
             compositor,
             dart_old_gen_heap_size: -1,
+            aot_data,
             ..Default::default()
         };
 
@@ -207,11 +233,21 @@ impl FlutterEngineWrapper {
         };
 
         if result != FlutterEngineResult_kSuccess {
+            if !aot_data.is_null() {
+                unsafe {
+                    FlutterEngineCollectAOTData(aot_data);
+                }
+            }
             return Err(format!("FlutterEngineInitialize failed with code {}", result));
         }
 
         let run_res = unsafe { FlutterEngineRunInitialized(engine_handle) };
         if run_res != FlutterEngineResult_kSuccess {
+            if !aot_data.is_null() {
+                unsafe {
+                    FlutterEngineCollectAOTData(aot_data);
+                }
+            }
             return Err(format!("FlutterEngineRunInitialized failed with code {}", run_res));
         }
 
@@ -220,6 +256,7 @@ impl FlutterEngineWrapper {
         Ok(Self {
             handle: engine_handle,
             task_runner,
+            aot_data,
         })
     }
 
@@ -349,6 +386,11 @@ impl Drop for FlutterEngineWrapper {
             unsafe {
                 FlutterEngineDeinitialize(self.handle);
                 FlutterEngineShutdown(self.handle);
+            }
+        }
+        if !self.aot_data.is_null() {
+            unsafe {
+                FlutterEngineCollectAOTData(self.aot_data);
             }
         }
     }

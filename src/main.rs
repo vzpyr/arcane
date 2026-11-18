@@ -246,10 +246,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             out_dir,
             target,
         } => {
-            println!(
-                "Building AOT bundle from {:?} to {:?} (target: {:?})",
-                project_dir, out_dir, target
+            let pubspec = project_dir.join("pubspec.yaml");
+            if !pubspec.exists() {
+                return Err(format!(
+                    "Directory {:?} is not a valid Flutter project (pubspec.yaml not found)",
+                    project_dir
+                )
+                .into());
+            }
+
+            let flutter_bin = std::env::var("FLUTTER_ROOT")
+                .map(|r| PathBuf::from(r).join("bin/flutter"))
+                .unwrap_or_else(|_| PathBuf::from("flutter"));
+
+            std::fs::create_dir_all(&out_dir)?;
+
+            tracing::info!(
+                "Building AOT release bundle for {:?} into {:?}...",
+                project_dir,
+                out_dir
             );
+            let mut cmd = std::process::Command::new(&flutter_bin);
+            cmd.arg("assemble")
+                .arg("-dTargetPlatform=linux-x64")
+                .arg("-dBuildMode=release")
+                .arg("-o")
+                .arg(&out_dir);
+
+            if let Some(target_file) = &target {
+                cmd.arg(format!("-dTargetFile={}", target_file.display()));
+            }
+
+            cmd.arg("release_bundle_linux-x64_assets");
+            cmd.current_dir(&project_dir);
+
+            let status = cmd.status()?;
+            if !status.success() {
+                return Err(format!("flutter assemble failed with status: {}", status).into());
+            }
+
+            let libapp = out_dir.join("lib/libapp.so");
+            if libapp.exists() {
+                let app_so = out_dir.join("app.so");
+                std::fs::copy(&libapp, &app_so)?;
+            }
+
+            if let Ok(engine_dir) = locate_engine_dir(None) {
+                let icu_src = engine_dir.join("icudtl.dat");
+                if icu_src.exists() {
+                    std::fs::copy(&icu_src, out_dir.join("icudtl.dat")).ok();
+                }
+            }
+
+            println!("AOT release bundle built successfully in: {:?}", out_dir);
             Ok(())
         }
 
@@ -261,15 +310,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             target,
         } => {
             let is_flutter_project = path.join("pubspec.yaml").exists();
+            let is_aot_bundle = path.join("app.so").exists() || path.join("lib/libapp.so").exists();
             let resolved_mode = mode.unwrap_or({
                 if is_flutter_project {
                     Mode::Jit
-                } else if path.join("app.so").exists() {
+                } else if is_aot_bundle {
                     Mode::Aot
                 } else {
                     Mode::Jit
                 }
             });
+
+            let aot_lib_path = match resolved_mode {
+                Mode::Aot => {
+                    if path.join("app.so").exists() {
+                        Some(path.join("app.so"))
+                    } else if path.join("lib/libapp.so").exists() {
+                        Some(path.join("lib/libapp.so"))
+                    } else {
+                        return Err(format!(
+                            "AOT mode selected but neither app.so nor lib/libapp.so found in {:?}",
+                            path
+                        )
+                        .into());
+                    }
+                }
+                Mode::Jit => None,
+            };
 
             let assets_dir = match resolved_mode {
                 Mode::Jit => {
@@ -294,6 +361,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         path.clone()
                     } else if path.join("build/flutter_assets").exists() {
                         path.join("build/flutter_assets")
+                    } else if path.join("flutter_assets").exists() {
+                        path.join("flutter_assets")
                     } else {
                         return Err(format!("Cannot find Flutter assets in {:?}", path).into());
                     }
@@ -308,13 +377,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
 
             let engine_path = locate_engine_dir(engine_dir)?;
-            let icu_data_path = engine_path.join("icudtl.dat");
+            let icu_data_path = if path.join("icudtl.dat").exists() {
+                path.join("icudtl.dat")
+            } else {
+                engine_path.join("icudtl.dat")
+            };
             if !icu_data_path.exists() {
                 return Err(format!("ICU data not found at {:?}", icu_data_path).into());
             }
 
             tracing::info!("Using assets: {:?}", assets_dir);
             tracing::info!("Using ICU data: {:?}", icu_data_path);
+            if let Some(ref aot) = aot_lib_path {
+                tracing::info!("Using AOT library: {:?}", aot);
+            }
 
             let mut command_line_args = Vec::new();
             if resolved_mode == Mode::Jit {
@@ -458,6 +534,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let engine_config = EngineConfig {
                 assets_path: assets_dir.to_str().unwrap().to_string(),
                 icu_data_path: icu_data_path.to_str().unwrap().to_string(),
+                aot_lib_path: aot_lib_path.map(|p| p.to_str().unwrap().to_string()),
                 command_line_args,
             };
 
