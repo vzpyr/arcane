@@ -8,6 +8,7 @@ use smithay_client_toolkit::shell::xdg::XdgSurface as SctkXdgSurface;
 use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::ExtSessionLockSurfaceV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface;
@@ -114,10 +115,36 @@ impl Drop for PopupSurfaceState {
     }
 }
 
+pub struct LockSurfaceState {
+    pub lock_surface: ExtSessionLockSurfaceV1,
+    pub wl_surface: WlSurface,
+    pub configured: bool,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    pub target_output: WlOutput,
+    pub viewport: Option<WpViewport>,
+    pub fractional_scale: Option<WpFractionalScaleV1>,
+    pub pending_reply_handle: Option<usize>,
+}
+
+impl Drop for LockSurfaceState {
+    fn drop(&mut self) {
+        if let Some(vp) = self.viewport.take() {
+            vp.destroy();
+        }
+        if let Some(fs) = self.fractional_scale.take() {
+            fs.destroy();
+        }
+        self.lock_surface.destroy();
+    }
+}
+
 pub enum ManagedSurface {
     Layer(LayerSurfaceState),
     Window(WindowSurfaceState),
     Popup(PopupSurfaceState),
+    Lock(LockSurfaceState),
 }
 
 impl ManagedSurface {
@@ -126,6 +153,7 @@ impl ManagedSurface {
             ManagedSurface::Layer(state) => state.layer_surface.wl_surface(),
             ManagedSurface::Window(state) => state.window.wl_surface(),
             ManagedSurface::Popup(state) => state.popup.wl_surface(),
+            ManagedSurface::Lock(state) => &state.wl_surface,
         }
     }
 
@@ -134,6 +162,7 @@ impl ManagedSurface {
             ManagedSurface::Layer(state) => state.scale,
             ManagedSurface::Window(state) => state.scale,
             ManagedSurface::Popup(state) => state.scale,
+            ManagedSurface::Lock(state) => state.scale,
         }
     }
 
@@ -142,6 +171,7 @@ impl ManagedSurface {
             ManagedSurface::Layer(state) => state.configured,
             ManagedSurface::Window(state) => state.configured,
             ManagedSurface::Popup(state) => state.configured,
+            ManagedSurface::Lock(state) => state.configured,
         }
     }
 
@@ -150,6 +180,7 @@ impl ManagedSurface {
             ManagedSurface::Layer(_) => None,
             ManagedSurface::Window(state) => Some(state.window.xdg_surface()),
             ManagedSurface::Popup(state) => Some(state.popup.xdg_surface()),
+            ManagedSurface::Lock(_) => None,
         }
     }
 }

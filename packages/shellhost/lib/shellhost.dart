@@ -6,6 +6,8 @@ export 'src/shell_outputs.dart';
 export 'src/layer_surface.dart';
 export 'src/window_surface.dart';
 export 'src/popup_surface.dart';
+export 'src/lock_surface.dart';
+export 'src/screencopy.dart';
 export 'src/input_region.dart';
 export 'src/drag_area.dart';
 export 'src/headroom_helper.dart';

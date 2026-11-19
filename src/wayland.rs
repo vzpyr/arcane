@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::os::raw::c_void;
 use std::sync::Arc;
 
@@ -33,6 +34,20 @@ use wayland_client::{
 
 use crate::bridge::{StandardMethodCodec, Value};
 use crate::engine::{FlutterEngineWrapper, TaskRunnerState};
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+    ext_session_lock_v1::{self, ExtSessionLockV1},
+};
+use wayland_protocols_wlr::screencopy::v1::client::{
+    zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
+    zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
+};
+use smithay_client_toolkit::shm::raw::RawPool;
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
@@ -41,19 +56,49 @@ use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport,
     wp_viewporter::WpViewporter,
 };
+use wayland_protocols::xdg::activation::v1::client::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::XdgActivationV1,
+};
 use wayland_protocols::xdg::shell::client::xdg_positioner;
 use crate::flutter_sys::*;
 use crate::input::{byte_to_utf16_offset, utf16_to_byte_offset, InputState, TextInputState};
 use crate::outputs::collect_outputs;
 use crate::render::RenderBackend;
 use crate::surfaces::{
-    validate_layer_config, LayerSurfaceState, ManagedSurface, PopupSurfaceState, SurfaceManager,
-    WindowSurfaceState, WlEdges,
+    validate_layer_config, LayerSurfaceState, LockSurfaceState, ManagedSurface, PopupSurfaceState,
+    SurfaceManager, WindowSurfaceState, WlEdges,
 };
 
 #[derive(Debug, Clone)]
 pub struct FractionalScaleData {
     pub view_id: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActivationTokenData {
+    pub response_handle: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct LockSurfaceData {
+    pub view_id: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScreencopyFrameData {
+    pub id: u32,
+}
+
+pub struct ScreencopyFrameState {
+    pub frame: ZwlrScreencopyFrameV1,
+    pub pool: Option<RawPool>,
+    pub buffer: Option<wayland_client::protocol::wl_buffer::WlBuffer>,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: wayland_client::protocol::wl_shm::Format,
+    pub response_handle: usize,
 }
 
 pub struct WaylandState {
@@ -68,6 +113,17 @@ pub struct WaylandState {
     pub xdg_shell: Option<XdgShell>,
     pub fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
     pub viewporter: Option<WpViewporter>,
+    pub cursor_shape_manager: Option<WpCursorShapeManagerV1>,
+    pub cursor_shape_device: Option<WpCursorShapeDeviceV1>,
+    pub current_cursor_shape: Option<Shape>,
+    pub last_pointer_enter_serial: Option<u32>,
+    pub xdg_activation: Option<XdgActivationV1>,
+    pub session_lock_manager: Option<ExtSessionLockManagerV1>,
+    pub active_lock: Option<ExtSessionLockV1>,
+    pub lock_session_reply_handle: Option<usize>,
+    pub screencopy_manager: Option<ZwlrScreencopyManagerV1>,
+    pub active_screencopies: HashMap<u32, ScreencopyFrameState>,
+    pub next_screencopy_id: u32,
 
     pub surfaces: SurfaceManager,
     pub render_backend: Box<dyn RenderBackend>,
@@ -104,6 +160,10 @@ impl WaylandState {
         xdg_shell: Option<XdgShell>,
         fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
         viewporter: Option<WpViewporter>,
+        cursor_shape_manager: Option<WpCursorShapeManagerV1>,
+        xdg_activation: Option<XdgActivationV1>,
+        session_lock_manager: Option<ExtSessionLockManagerV1>,
+        screencopy_manager: Option<ZwlrScreencopyManagerV1>,
         render_backend: Box<dyn RenderBackend>,
         task_runner: Arc<TaskRunnerState>,
     ) -> Self {
@@ -119,6 +179,17 @@ impl WaylandState {
             xdg_shell,
             fractional_scale_manager,
             viewporter,
+            cursor_shape_manager,
+            cursor_shape_device: None,
+            current_cursor_shape: None,
+            last_pointer_enter_serial: None,
+            xdg_activation,
+            session_lock_manager,
+            active_lock: None,
+            lock_session_reply_handle: None,
+            screencopy_manager,
+            active_screencopies: HashMap::new(),
+            next_screencopy_id: 1,
             surfaces: SurfaceManager::new(),
             render_backend,
             engine: None,
@@ -166,6 +237,11 @@ impl WaylandState {
                     (old, state.width, state.height)
                 }
                 ManagedSurface::Popup(state) => {
+                    let old = state.scale;
+                    state.scale = new_scale;
+                    (old, state.width, state.height)
+                }
+                ManagedSurface::Lock(state) => {
                     let old = state.scale;
                     state.scale = new_scale;
                     (old, state.width, state.height)
@@ -289,6 +365,11 @@ impl WaylandState {
             return;
         }
 
+        if channel == "flutter/mousecursor" {
+            self.handle_mouse_cursor_message(data, response_handle);
+            return;
+        }
+
         if channel == "flutter/platform" {
             self.handle_platform_channel_message(data, response_handle);
             return;
@@ -326,6 +407,15 @@ impl WaylandState {
             "destroySurface" => self.handle_destroy_surface(call.args, response_handle),
             "setInputRegions" => self.handle_set_input_regions(call.args, response_handle),
             "startWindowDrag" => self.handle_start_window_drag(call.args, response_handle),
+            "setCursorShape" => self.handle_set_cursor_shape(call.args, response_handle),
+            "requestActivationToken" => {
+                self.handle_request_activation_token(call.args, response_handle)
+            }
+            "activateSurface" => self.handle_activate_surface(call.args, response_handle),
+            "acquireSessionLock" => self.handle_acquire_session_lock(response_handle),
+            "createLockSurface" => self.handle_create_lock_surface(call.args, response_handle),
+            "unlockSession" => self.handle_unlock_session(response_handle),
+            "captureOutput" => self.handle_capture_output(call.args, response_handle),
             other => {
                 crate::logging::warn(
                     "Ignored unknown method on shellhost channel",
@@ -626,6 +716,474 @@ impl WaylandState {
             self.send_raw_key_event("keydown", event.raw_code, event.keysym.raw(), event.utf8.as_ref());
         }
         self.handle_text_input_key(event.keysym.raw(), event.utf8.as_ref());
+    }
+
+    pub fn apply_cursor_shape(&mut self, shape: Option<Shape>) {
+        self.current_cursor_shape = shape;
+        let serial = self.last_pointer_enter_serial.or(self.last_pointer_button_serial);
+        if let Some(serial) = serial {
+            if let Some(shape) = shape {
+                if let Some(dev) = &self.cursor_shape_device {
+                    dev.set_shape(serial, shape);
+                }
+            } else if let Some(pointer) = &self.pointer {
+                pointer.set_cursor(serial, None, 0, 0);
+            }
+        }
+    }
+
+    pub fn handle_mouse_cursor_message(
+        &mut self,
+        data: &[u8],
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        if let Ok(call) = StandardMethodCodec::decode_method_call(data) {
+            if call.method == "activateSystemCursor" {
+                let kind = call
+                    .args
+                    .get_map_value("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("basic");
+                let shape = flutter_cursor_kind_to_shape(kind);
+                self.apply_cursor_shape(shape);
+            }
+        }
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &success);
+            }
+        }
+    }
+
+    fn handle_set_cursor_shape(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let shape_name = args
+            .get_map_value("shape")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default");
+        let shape = cursor_shape_name_to_shape(shape_name);
+        self.apply_cursor_shape(shape);
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &success);
+            }
+        }
+    }
+
+    fn handle_request_activation_token(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let Some(activation) = &self.xdg_activation else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "UNSUPPORTED",
+                    "xdg_activation_v1 is not supported by compositor",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+
+        let token_proxy = activation.get_activation_token(
+            &self.qh,
+            ActivationTokenData {
+                response_handle: response_handle as usize,
+            },
+        );
+
+        if let Some(app_id) = args.get_map_value("appId").and_then(|v| v.as_str()) {
+            token_proxy.set_app_id(app_id.to_string());
+        }
+
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .or(self.input_state.current_view_id);
+
+        if let Some(vid) = view_id {
+            if let Some(surface) = self.surfaces.get(vid) {
+                token_proxy.set_surface(surface.wl_surface());
+            }
+        }
+
+        let serial = self
+            .last_pointer_button_serial
+            .or(self.last_keyboard_serial)
+            .or(self.last_pointer_enter_serial);
+
+        if let (Some(s), Some(seat)) = (serial, &self.seat) {
+            token_proxy.set_serial(s, seat);
+        }
+
+        token_proxy.commit();
+        let _ = self.conn.flush();
+    }
+
+    fn handle_activate_surface(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let Some(activation) = &self.xdg_activation else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "UNSUPPORTED",
+                    "xdg_activation_v1 is not supported by compositor",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let token = args
+            .get_map_value("token")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+        let Some(surface) = self.surfaces.get(view_id) else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "NOT_FOUND",
+                    &format!("Surface with viewId {} not found", view_id),
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+
+        activation.activate(token.to_string(), surface.wl_surface());
+        let _ = self.conn.flush();
+
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &success);
+            }
+        }
+    }
+
+    fn handle_acquire_session_lock(
+        &mut self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let Some(manager) = &self.session_lock_manager else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "UNSUPPORTED",
+                    "ext_session_lock_v1 is not supported by compositor",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+
+        if self.active_lock.is_some() {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "ALREADY_LOCKED",
+                    "A session lock is already active",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        }
+
+        let lock = manager.lock(&self.qh, ());
+        self.active_lock = Some(lock);
+        self.lock_session_reply_handle = Some(response_handle as usize);
+        let _ = self.conn.flush();
+    }
+
+    fn handle_create_lock_surface(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let Some(lock) = &self.active_lock else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "INVALID_STATE",
+                    "No active session lock",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+
+        let output_id = args
+            .get_map_value("output")
+            .and_then(|v| v.as_i64())
+            .or_else(|| args.as_i64());
+
+        let target_output = output_id.and_then(|id| {
+            self.output_state
+                .outputs()
+                .find(|o| self.output_state.info(o).map(|i| i.id as i64) == Some(id))
+        });
+
+        let Some(target_output) = target_output else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "NOT_FOUND",
+                    "Target output not found for lock surface",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+
+        let view_id = self.surfaces.next_view_id();
+        let wl_surface = self.compositor_state.create_surface(&self.qh);
+        let lock_surface = lock.get_lock_surface(&wl_surface, &target_output, &self.qh, LockSurfaceData { view_id });
+
+        let scale = self
+            .output_state
+            .info(&target_output)
+            .map(|i| i.scale_factor.max(1) as f64)
+            .unwrap_or(1.0);
+
+        let viewport = self.viewporter.as_ref().map(|vp| {
+            vp.get_viewport(&wl_surface, &self.qh, ())
+        });
+
+        let fractional_scale = self.fractional_scale_manager.as_ref().map(|fsm| {
+            fsm.get_fractional_scale(&wl_surface, &self.qh, FractionalScaleData { view_id })
+        });
+
+        self.surfaces.insert(
+            view_id,
+            ManagedSurface::Lock(LockSurfaceState {
+                lock_surface,
+                wl_surface,
+                configured: false,
+                width: 0,
+                height: 0,
+                scale,
+                target_output,
+                viewport,
+                fractional_scale,
+                pending_reply_handle: Some(response_handle as usize),
+            }),
+        );
+
+        let _ = self.conn.flush();
+    }
+
+    fn handle_unlock_session(
+        &mut self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        if let Some(lock) = self.active_lock.take() {
+            self.cleanup_lock_surfaces();
+            lock.unlock_and_destroy();
+            let _ = self.conn.flush();
+        }
+
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &success);
+            }
+        }
+    }
+
+    pub fn cleanup_lock_surfaces(&mut self) {
+        let lock_views: Vec<i64> = self
+            .surfaces
+            .iter()
+            .filter_map(|(&id, surf)| match surf {
+                ManagedSurface::Lock(_) => Some(id),
+                _ => None,
+            })
+            .collect();
+
+        for view_id in lock_views {
+            if let Some(engine) = &self.engine {
+                engine.remove_view(view_id);
+            }
+            self.render_backend.destroy_surface(view_id);
+            self.surfaces.remove(view_id);
+        }
+        self.flush_vsync();
+    }
+
+    fn handle_lock_surface_configure(
+        &mut self,
+        proxy: &ExtSessionLockSurfaceV1,
+        view_id: i64,
+        serial: u32,
+        width: u32,
+        height: u32,
+    ) {
+        proxy.ack_configure(serial);
+
+        let (is_initial, w, h, scale, pending_reply, wl_surf) = {
+            let Some(ManagedSurface::Lock(state)) = self.surfaces.get_mut(view_id) else {
+                return;
+            };
+            state.width = width;
+            state.height = height;
+            let is_init = !state.configured;
+            state.configured = true;
+            (is_init, state.width, state.height, state.scale, state.pending_reply_handle.take(), state.wl_surface.clone())
+        };
+
+        if let Some(ManagedSurface::Lock(state)) = self.surfaces.get(view_id) {
+            if let Some(vp) = &state.viewport {
+                if w > 0 && h > 0 {
+                    vp.set_destination(w as i32, h as i32);
+                }
+            } else if self.fractional_scale_manager.is_none() {
+                wl_surf.set_buffer_scale(scale.round() as i32);
+            }
+        }
+
+        if is_initial {
+            if let Err(e) = self.render_backend.create_surface(view_id, &wl_surf, w, h, scale) {
+                crate::logging::error(
+                    "Failed to create render surface for lock view",
+                    Some("surface"),
+                    Some(&format!("view_id: {}, error: {}", view_id, e)),
+                );
+                return;
+            }
+
+            if let Some(engine) = &self.engine {
+                let phys_w = ((w as f64) * scale).round() as usize;
+                let phys_h = ((h as f64) * scale).round() as usize;
+                if let Err(e) = engine.add_view(view_id, phys_w, phys_h, scale) {
+                    crate::logging::error(
+                        "Failed to add lock view to engine",
+                        Some("view"),
+                        Some(&format!("view_id: {}, error: {}", view_id, e)),
+                    );
+                }
+            }
+
+            if let Some(handle) = pending_reply {
+                if let Some(engine) = &self.engine {
+                    let success = StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
+                    engine.send_platform_message_response(handle as *const FlutterPlatformMessageResponseHandle, &success);
+                }
+            }
+        } else {
+            let _ = self.render_backend.resize_surface(view_id, w, h, scale);
+            if let Some(engine) = &self.engine {
+                let phys_w = ((w as f64) * scale).round() as usize;
+                let phys_h = ((h as f64) * scale).round() as usize;
+                engine.send_window_metrics(view_id, phys_w, phys_h, scale);
+            }
+        }
+
+        wl_surf.commit();
+        let _ = self.conn.flush();
+    }
+
+    fn handle_capture_output(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let Some(manager) = &self.screencopy_manager else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "UNSUPPORTED",
+                    "zwlr_screencopy_manager_v1 is not supported by compositor",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+
+        let output_id = args
+            .get_map_value("output")
+            .and_then(|v| v.as_i64())
+            .or_else(|| args.as_i64());
+
+        let target_output = output_id.and_then(|id| {
+            self.output_state
+                .outputs()
+                .find(|o| self.output_state.info(o).map(|i| i.id as i64) == Some(id))
+        });
+
+        let Some(target_output) = target_output else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "NOT_FOUND",
+                    "Target output not found for capture",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+
+        let overlay_cursor = args
+            .get_map_value("overlayCursor")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let id = self.next_screencopy_id;
+        self.next_screencopy_id += 1;
+
+        let frame = if let Some(region) = args.get_map_value("region") {
+            let x = region.get_map_value("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as i32;
+            let y = region.get_map_value("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as i32;
+            let w = region.get_map_value("width").and_then(|v| v.as_f64()).unwrap_or(0.0) as i32;
+            let h = region.get_map_value("height").and_then(|v| v.as_f64()).unwrap_or(0.0) as i32;
+            manager.capture_output_region(
+                overlay_cursor as i32,
+                &target_output,
+                x,
+                y,
+                w,
+                h,
+                &self.qh,
+                ScreencopyFrameData { id },
+            )
+        } else {
+            manager.capture_output(
+                overlay_cursor as i32,
+                &target_output,
+                &self.qh,
+                ScreencopyFrameData { id },
+            )
+        };
+
+        self.active_screencopies.insert(
+            id,
+            ScreencopyFrameState {
+                frame,
+                pool: None,
+                buffer: None,
+                width: 0,
+                height: 0,
+                stride: 0,
+                format: wayland_client::protocol::wl_shm::Format::Argb8888,
+                response_handle: response_handle as usize,
+            },
+        );
+
+        let _ = self.conn.flush();
     }
 
     fn handle_create_layer_surface(
@@ -1365,6 +1923,17 @@ impl WaylandState {
                 };
                 (popup, state.scale)
             }
+            Some(ManagedSurface::Lock(_)) => {
+                if let Some(engine) = &self.engine {
+                    let err = StandardMethodCodec::encode_error_envelope(
+                        "INVALID_PARENT",
+                        "Cannot create XDG popup with a lock surface parent",
+                        &Value::Null,
+                    );
+                    engine.send_platform_message_response(response_handle, &err);
+                }
+                return;
+            }
             None => unreachable!(),
         };
 
@@ -1630,6 +2199,9 @@ impl SeatHandler for WaylandState {
                 .seat_state
                 .get_pointer(qh, &seat)
                 .expect("Failed to create pointer");
+            if let Some(csm) = &self.cursor_shape_manager {
+                self.cursor_shape_device = Some(csm.get_pointer(&pointer, qh, ()));
+            }
             self.pointer = Some(pointer);
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
@@ -1668,6 +2240,9 @@ impl SeatHandler for WaylandState {
         capability: Capability,
     ) {
         if capability == Capability::Pointer {
+            if let Some(dev) = self.cursor_shape_device.take() {
+                dev.destroy();
+            }
             self.pointer = None;
         }
         if capability == Capability::Keyboard {
@@ -1702,7 +2277,12 @@ impl PointerHandler for WaylandState {
             let phys_y = event.position.1 * scale;
 
             match event.kind {
-                Enter { .. } => {
+                Enter { serial } => {
+                    self.last_pointer_enter_serial = Some(serial);
+                    if let Some(dev) = &self.cursor_shape_device {
+                        let shape = self.current_cursor_shape.unwrap_or(Shape::Default);
+                        dev.set_shape(serial, shape);
+                    }
                     self.input_state.current_view_id = Some(view_id);
                     self.input_state.pointer_x = phys_x;
                     self.input_state.pointer_y = phys_y;
@@ -2383,6 +2963,288 @@ smithay_client_toolkit::delegate_dispatch2!(WaylandState);
 wayland_client::delegate_noop!(WaylandState: ignore WpFractionalScaleManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore WpViewporter);
 wayland_client::delegate_noop!(WaylandState: ignore WpViewport);
+wayland_client::delegate_noop!(WaylandState: ignore WpCursorShapeManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore WpCursorShapeDeviceV1);
+wayland_client::delegate_noop!(WaylandState: ignore XdgActivationV1);
+wayland_client::delegate_noop!(WaylandState: ignore ExtSessionLockManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore ZwlrScreencopyManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore wayland_client::protocol::wl_buffer::WlBuffer);
+
+impl wayland_client::Dispatch<XdgActivationTokenV1, ActivationTokenData> for WaylandState {
+    fn event(
+        state: &mut Self,
+        proxy: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        data: &ActivationTokenData,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            crate::logging::debug(
+                "Received XDG activation token",
+                Some("wayland"),
+                Some(&token),
+            );
+            if let Some(engine) = &state.engine {
+                let response_handle = data.response_handle as *const FlutterPlatformMessageResponseHandle;
+                if !response_handle.is_null() {
+                    let success = StandardMethodCodec::encode_success_envelope(&Value::String(token));
+                    engine.send_platform_message_response(response_handle, &success);
+                }
+            }
+            proxy.destroy();
+        }
+    }
+}
+
+impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
+    fn event(
+        state: &mut Self,
+        _proxy: &ExtSessionLockV1,
+        event: ext_session_lock_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_session_lock_v1::Event::Locked => {
+                crate::logging::info("Session lock active (locked event received)", Some("lock"), None);
+                if let Some(handle) = state.lock_session_reply_handle.take() {
+                    if let Some(engine) = &state.engine {
+                        let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                        engine.send_platform_message_response(handle as *const FlutterPlatformMessageResponseHandle, &success);
+                    }
+                }
+                if let Some(engine) = &state.engine {
+                    let encoded = StandardMethodCodec::encode_method_call("sessionLocked", &Value::Null);
+                    engine.send_platform_message("shellhost", &encoded);
+                }
+            }
+            ext_session_lock_v1::Event::Finished => {
+                crate::logging::warn("Session lock finished by compositor", Some("lock"), None);
+                if let Some(handle) = state.lock_session_reply_handle.take() {
+                    if let Some(engine) = &state.engine {
+                        let err = StandardMethodCodec::encode_error_envelope(
+                            "LOCK_FAILED",
+                            "Session lock was denied or finished by compositor",
+                            &Value::Null,
+                        );
+                        engine.send_platform_message_response(handle as *const FlutterPlatformMessageResponseHandle, &err);
+                    }
+                }
+                state.cleanup_lock_surfaces();
+                state.active_lock = None;
+                if let Some(engine) = &state.engine {
+                    let encoded = StandardMethodCodec::encode_method_call("sessionLockFinished", &Value::Null);
+                    engine.send_platform_message("shellhost", &encoded);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl wayland_client::Dispatch<ExtSessionLockSurfaceV1, LockSurfaceData> for WaylandState {
+    fn event(
+        state: &mut Self,
+        proxy: &ExtSessionLockSurfaceV1,
+        event: ext_session_lock_surface_v1::Event,
+        data: &LockSurfaceData,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let ext_session_lock_surface_v1::Event::Configure { serial, width, height } = event {
+            state.handle_lock_surface_configure(proxy, data.view_id, serial, width, height);
+        }
+    }
+}
+
+impl wayland_client::Dispatch<ZwlrScreencopyFrameV1, ScreencopyFrameData> for WaylandState {
+    fn event(
+        state: &mut Self,
+        proxy: &ZwlrScreencopyFrameV1,
+        event: zwlr_screencopy_frame_v1::Event,
+        data: &ScreencopyFrameData,
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_screencopy_frame_v1::Event::Buffer { format, width, height, stride } => {
+                let fmt = match format {
+                    wayland_client::WEnum::Value(f) => f,
+                    _ => wayland_client::protocol::wl_shm::Format::Argb8888,
+                };
+                if let Some(entry) = state.active_screencopies.get_mut(&data.id) {
+                    entry.format = fmt;
+                    entry.width = width;
+                    entry.height = height;
+                    entry.stride = stride;
+
+                    if proxy.version() < 3 {
+                        if let Ok(mut pool) = RawPool::new((stride * height) as usize, &state.shm) {
+                            let buf = pool.create_buffer(0, width as i32, height as i32, stride as i32, fmt, (), qh);
+                            proxy.copy(&buf);
+                            entry.buffer = Some(buf);
+                            entry.pool = Some(pool);
+                        }
+                    }
+                }
+            }
+            zwlr_screencopy_frame_v1::Event::BufferDone => {
+                if let Some(entry) = state.active_screencopies.get_mut(&data.id) {
+                    let (w, h, stride, format) = (entry.width, entry.height, entry.stride, entry.format);
+                    if let Ok(mut pool) = RawPool::new((stride * h) as usize, &state.shm) {
+                        let buf = pool.create_buffer(0, w as i32, h as i32, stride as i32, format, (), qh);
+                        proxy.copy(&buf);
+                        entry.buffer = Some(buf);
+                        entry.pool = Some(pool);
+                    }
+                }
+            }
+            zwlr_screencopy_frame_v1::Event::Ready { .. } => {
+                if let Some(mut entry) = state.active_screencopies.remove(&data.id) {
+                    let (w, h, stride) = (entry.width, entry.height, entry.stride);
+                    let mut rgba = vec![0u8; (w * h * 4) as usize];
+                    if let Some(ref mut pool) = entry.pool {
+                        let mmap = pool.mmap();
+                        let row_bytes = (w * 4) as usize;
+                        let stride_bytes = stride as usize;
+                        for y in 0..h as usize {
+                            let src_start = y * stride_bytes;
+                            let src_end = src_start + row_bytes;
+                            let dst_start = y * row_bytes;
+                            let dst_end = dst_start + row_bytes;
+                            if src_end <= mmap.len() && dst_end <= rgba.len() {
+                                rgba[dst_start..dst_end].copy_from_slice(&mmap[src_start..src_end]);
+                            }
+                        }
+                        // Convert BGRA / BGRX in place to RGBA
+                        for chunk in rgba.as_chunks_mut::<4>().0 {
+                            let b = chunk[0];
+                            let r = chunk[2];
+                            chunk[0] = r;
+                            chunk[2] = b;
+                            chunk[3] = 255;
+                        }
+                    }
+
+                    if let Some(engine) = &state.engine {
+                        let response_handle = entry.response_handle as *const FlutterPlatformMessageResponseHandle;
+                        if !response_handle.is_null() {
+                            let map = vec![
+                                (Value::String("width".into()), Value::Int(w as i64)),
+                                (Value::String("height".into()), Value::Int(h as i64)),
+                                (Value::String("pixels".into()), Value::Uint8List(rgba)),
+                            ];
+                            let success = StandardMethodCodec::encode_success_envelope(&Value::Map(map));
+                            engine.send_platform_message_response(response_handle, &success);
+                        }
+                    }
+                    entry.frame.destroy();
+                }
+            }
+            zwlr_screencopy_frame_v1::Event::Failed => {
+                if let Some(entry) = state.active_screencopies.remove(&data.id) {
+                    if let Some(engine) = &state.engine {
+                        let response_handle = entry.response_handle as *const FlutterPlatformMessageResponseHandle;
+                        if !response_handle.is_null() {
+                            let err = StandardMethodCodec::encode_error_envelope(
+                                "CAPTURE_FAILED",
+                                "Compositor failed to capture screen frame",
+                                &Value::Null,
+                            );
+                            engine.send_platform_message_response(response_handle, &err);
+                        }
+                    }
+                    entry.frame.destroy();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn flutter_cursor_kind_to_shape(kind: &str) -> Option<Shape> {
+    match kind {
+        "none" => None,
+        "basic" => Some(Shape::Default),
+        "click" => Some(Shape::Pointer),
+        "text" => Some(Shape::Text),
+        "verticalText" => Some(Shape::VerticalText),
+        "cell" => Some(Shape::Cell),
+        "contextMenu" => Some(Shape::ContextMenu),
+        "alias" => Some(Shape::Alias),
+        "copy" => Some(Shape::Copy),
+        "progress" => Some(Shape::Progress),
+        "wait" => Some(Shape::Wait),
+        "help" => Some(Shape::Help),
+        "move" => Some(Shape::Move),
+        "forbidden" => Some(Shape::NotAllowed),
+        "noDrop" => Some(Shape::NoDrop),
+        "grab" => Some(Shape::Grab),
+        "grabbing" => Some(Shape::Grabbing),
+        "allScroll" => Some(Shape::AllScroll),
+        "precise" => Some(Shape::Crosshair),
+        "resizeColumn" => Some(Shape::ColResize),
+        "resizeRow" => Some(Shape::RowResize),
+        "resizeDown" => Some(Shape::SResize),
+        "resizeDownLeft" => Some(Shape::SwResize),
+        "resizeDownRight" => Some(Shape::SeResize),
+        "resizeLeft" => Some(Shape::WResize),
+        "resizeLeftRight" => Some(Shape::EwResize),
+        "resizeRight" => Some(Shape::EResize),
+        "resizeUp" => Some(Shape::NResize),
+        "resizeUpDown" => Some(Shape::NsResize),
+        "resizeUpLeft" => Some(Shape::NwResize),
+        "resizeUpRight" => Some(Shape::NeResize),
+        "resizeUpLeftDownRight" => Some(Shape::NwseResize),
+        "resizeUpRightDownLeft" => Some(Shape::NeswResize),
+        "zoomIn" => Some(Shape::ZoomIn),
+        "zoomOut" => Some(Shape::ZoomOut),
+        _ => Some(Shape::Default),
+    }
+}
+
+fn cursor_shape_name_to_shape(name: &str) -> Option<Shape> {
+    match name {
+        "default" => Some(Shape::Default),
+        "contextMenu" => Some(Shape::ContextMenu),
+        "help" => Some(Shape::Help),
+        "pointer" => Some(Shape::Pointer),
+        "progress" => Some(Shape::Progress),
+        "wait" => Some(Shape::Wait),
+        "cell" => Some(Shape::Cell),
+        "crosshair" => Some(Shape::Crosshair),
+        "text" => Some(Shape::Text),
+        "verticalText" => Some(Shape::VerticalText),
+        "alias" => Some(Shape::Alias),
+        "copy" => Some(Shape::Copy),
+        "move" => Some(Shape::Move),
+        "noDrop" => Some(Shape::NoDrop),
+        "notAllowed" => Some(Shape::NotAllowed),
+        "grab" => Some(Shape::Grab),
+        "grabbing" => Some(Shape::Grabbing),
+        "allScroll" => Some(Shape::AllScroll),
+        "colResize" => Some(Shape::ColResize),
+        "rowResize" => Some(Shape::RowResize),
+        "nResize" => Some(Shape::NResize),
+        "eResize" => Some(Shape::EResize),
+        "sResize" => Some(Shape::SResize),
+        "wResize" => Some(Shape::WResize),
+        "neResize" => Some(Shape::NeResize),
+        "nwResize" => Some(Shape::NwResize),
+        "seResize" => Some(Shape::SeResize),
+        "swResize" => Some(Shape::SwResize),
+        "ewResize" => Some(Shape::EwResize),
+        "nsResize" => Some(Shape::NsResize),
+        "neswResize" => Some(Shape::NeswResize),
+        "nwseResize" => Some(Shape::NwseResize),
+        "zoomIn" => Some(Shape::ZoomIn),
+        "zoomOut" => Some(Shape::ZoomOut),
+        "none" => None,
+        _ => Some(Shape::Default),
+    }
+}
 
 impl wayland_client::Dispatch<WpFractionalScaleV1, FractionalScaleData> for WaylandState {
     fn event(

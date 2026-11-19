@@ -104,3 +104,44 @@ class WlOutput {
   @override
   int get hashCode => Object.hash(id, name, logicalSize, scale);
 }
+
+enum CursorShape {
+  defaultShape('default'),
+  contextMenu('contextMenu'),
+  help('help'),
+  pointer('pointer'),
+  progress('progress'),
+  wait('wait'),
+  cell('cell'),
+  crosshair('crosshair'),
+  text('text'),
+  verticalText('verticalText'),
+  alias('alias'),
+  copy('copy'),
+  move('move'),
+  noDrop('noDrop'),
+  notAllowed('notAllowed'),
+  grab('grab'),
+  grabbing('grabbing'),
+  allScroll('allScroll'),
+  colResize('colResize'),
+  rowResize('rowResize'),
+  nResize('nResize'),
+  eResize('eResize'),
+  sResize('sResize'),
+  wResize('wResize'),
+  neResize('neResize'),
+  nwResize('nwResize'),
+  seResize('seResize'),
+  swResize('swResize'),
+  ewResize('ewResize'),
+  nsResize('nsResize'),
+  neswResize('neswResize'),
+  nwseResize('nwseResize'),
+  zoomIn('zoomIn'),
+  zoomOut('zoomOut'),
+  none('none');
+
+  final String shapeName;
+  const CursorShape(this.shapeName);
+}

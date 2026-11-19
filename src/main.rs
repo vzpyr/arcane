@@ -45,8 +45,12 @@ use crate::flutter_sys::*;
 use crate::render::create_render_backend;
 use crate::validation::{validate_build, validate_run};
 use crate::wayland::WaylandState;
+use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 
 unsafe extern "C" fn gl_proc_resolver(
     user_data: *mut c_void,
@@ -451,6 +455,10 @@ fn run_command(command: Commands) -> Result<(), String> {
             let xdg_shell = XdgShell::bind(&globals, &qh).ok();
             let fractional_scale_manager: Option<WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
             let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+            let cursor_shape_manager: Option<WpCursorShapeManagerV1> = globals.bind(&qh, 1..=2, ()).ok();
+            let xdg_activation: Option<XdgActivationV1> = globals.bind(&qh, 1..=1, ()).ok();
+            let session_lock_manager: Option<ExtSessionLockManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+            let screencopy_manager: Option<ZwlrScreencopyManagerV1> = globals.bind(&qh, 1..=3, ()).ok();
             let registry_state = RegistryState::new(&globals);
 
             // Set up RenderBackend
@@ -519,6 +527,10 @@ fn run_command(command: Commands) -> Result<(), String> {
                 xdg_shell,
                 fractional_scale_manager,
                 viewporter,
+                cursor_shape_manager,
+                xdg_activation,
+                session_lock_manager,
+                screencopy_manager,
                 render_backend,
                 task_runner.clone(),
             ));

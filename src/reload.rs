@@ -239,6 +239,7 @@ pub fn trigger_aot_reload(
             ManagedSurface::Layer(s) => (s.width, s.height, s.scale),
             ManagedSurface::Window(s) => (s.width, s.height, s.scale),
             ManagedSurface::Popup(s) => (s.width, s.height, s.scale),
+            ManagedSurface::Lock(s) => (s.width, s.height, s.scale),
         };
         if let Some(ref engine) = state.engine {
             let _ = engine.add_view(view_id, w as usize, h as usize, scale);

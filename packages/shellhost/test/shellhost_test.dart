@@ -63,12 +63,31 @@ void main() {
             return 102;
           case 'createPopup':
             return 103;
+          case 'createLockSurface':
+            return 104;
+          case 'captureOutput':
+            return {
+              'width': 2,
+              'height': 2,
+              'pixels': Uint8List.fromList([
+                255, 0, 0, 255,
+                0, 255, 0, 255,
+                0, 0, 255, 255,
+                255, 255, 255, 255,
+              ]),
+            };
+          case 'requestActivationToken':
+            return 'mock-token-xyz';
           case 'updateLayerSurface':
           case 'updateWindow':
           case 'updatePopup':
           case 'destroySurface':
           case 'setInputRegions':
           case 'startWindowDrag':
+          case 'setCursorShape':
+          case 'activateSurface':
+          case 'acquireSessionLock':
+          case 'unlockSession':
             return null;
           default:
             return null;
@@ -127,12 +146,59 @@ void main() {
       await ShellBridge.instance.destroySurface(101);
       expect(calls.last.method, 'destroySurface');
       expect(calls.last.arguments, 101);
+
+      await ShellBridge.instance.setCursorShape(CursorShape.pointer);
+      expect(calls.last.method, 'setCursorShape');
+      expect(calls.last.arguments, {'shape': 'pointer'});
+
+      final token = await ShellBridge.instance.requestActivationToken(viewId: 101, appId: 'org.example.app');
+      expect(token, 'mock-token-xyz');
+      expect(calls.last.method, 'requestActivationToken');
+      expect(calls.last.arguments, {'viewId': 101, 'appId': 'org.example.app'});
+
+      await ShellBridge.instance.activateSurface(101, 'mock-token-xyz');
+      expect(calls.last.method, 'activateSurface');
+      expect(calls.last.arguments, {'viewId': 101, 'token': 'mock-token-xyz'});
+
+      await ShellBridge.instance.acquireSessionLock();
+      expect(calls.last.method, 'acquireSessionLock');
+
+      final lockId = await ShellBridge.instance.createLockSurface(1);
+      expect(lockId, 104);
+      expect(calls.last.method, 'createLockSurface');
+      expect(calls.last.arguments, {'output': 1});
+
+      await ShellBridge.instance.unlockSession();
+      expect(calls.last.method, 'unlockSession');
+
+      final snapshot = await ShellBridge.instance.captureOutput(
+        1,
+        overlayCursor: true,
+        region: const Rect.fromLTWH(0, 0, 100, 100),
+      );
+      expect(calls.last.method, 'captureOutput');
+      expect(calls.last.arguments['output'], 1);
+      expect(calls.last.arguments['overlayCursor'], true);
+      expect(calls.last.arguments['region'], {
+        'x': 0.0,
+        'y': 0.0,
+        'width': 100.0,
+        'height': 100.0,
+      });
+      expect(snapshot.width, 2);
+      expect(snapshot.height, 2);
+      expect(snapshot.pixels.length, 16);
+      final image = await snapshot.toImage();
+      expect(image.width, 2);
+      expect(image.height, 2);
     });
 
     test('receives host events', () async {
       final outputsFuture = ShellBridge.instance.onOutputsChanged.first;
       final closeFuture = ShellBridge.instance.onWindowCloseRequested.first;
       final errorFuture = ShellBridge.instance.onSurfaceError.first;
+      final lockedFuture = ShellBridge.instance.onSessionLocked.first;
+      final lockFinishedFuture = ShellBridge.instance.onSessionLockFinished.first;
 
       final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       final codec = const StandardMethodCodec();
@@ -173,6 +239,22 @@ void main() {
       final errorMap = await errorFuture;
       expect(errorMap['viewId'], 42);
       expect(errorMap['error'], 'Layer shell failed');
+
+      // sessionLocked
+      await messenger.handlePlatformMessage(
+        'shellhost',
+        codec.encodeMethodCall(const MethodCall('sessionLocked')),
+        (_) {},
+      );
+      await expectLater(lockedFuture, completes);
+
+      // sessionLockFinished
+      await messenger.handlePlatformMessage(
+        'shellhost',
+        codec.encodeMethodCall(const MethodCall('sessionLockFinished')),
+        (_) {},
+      );
+      await expectLater(lockFinishedFuture, completes);
     });
   });
 

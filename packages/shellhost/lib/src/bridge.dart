@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
+import 'screencopy.dart';
 import 'types.dart';
 
 class ShellBridge {
@@ -16,6 +17,10 @@ class ShellBridge {
       StreamController<int>.broadcast();
   final StreamController<Map<String, dynamic>> _errorController =
       StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<void> _sessionLockedController =
+      StreamController<void>.broadcast();
+  final StreamController<void> _sessionLockFinishedController =
+      StreamController<void>.broadcast();
 
   List<WlOutput> _currentOutputs = [];
 
@@ -23,6 +28,8 @@ class ShellBridge {
   Stream<List<WlOutput>> get onOutputsChanged => _outputsController.stream;
   Stream<int> get onWindowCloseRequested => _closeRequestsController.stream;
   Stream<Map<String, dynamic>> get onSurfaceError => _errorController.stream;
+  Stream<void> get onSessionLocked => _sessionLockedController.stream;
+  Stream<void> get onSessionLockFinished => _sessionLockFinishedController.stream;
 
   ShellBridge._() {
     _channel.setMethodCallHandler(_handleMethodCall);
@@ -44,6 +51,12 @@ class ShellBridge {
       case 'surfaceError':
         final map = Map<String, dynamic>.from(call.arguments as Map);
         _errorController.add(map);
+        break;
+      case 'sessionLocked':
+        _sessionLockedController.add(null);
+        break;
+      case 'sessionLockFinished':
+        _sessionLockFinishedController.add(null);
         break;
       default:
         break;
@@ -110,5 +123,60 @@ class ShellBridge {
 
   Future<void> startWindowDrag(int viewId) async {
     await _channel.invokeMethod('startWindowDrag', viewId);
+  }
+
+  Future<void> setCursorShape(CursorShape shape) async {
+    await _channel.invokeMethod('setCursorShape', {
+      'shape': shape.shapeName,
+    });
+  }
+
+  Future<String> requestActivationToken({int? viewId, String? appId}) async {
+    final result = await _channel.invokeMethod<String>('requestActivationToken', {
+      if (viewId != null) 'viewId': viewId,
+      if (appId != null) 'appId': appId,
+    });
+    return result!;
+  }
+
+  Future<void> activateSurface(int viewId, String token) async {
+    await _channel.invokeMethod('activateSurface', {
+      'viewId': viewId,
+      'token': token,
+    });
+  }
+
+  Future<void> acquireSessionLock() async {
+    await _channel.invokeMethod('acquireSessionLock');
+  }
+
+  Future<int> createLockSurface(int outputId) async {
+    final result = await _channel.invokeMethod<int>('createLockSurface', {
+      'output': outputId,
+    });
+    return result!;
+  }
+
+  Future<void> unlockSession() async {
+    await _channel.invokeMethod('unlockSession');
+  }
+
+  Future<ScreenSnapshot> captureOutput(
+    int outputId, {
+    bool overlayCursor = false,
+    Rect? region,
+  }) async {
+    final result = await _channel.invokeMethod<Map>('captureOutput', {
+      'output': outputId,
+      'overlayCursor': overlayCursor,
+      if (region != null)
+        'region': {
+          'x': region.left,
+          'y': region.top,
+          'width': region.width,
+          'height': region.height,
+        },
+    });
+    return ScreenSnapshot.fromMap(result!);
   }
 }
