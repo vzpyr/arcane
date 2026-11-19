@@ -978,7 +978,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "smithay-client-toolkit",
- "thiserror",
  "tracing",
  "tracing-subscriber",
  "ureq",
@@ -986,7 +985,6 @@ dependencies = [
  "wayland-egl",
  "wayland-protocols",
  "wayland-protocols-wlr",
- "xkbcommon",
  "zip",
 ]
 
