@@ -482,7 +482,24 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
         ));
     }
 
-    // 5. Bundle checks for AOT mode
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    // 5. AOT engine capability check: fails before engine startup if engine cannot run AOT snapshots
+    if detected_mode == Some(Mode::Aot) && !crate::env::is_aot_supported() {
+        errors.push(ValidationError::new(
+            "AOT mode is not supported by the installed Flutter engine",
+            "engine",
+            format!(
+                "expected release engine at {}",
+                crate::env::get_release_engine_path().display()
+            ),
+        ));
+        return Err(errors);
+    }
+
+    // 6. Bundle checks for AOT mode
     if detected_mode == Some(Mode::Aot) {
         if let Some(ref path) = canonical_path {
             if let Err(e) = crate::manifest::BundleManifest::read_and_validate(path) {
@@ -903,6 +920,38 @@ mod tests {
                 errs
             );
         }
+
+        fs::remove_dir_all(&temp).ok();
+    }
+
+    #[test]
+    fn test_run_aot_mode_fails_with_clear_error_when_release_engine_missing() {
+        let temp = std::env::temp_dir().join("test_shellhost_aot_engine_check");
+        fs::create_dir_all(&temp).unwrap();
+
+        let manifest = crate::manifest::BundleManifest::for_pinned_engine();
+        manifest.write_to_dir(&temp).unwrap();
+        fs::write(temp.join("app.so"), "dummy").unwrap();
+
+        let run_args = RunArgs {
+            help: None,
+            path: temp.clone(),
+            mode: Some(Mode::Aot),
+            watch: false,
+            renderer: crate::render::RendererType::Auto,
+            verbose: false,
+            debug: false,
+        };
+
+        let res = validate_run(&run_args);
+        assert!(res.is_err());
+        let errs = res.err().unwrap();
+        assert_eq!(errs.len(), 1, "must fail with a single error");
+        let err = &errs[0];
+        assert_eq!(err.context, "engine");
+        assert_eq!(err.message, "AOT mode is not supported by the installed Flutter engine");
+        assert!(err.detail.contains("expected release engine at"));
+        assert!(!err.is_usage_error);
 
         fs::remove_dir_all(&temp).ok();
     }

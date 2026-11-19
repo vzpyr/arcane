@@ -141,6 +141,22 @@ pub fn trigger_aot_reload(
 ) -> Result<(), String> {
     crate::logging::info("Reload started", Some("instance"), None);
 
+    if !crate::env::is_aot_supported() {
+        let err = format!(
+            "expected release engine at {}",
+            crate::env::get_release_engine_path().display()
+        );
+        crate::logging::error(
+            "AOT mode is not supported by the installed Flutter engine",
+            Some("engine"),
+            Some(&err),
+        );
+        return Err(format!(
+            "AOT mode is not supported by the installed Flutter engine: {}",
+            err
+        ));
+    }
+
     // 1. Validate bundle
     BundleManifest::read_and_validate(bundle_dir).inspect_err(|e| {
         crate::logging::error(

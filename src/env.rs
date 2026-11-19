@@ -63,6 +63,21 @@ pub const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// This deterministic path does not depend on the runtime current working directory.
 pub const COMPILED_ENGINE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.engine");
 
+/// Path to the expected release/AOT engine directory.
+pub fn get_release_engine_dir() -> PathBuf {
+    Path::new(COMPILED_ENGINE_DIR).join("release")
+}
+
+/// Path to the expected release/AOT engine library binary.
+pub fn get_release_engine_path() -> PathBuf {
+    get_release_engine_dir().join("libflutter_engine.so")
+}
+
+/// Returns true if a release/AOT-capable engine binary is installed.
+pub fn is_aot_supported() -> bool {
+    get_release_engine_path().exists()
+}
+
 /// Verifies that the required engine artifacts exist at the compiled engine location.
 pub fn verify_engine_artifacts() -> Result<PathBuf, String> {
     let engine_path = Path::new(COMPILED_ENGINE_DIR);

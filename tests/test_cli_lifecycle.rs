@@ -152,3 +152,37 @@ fn test_build_output_inside_project_succeeds() {
 
     let _ = fs::remove_dir_all(&dist_dir);
 }
+
+#[test]
+fn test_run_aot_bundle_fails_cleanly_without_partial_startup() {
+    let bin = get_shellhost_bin();
+    let temp = std::env::temp_dir().join("test_shellhost_cli_aot_bundle");
+    fs::create_dir_all(&temp).unwrap();
+
+    let manifest = r#"{
+  "format": 1,
+  "engine_revision": "89c39edfdfae2949f6806e4a315c0c08522238b7",
+  "build_time": "2026-11-19T14:00:00Z",
+  "files": {}
+}"#;
+    fs::write(temp.join("manifest.json"), manifest).unwrap();
+    fs::write(temp.join("app.so"), "dummy elf").unwrap();
+    fs::create_dir_all(temp.join("flutter_assets")).unwrap();
+
+    let output = Command::new(&bin)
+        .args(["run", temp.to_str().unwrap()])
+        .output()
+        .expect("failed to execute shellhost run");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert!(stdout.is_empty(), "stdout must be empty, got: {}", stdout);
+    assert!(stderr.contains("AOT mode is not supported by the installed Flutter engine"));
+    assert!(stderr.contains("expected release engine at"));
+    assert!(!stderr.contains("kInvalidArguments"), "must not trigger raw kInvalidArguments");
+    assert!(!stderr.contains("Instance ready"), "must not perform partial startup");
+
+    fs::remove_dir_all(&temp).ok();
+}

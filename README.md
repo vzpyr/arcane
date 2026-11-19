@@ -81,6 +81,24 @@ Options:
 
 ---
 
+## Engine Runtime Modes & Limitations
+
+### JIT Mode (Development)
+- Default runtime mode when running a Flutter project directory (`shellhost run <project>`).
+- Fully functional with Dart VM service, hot reload (`shellhost reload`), and file watching (`--watch`).
+- Engine flags bind the VM service to loopback with authentication codes enabled.
+
+### AOT Mode (Release)
+- `shellhost build <project> <output>` compiles self-contained AOT release bundles containing `manifest.json`, `app.so`, `flutter_assets`, and `icudtl.dat`.
+- **Runtime limitation:** Upstream Google prebuilt Flutter embedders (`linux-x64-embedder.zip` on Google Cloud Storage) are compiled exclusively in JIT / debug mode. Google's release CI for Linux desktop only publishes the GTK desktop runner (`linux-x64-flutter-gtk.zip`), not the standalone release embedder.
+- Because the pinned engine downloaded by `build.rs` is JIT-only, running an AOT bundle (`shellhost run <bundle>` or `shellhost run <bundle> --mode aot`) will fail before starting the engine with:
+  ```
+  [ERROR] AOT mode is not supported by the installed Flutter engine (engine): expected release engine at <repo>/.engine/release/libflutter_engine.so
+  ```
+- To execute AOT bundles, an AOT-capable (release-mode) `libflutter_engine.so` must be placed at `.engine/release/libflutter_engine.so`.
+
+---
+
 ## Verification & Testing
 
 ```bash

@@ -216,6 +216,12 @@ impl FlutterEngineWrapper {
         let mut aot_data: FlutterEngineAOTData = std::ptr::null_mut();
         let mut _c_elf_path: Option<CString> = None;
         if let Some(ref aot_path) = config.aot_lib_path {
+            if !crate::env::is_aot_supported() {
+                return Err(format!(
+                    "AOT mode is not supported by the installed Flutter engine: expected release engine at {}",
+                    crate::env::get_release_engine_path().display()
+                ));
+            }
             let elf_path = std::fs::canonicalize(aot_path)
                 .map_err(|e| format!("Failed to canonicalize AOT ELF path {:?}: {}", aot_path, e))?;
             let c_str = CString::new(elf_path.to_str().unwrap())
