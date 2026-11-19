@@ -1,9 +1,18 @@
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::os::fd::BorrowedFd;
 use std::os::raw::c_void;
 use std::sync::Arc;
 
 use smithay_client_toolkit::{
+    background_effect::{BackgroundEffectHandler, BackgroundEffectState},
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
+    data_device_manager::{
+        data_device::{DataDevice, DataDeviceData, DataDeviceHandler},
+        data_offer::{DataOfferHandler, DragOffer},
+        data_source::{CopyPasteSource, DataSourceHandler},
+        DataDeviceManagerState, WritePipe,
+    },
     delegate_registry,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
@@ -28,16 +37,43 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler},
 };
 use wayland_client::{
-    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
+    protocol::{
+        wl_data_device::WlDataDevice,
+        wl_data_device_manager::DndAction,
+        wl_data_source::WlDataSource,
+        wl_keyboard, wl_output, wl_pointer, wl_seat,
+        wl_surface::{self, WlSurface},
+    },
     Connection, Proxy, QueueHandle,
 };
 
 use crate::bridge::{StandardMethodCodec, Value};
+use crate::clipboard::{
+    create_pipe, read_pipe_string, DataControlOfferData, DataControlSourceData,
+};
 use crate::engine::{FlutterEngineWrapper, TaskRunnerState};
+use crate::foreign_toplevel::{
+    ForeignToplevelManager, ToplevelHandleData, ToplevelSnapshot,
+};
+use crate::gamma::{write_gamma_memfd, GammaControlData, GammaManager, OutputGammaState};
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
+};
+use wayland_protocols_wlr::data_control::v1::client::{
+    zwlr_data_control_device_v1::{self, ZwlrDataControlDeviceV1},
+    zwlr_data_control_manager_v1::ZwlrDataControlManagerV1,
+    zwlr_data_control_offer_v1::{self, ZwlrDataControlOfferV1},
+    zwlr_data_control_source_v1::{self, ZwlrDataControlSourceV1},
+};
+use wayland_protocols_wlr::foreign_toplevel::v1::client::{
+    zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
+    zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
+};
+use wayland_protocols_wlr::gamma_control::v1::client::{
+    zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1,
+    zwlr_gamma_control_v1::{self, ZwlrGammaControlV1},
 };
 use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
@@ -124,6 +160,16 @@ pub struct WaylandState {
     pub screencopy_manager: Option<ZwlrScreencopyManagerV1>,
     pub active_screencopies: HashMap<u32, ScreencopyFrameState>,
     pub next_screencopy_id: u32,
+    pub background_effect_state: BackgroundEffectState,
+    pub data_device_manager_state: Option<DataDeviceManagerState>,
+    pub data_device: Option<DataDevice>,
+    pub current_copy_source: Option<CopyPasteSource>,
+    pub data_control_manager: Option<ZwlrDataControlManagerV1>,
+    pub data_control_device: Option<ZwlrDataControlDeviceV1>,
+    pub current_data_control_offer: Option<ZwlrDataControlOfferV1>,
+    pub current_data_control_source: Option<ZwlrDataControlSourceV1>,
+    pub gamma_manager: GammaManager,
+    pub foreign_toplevel_manager: ForeignToplevelManager,
 
     pub surfaces: SurfaceManager,
     pub render_backend: Box<dyn RenderBackend>,
@@ -164,6 +210,11 @@ impl WaylandState {
         xdg_activation: Option<XdgActivationV1>,
         session_lock_manager: Option<ExtSessionLockManagerV1>,
         screencopy_manager: Option<ZwlrScreencopyManagerV1>,
+        background_effect_state: BackgroundEffectState,
+        data_device_manager_state: Option<DataDeviceManagerState>,
+        data_control_manager: Option<ZwlrDataControlManagerV1>,
+        gamma_control_manager: Option<ZwlrGammaControlManagerV1>,
+        foreign_toplevel_manager: Option<ZwlrForeignToplevelManagerV1>,
         render_backend: Box<dyn RenderBackend>,
         task_runner: Arc<TaskRunnerState>,
     ) -> Self {
@@ -190,6 +241,16 @@ impl WaylandState {
             screencopy_manager,
             active_screencopies: HashMap::new(),
             next_screencopy_id: 1,
+            background_effect_state,
+            data_device_manager_state,
+            data_device: None,
+            current_copy_source: None,
+            data_control_manager,
+            data_control_device: None,
+            current_data_control_offer: None,
+            current_data_control_source: None,
+            gamma_manager: GammaManager::new(gamma_control_manager),
+            foreign_toplevel_manager: ForeignToplevelManager::new(foreign_toplevel_manager),
             surfaces: SurfaceManager::new(),
             render_backend,
             engine: None,
@@ -406,6 +467,7 @@ impl WaylandState {
             "updatePopup" => self.handle_update_popup(call.args, response_handle),
             "destroySurface" => self.handle_destroy_surface(call.args, response_handle),
             "setInputRegions" => self.handle_set_input_regions(call.args, response_handle),
+            "setBlurRegions" => self.handle_set_blur_regions(call.args, response_handle),
             "startWindowDrag" => self.handle_start_window_drag(call.args, response_handle),
             "setCursorShape" => self.handle_set_cursor_shape(call.args, response_handle),
             "requestActivationToken" => {
@@ -416,6 +478,18 @@ impl WaylandState {
             "createLockSurface" => self.handle_create_lock_surface(call.args, response_handle),
             "unlockSession" => self.handle_unlock_session(response_handle),
             "captureOutput" => self.handle_capture_output(call.args, response_handle),
+            "getGlobalClipboardText" => self.handle_get_global_clipboard_text(response_handle),
+            "setGlobalClipboardText" => self.handle_set_global_clipboard_text(call.args, response_handle),
+            "gammaGetSize" => self.handle_gamma_get_size(call.args, response_handle),
+            "gammaSetRamps" => self.handle_gamma_set_ramps(call.args, response_handle),
+            "gammaReset" => self.handle_gamma_reset(call.args, response_handle),
+            "foreignToplevelGetList" => self.handle_foreign_toplevel_get_list(response_handle),
+            "foreignToplevelActivate" => self.handle_foreign_toplevel_activate(call.args, response_handle),
+            "foreignToplevelSetMaximized" => self.handle_foreign_toplevel_set_maximized(call.args, response_handle),
+            "foreignToplevelSetMinimized" => self.handle_foreign_toplevel_set_minimized(call.args, response_handle),
+            "foreignToplevelSetFullscreen" => self.handle_foreign_toplevel_set_fullscreen(call.args, response_handle),
+            "foreignToplevelClose" => self.handle_foreign_toplevel_close(call.args, response_handle),
+            "foreignToplevelSetRectangle" => self.handle_foreign_toplevel_set_rectangle(call.args, response_handle),
             other => {
                 crate::logging::warn(
                     "Ignored unknown method on shellhost channel",
@@ -553,15 +627,16 @@ impl WaylandState {
             let response_json = match method {
                 "Clipboard.setData" => {
                     if let Some(text) = args.and_then(|a| a.get("text")).and_then(|t| t.as_str()) {
-                        self.clipboard = text.to_string();
+                        self.set_clipboard_text(text.to_string());
                     }
                     serde_json::json!([null])
                 }
                 "Clipboard.getData" => {
-                    serde_json::json!([{"text": self.clipboard}])
+                    let text = self.get_clipboard_text();
+                    serde_json::json!([{"text": text}])
                 }
                 "Clipboard.hasStrings" => {
-                    serde_json::json!([{"value": !self.clipboard.is_empty()}])
+                    serde_json::json!([{"value": self.has_clipboard_strings()}])
                 }
                 _ => serde_json::json!([null]),
             };
@@ -981,6 +1056,7 @@ impl WaylandState {
                 viewport,
                 fractional_scale,
                 pending_reply_handle: Some(response_handle as usize),
+                blur_surface: None,
             }),
         );
 
@@ -1186,6 +1262,417 @@ impl WaylandState {
         let _ = self.conn.flush();
     }
 
+    pub fn notify_clipboard_changed(&self, mime_types: &[String]) {
+        if let Some(engine) = &self.engine {
+            let list = Value::List(mime_types.iter().map(|s| Value::String(s.clone())).collect());
+            let encoded = StandardMethodCodec::encode_method_call("clipboardChanged", &list);
+            engine.send_platform_message("shellhost", &encoded);
+        }
+    }
+
+    pub fn set_clipboard_text(&mut self, text: String) {
+        self.clipboard = text.clone();
+
+        if let (Some(dcm), Some(dcd)) = (&self.data_control_manager, &self.data_control_device) {
+            let source_data = DataControlSourceData {
+                text: Arc::new(text.clone()),
+            };
+            let source = dcm.create_data_source(&self.qh, source_data);
+            source.offer("text/plain;charset=utf-8".to_string());
+            source.offer("text/plain".to_string());
+            source.offer("UTF8_STRING".to_string());
+            source.offer("STRING".to_string());
+            dcd.set_selection(Some(&source));
+            self.current_data_control_source = Some(source);
+        }
+
+        if let (Some(ddms), Some(dd)) = (&self.data_device_manager_state, &self.data_device) {
+            let source = ddms.create_copy_paste_source(
+                &self.qh,
+                ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING"],
+            );
+            let serial = self
+                .last_pointer_button_serial
+                .or(self.last_keyboard_serial)
+                .or(self.last_pointer_enter_serial)
+                .unwrap_or(0);
+            source.set_selection(dd, serial);
+            self.current_copy_source = Some(source);
+        }
+
+        let _ = self.conn.flush();
+    }
+
+    pub fn get_clipboard_text(&mut self) -> String {
+        if let Some(offer) = &self.current_data_control_offer {
+            let mimes = offer
+                .data::<DataControlOfferData>()
+                .map(|d| d.mime_types.lock().unwrap().clone())
+                .unwrap_or_default();
+            let target_mime = mimes.iter().find(|m| {
+                m.starts_with("text/plain") || m.contains("UTF8") || m.starts_with("text/")
+            });
+            if let Some(mime) = target_mime {
+                if let Some((read_fd, write_fd)) = create_pipe() {
+                    offer.receive(mime.clone(), unsafe { BorrowedFd::borrow_raw(write_fd) });
+                    unsafe { libc::close(write_fd) };
+                    let _ = self.conn.flush();
+                    if let Some(s) = read_pipe_string(read_fd) {
+                        self.clipboard = s;
+                        return self.clipboard.clone();
+                    }
+                }
+            }
+        }
+
+        if let Some(dd) = &self.data_device {
+            if let Some(offer) = dd.data().selection_offer() {
+                if let Ok(mut pipe) = offer.receive("text/plain;charset=utf-8".to_string()) {
+                    let _ = self.conn.flush();
+                    let mut s = String::new();
+                    if pipe.read_to_string(&mut s).is_ok() {
+                        self.clipboard = s;
+                        return self.clipboard.clone();
+                    }
+                }
+            }
+        }
+
+        self.clipboard.clone()
+    }
+
+    pub fn has_clipboard_strings(&self) -> bool {
+        if let Some(offer) = &self.current_data_control_offer {
+            let mimes = offer
+                .data::<DataControlOfferData>()
+                .map(|d| d.mime_types.lock().unwrap().clone())
+                .unwrap_or_default();
+            if mimes.iter().any(|m| m.starts_with("text/")) {
+                return true;
+            }
+        }
+        !self.clipboard.is_empty()
+    }
+
+    fn handle_get_global_clipboard_text(
+        &mut self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let text = self.get_clipboard_text();
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let reply = StandardMethodCodec::encode_success_envelope(&Value::String(text));
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
+    fn handle_set_global_clipboard_text(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        if let Some(text) = args.get_map_value("text").and_then(|v| v.as_str()) {
+            self.set_clipboard_text(text.to_string());
+        }
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
+    fn handle_gamma_get_size(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let output_id = args.get_map_value("outputId").and_then(|v| v.as_i64()).unwrap_or(0);
+        let size = self
+            .gamma_manager
+            .controls
+            .get(&output_id)
+            .map(|c| c.ramp_size as i64)
+            .unwrap_or(0);
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let reply = StandardMethodCodec::encode_success_envelope(&Value::Int(size));
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
+    fn handle_gamma_set_ramps(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let output_id = args.get_map_value("outputId").and_then(|v| v.as_i64()).unwrap_or(0);
+        let ramps_val = args.get_map_value("ramps");
+
+        let mut success = false;
+        if let Some(control_state) = self.gamma_manager.controls.get(&output_id) {
+            let bytes_opt: Option<Vec<u8>> = match ramps_val {
+                Some(Value::Uint8List(bytes)) => Some(bytes.clone()),
+                Some(Value::List(list)) => {
+                    let mut b = Vec::with_capacity(list.len());
+                    for v in list {
+                        b.push(v.as_i64().unwrap_or(0) as u8);
+                    }
+                    Some(b)
+                }
+                _ => None,
+            };
+
+            if let Some(bytes) = bytes_opt {
+                if let Ok(fd) = write_gamma_memfd(&bytes) {
+                    control_state
+                        .control
+                        .set_gamma(unsafe { BorrowedFd::borrow_raw(fd) });
+                    unsafe { libc::close(fd) };
+                    let _ = self.conn.flush();
+                    success = true;
+                }
+            }
+        }
+
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let reply = if success {
+                    StandardMethodCodec::encode_success_envelope(&Value::Null)
+                } else {
+                    StandardMethodCodec::encode_error_envelope(
+                        "GAMMA_ERROR",
+                        "Failed to set gamma ramps or output unsupported",
+                        &Value::Null,
+                    )
+                };
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
+    fn handle_gamma_reset(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let output_id = args.get_map_value("outputId").and_then(|v| v.as_i64()).unwrap_or(0);
+        if let Some(control_state) = self.gamma_manager.controls.remove(&output_id) {
+            control_state.control.destroy();
+            let _ = self.conn.flush();
+            if let Some(mgr) = &self.gamma_manager.manager {
+                mgr.get_gamma_control(
+                    &control_state.output,
+                    &self.qh,
+                    GammaControlData { output_id },
+                );
+                let _ = self.conn.flush();
+            }
+        }
+
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
+    pub fn bind_gamma_for_output(&mut self, output: &wl_output::WlOutput, qh: &QueueHandle<Self>) {
+        if let Some(info) = self.output_state.info(output) {
+            let output_id = info.id as i64;
+            if !self.gamma_manager.controls.contains_key(&output_id) {
+                if let Some(mgr) = &self.gamma_manager.manager {
+                    mgr.get_gamma_control(output, qh, GammaControlData { output_id });
+                    let _ = self.conn.flush();
+                }
+            }
+        }
+    }
+
+    pub fn notify_foreign_toplevel_updated(&self, snapshot: &ToplevelSnapshot) {
+        if let Some(engine) = &self.engine {
+            let encoded = StandardMethodCodec::encode_method_call("foreignToplevelUpdated", &snapshot.to_value());
+            engine.send_platform_message("shellhost", &encoded);
+        }
+    }
+
+    pub fn notify_foreign_toplevel_closed(&self, handle_id: u64) {
+        if let Some(engine) = &self.engine {
+            let map = vec![(Value::String("handleId".into()), Value::Int(handle_id as i64))];
+            let encoded = StandardMethodCodec::encode_method_call("foreignToplevelClosed", &Value::Map(map));
+            engine.send_platform_message("shellhost", &encoded);
+        }
+    }
+
+    fn handle_foreign_toplevel_get_list(
+        &self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let list = Value::List(
+            self.foreign_toplevel_manager
+                .toplevels
+                .values()
+                .map(|s| s.snapshot.to_value())
+                .collect(),
+        );
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let reply = StandardMethodCodec::encode_success_envelope(&list);
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
+    fn handle_foreign_toplevel_activate(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let handle_id = args.get_map_value("handleId").and_then(|v| v.as_i64()).unwrap_or(0) as u64;
+        if let Some(state) = self.foreign_toplevel_manager.toplevels.get(&handle_id) {
+            if let Some(seat) = &self.seat {
+                state.handle.activate(seat);
+                let _ = self.conn.flush();
+            }
+        }
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
+    fn handle_foreign_toplevel_set_maximized(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let handle_id = args.get_map_value("handleId").and_then(|v| v.as_i64()).unwrap_or(0) as u64;
+        let maximized = args.get_map_value("maximized").and_then(|v| v.as_bool()).unwrap_or(false);
+        if let Some(state) = self.foreign_toplevel_manager.toplevels.get(&handle_id) {
+            if maximized {
+                state.handle.set_maximized();
+            } else {
+                state.handle.unset_maximized();
+            }
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
+    fn handle_foreign_toplevel_set_minimized(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let handle_id = args.get_map_value("handleId").and_then(|v| v.as_i64()).unwrap_or(0) as u64;
+        let minimized = args.get_map_value("minimized").and_then(|v| v.as_bool()).unwrap_or(false);
+        if let Some(state) = self.foreign_toplevel_manager.toplevels.get(&handle_id) {
+            if minimized {
+                state.handle.set_minimized();
+            } else {
+                state.handle.unset_minimized();
+            }
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
+    fn handle_foreign_toplevel_set_fullscreen(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let handle_id = args.get_map_value("handleId").and_then(|v| v.as_i64()).unwrap_or(0) as u64;
+        let fullscreen = args.get_map_value("fullscreen").and_then(|v| v.as_bool()).unwrap_or(false);
+        let output_id = args.get_map_value("outputId").and_then(|v| v.as_i64());
+
+        if let Some(state) = self.foreign_toplevel_manager.toplevels.get(&handle_id) {
+            if fullscreen {
+                let target_output = output_id.and_then(|oid| {
+                    self.output_state.outputs().find(|o| {
+                        self.output_state.info(o).map(|i| i.id as i64) == Some(oid)
+                    })
+                });
+                state.handle.set_fullscreen(target_output.as_ref());
+            } else {
+                state.handle.unset_fullscreen();
+            }
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
+    fn handle_foreign_toplevel_close(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let handle_id = args.get_map_value("handleId").and_then(|v| v.as_i64()).unwrap_or(0) as u64;
+        if let Some(state) = self.foreign_toplevel_manager.toplevels.get(&handle_id) {
+            state.handle.close();
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
+    fn handle_foreign_toplevel_set_rectangle(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let handle_id = args.get_map_value("handleId").and_then(|v| v.as_i64()).unwrap_or(0) as u64;
+        let view_id = args.get_map_value("viewId").and_then(|v| v.as_i64()).unwrap_or(0);
+        let x = args.get_map_value("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let y = args.get_map_value("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let w = args.get_map_value("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let h = args.get_map_value("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
+
+        if let Some(surface) = self.surfaces.get(view_id) {
+            let scale = surface.scale();
+            let phys_x = (x * scale).round() as i32;
+            let phys_y = (y * scale).round() as i32;
+            let phys_w = (w * scale).round() as i32;
+            let phys_h = (h * scale).round() as i32;
+
+            if let Some(toplevel) = self.foreign_toplevel_manager.toplevels.get(&handle_id) {
+                toplevel.handle.set_rectangle(surface.wl_surface(), phys_x, phys_y, phys_w, phys_h);
+                let _ = self.conn.flush();
+            }
+        }
+
+        if let Some(engine) = &self.engine {
+            if !response_handle.is_null() {
+                let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+                engine.send_platform_message_response(response_handle, &reply);
+            }
+        }
+    }
+
     fn handle_create_layer_surface(
         &mut self,
         args: Value,
@@ -1351,6 +1838,7 @@ impl WaylandState {
                 target_output,
                 viewport,
                 fractional_scale,
+                blur_surface: None,
             }),
         );
 
@@ -1553,6 +2041,85 @@ impl WaylandState {
         }
     }
 
+    fn handle_set_blur_regions(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+
+        if let Some(surface) = self.surfaces.get_mut(view_id) {
+            let wl_surf = surface.wl_surface().clone();
+            let scale = surface.scale();
+            let regions_val = args.get_map_value("regions");
+
+            let effect = if let Some(blur) = surface.blur_surface() {
+                Some(blur.clone())
+            } else {
+                match self.background_effect_state.get_background_effect(&wl_surf, &self.qh) {
+                    Ok(b) => {
+                        surface.set_blur_surface(Some(b.clone()));
+                        Some(b)
+                    }
+                    Err(e) => {
+                        crate::logging::debug(
+                            "Background effect not supported by compositor",
+                            Some("blur"),
+                            Some(&format!("{:?}", e)),
+                        );
+                        None
+                    }
+                }
+            };
+
+            if let Some(effect) = effect {
+                if let Some(Value::List(list)) = regions_val {
+                    if let Ok(region) = Region::new(&self.compositor_state) {
+                        for r in list {
+                            let x = r
+                                .get_map_value("x")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0);
+                            let y = r
+                                .get_map_value("y")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0);
+                            let w = r
+                                .get_map_value("width")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0);
+                            let h = r
+                                .get_map_value("height")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0);
+
+                            let phys_x = (x * scale).round() as i32;
+                            let phys_y = (y * scale).round() as i32;
+                            let phys_w = (w * scale).round() as i32;
+                            let phys_h = (h * scale).round() as i32;
+
+                            region.add(phys_x, phys_y, phys_w, phys_h);
+                        }
+
+                        effect.set_blur_region(Some(region.wl_region()));
+                        wl_surf.commit();
+                    }
+                } else {
+                    effect.set_blur_region(None);
+                    wl_surf.commit();
+                }
+            }
+        }
+
+        if let Some(engine) = &self.engine {
+            let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
     fn handle_create_window(
         &mut self,
         args: Value,
@@ -1657,6 +2224,7 @@ impl WaylandState {
                 min_size,
                 max_size,
                 decorated,
+                blur_surface: None,
             }),
         );
 
@@ -1982,6 +2550,7 @@ impl WaylandState {
                 viewport,
                 fractional_scale,
                 grab,
+                blur_surface: None,
             }),
         );
 
@@ -2122,18 +2691,20 @@ impl OutputHandler for WaylandState {
     fn new_output(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
     ) {
+        self.bind_gamma_for_output(&output, qh);
         self.notify_outputs_changed();
     }
 
     fn update_output(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
     ) {
+        self.bind_gamma_for_output(&output, qh);
         self.notify_outputs_changed();
     }
 
@@ -2143,6 +2714,11 @@ impl OutputHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        if let Some(info) = self.output_state.info(&output) {
+            let output_id = info.id as i64;
+            self.gamma_manager.controls.remove(&output_id);
+        }
+
         let destroyed_views: Vec<i64> = self
             .surfaces
             .iter()
@@ -2182,7 +2758,17 @@ impl SeatHandler for WaylandState {
         &mut self.seat_state
     }
 
-    fn new_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+    fn new_seat(&mut self, _conn: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        if self.data_device.is_none() {
+            if let Some(ddms) = &self.data_device_manager_state {
+                self.data_device = Some(ddms.get_data_device(qh, &seat));
+            }
+        }
+        if self.data_control_device.is_none() {
+            if let Some(dcm) = &self.data_control_manager {
+                self.data_control_device = Some(dcm.get_data_device(&seat, qh, ()));
+            }
+        }
         self.seat = Some(seat);
     }
 
@@ -2949,6 +3535,141 @@ impl ShmHandler for WaylandState {
     }
 }
 
+impl BackgroundEffectHandler for WaylandState {
+    fn background_effect_state(&mut self) -> &mut BackgroundEffectState {
+        &mut self.background_effect_state
+    }
+
+    fn update_capabilities(&mut self) {
+        crate::logging::debug(
+            "Background effect capabilities updated",
+            Some("blur"),
+            None,
+        );
+    }
+}
+
+impl DataDeviceHandler for WaylandState {
+    fn enter(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _data_device: &WlDataDevice,
+        _x: f64,
+        _y: f64,
+        _wl_surface: &WlSurface,
+    ) {}
+
+    fn leave(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _data_device: &WlDataDevice,
+    ) {}
+
+    fn motion(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _data_device: &WlDataDevice,
+        _x: f64,
+        _y: f64,
+    ) {}
+
+    fn selection(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        data_device: &WlDataDevice,
+    ) {
+        if self.data_control_manager.is_none() {
+            if let Some(offer) = data_device.data::<DataDeviceData>().unwrap().selection_offer() {
+                let mimes: Vec<String> = offer.with_mime_types(|m| m.to_vec());
+                self.notify_clipboard_changed(&mimes);
+            }
+        }
+    }
+
+    fn drop_performed(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _data_device: &WlDataDevice,
+    ) {}
+}
+
+impl DataOfferHandler for WaylandState {
+    fn source_actions(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _offer: &mut DragOffer,
+        _actions: DndAction,
+    ) {}
+
+    fn selected_action(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _offer: &mut DragOffer,
+        _actions: DndAction,
+    ) {}
+}
+
+impl DataSourceHandler for WaylandState {
+    fn accept_mime(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _source: &WlDataSource,
+        _mime: Option<String>,
+    ) {}
+
+    fn send_request(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _source: &WlDataSource,
+        mime: String,
+        mut fd: WritePipe,
+    ) {
+        if mime.starts_with("text/") || mime == "UTF8_STRING" || mime == "STRING" {
+            let _ = fd.write_all(self.clipboard.as_bytes());
+        }
+    }
+
+    fn cancelled(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _source: &WlDataSource,
+    ) {
+        self.current_copy_source = None;
+    }
+
+    fn dnd_dropped(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _source: &WlDataSource,
+    ) {}
+
+    fn dnd_finished(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _source: &WlDataSource,
+    ) {}
+
+    fn action(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _source: &WlDataSource,
+        _action: DndAction,
+    ) {}
+}
+
 delegate_registry!(WaylandState);
 
 impl ProvidesRegistryState for WaylandState {
@@ -2968,7 +3689,219 @@ wayland_client::delegate_noop!(WaylandState: ignore WpCursorShapeDeviceV1);
 wayland_client::delegate_noop!(WaylandState: ignore XdgActivationV1);
 wayland_client::delegate_noop!(WaylandState: ignore ExtSessionLockManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ZwlrScreencopyManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore ZwlrDataControlManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore ZwlrGammaControlManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore wayland_client::protocol::wl_buffer::WlBuffer);
+
+impl wayland_client::Dispatch<ZwlrDataControlDeviceV1, ()> for WaylandState {
+    wayland_client::event_created_child!(WaylandState, ZwlrDataControlDeviceV1, [
+        0 => (ZwlrDataControlOfferV1, DataControlOfferData::default())
+    ]);
+
+    fn event(
+        state: &mut Self,
+        _proxy: &ZwlrDataControlDeviceV1,
+        event: zwlr_data_control_device_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_data_control_device_v1::Event::DataOffer { .. } => {}
+            zwlr_data_control_device_v1::Event::Selection { id } => {
+                if let Some(prev) = state.current_data_control_offer.take() {
+                    prev.destroy();
+                }
+                if let Some(offer) = id {
+                    let mimes = offer
+                        .data::<DataControlOfferData>()
+                        .map(|d| d.mime_types.lock().unwrap().clone())
+                        .unwrap_or_default();
+                    state.current_data_control_offer = Some(offer);
+                    state.notify_clipboard_changed(&mimes);
+                } else {
+                    state.notify_clipboard_changed(&[]);
+                }
+            }
+            zwlr_data_control_device_v1::Event::PrimarySelection { id: _ } => {}
+            zwlr_data_control_device_v1::Event::Finished => {
+                state.data_control_device = None;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl wayland_client::Dispatch<ZwlrDataControlOfferV1, DataControlOfferData> for WaylandState {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ZwlrDataControlOfferV1,
+        event: zwlr_data_control_offer_v1::Event,
+        data: &DataControlOfferData,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let zwlr_data_control_offer_v1::Event::Offer { mime_type } = event {
+            data.mime_types.lock().unwrap().push(mime_type);
+        }
+    }
+}
+
+impl wayland_client::Dispatch<ZwlrDataControlSourceV1, DataControlSourceData> for WaylandState {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ZwlrDataControlSourceV1,
+        event: zwlr_data_control_source_v1::Event,
+        data: &DataControlSourceData,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_data_control_source_v1::Event::Send { mime_type, fd } => {
+                let mut file = std::fs::File::from(fd);
+                if mime_type.starts_with("text/") || mime_type == "UTF8_STRING" || mime_type == "STRING" {
+                    let _ = file.write_all(data.text.as_bytes());
+                }
+            }
+            zwlr_data_control_source_v1::Event::Cancelled => {}
+            _ => {}
+        }
+    }
+}
+
+impl wayland_client::Dispatch<ZwlrGammaControlV1, GammaControlData> for WaylandState {
+    fn event(
+        state: &mut Self,
+        proxy: &ZwlrGammaControlV1,
+        event: zwlr_gamma_control_v1::Event,
+        data: &GammaControlData,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_gamma_control_v1::Event::GammaSize { size } => {
+                crate::logging::debug(
+                    "Gamma size received",
+                    Some("gamma"),
+                    Some(&format!("output_id: {}, size: {}", data.output_id, size)),
+                );
+                if let Some(output) = state.output_state.outputs().find(|o| {
+                    state.output_state.info(o).map(|i| i.id as i64) == Some(data.output_id)
+                }) {
+                    state.gamma_manager.controls.insert(
+                        data.output_id,
+                        OutputGammaState {
+                            control: proxy.clone(),
+                            ramp_size: size,
+                            output,
+                        },
+                    );
+                }
+            }
+            zwlr_gamma_control_v1::Event::Failed => {
+                crate::logging::warn(
+                    "Gamma control failed or revoked",
+                    Some("gamma"),
+                    Some(&format!("output_id: {}", data.output_id)),
+                );
+                state.gamma_manager.controls.remove(&data.output_id);
+                proxy.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl wayland_client::Dispatch<ZwlrForeignToplevelManagerV1, ()> for WaylandState {
+    wayland_client::event_created_child!(WaylandState, ZwlrForeignToplevelManagerV1, [
+        0 => (ZwlrForeignToplevelHandleV1, ToplevelHandleData::default())
+    ]);
+
+    fn event(
+        _state: &mut Self,
+        _proxy: &ZwlrForeignToplevelManagerV1,
+        event: zwlr_foreign_toplevel_manager_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_foreign_toplevel_manager_v1::Event::Toplevel { .. } => {}
+            zwlr_foreign_toplevel_manager_v1::Event::Finished => {}
+            _ => {}
+        }
+    }
+}
+
+impl wayland_client::Dispatch<ZwlrForeignToplevelHandleV1, ToplevelHandleData> for WaylandState {
+    fn event(
+        state: &mut Self,
+        proxy: &ZwlrForeignToplevelHandleV1,
+        event: zwlr_foreign_toplevel_handle_v1::Event,
+        data: &ToplevelHandleData,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_foreign_toplevel_handle_v1::Event::Title { title } => {
+                data.pending.lock().unwrap().title = title;
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } => {
+                data.pending.lock().unwrap().app_id = app_id;
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::OutputEnter { output } => {
+                if let Some(info) = state.output_state.info(&output) {
+                    let mut p = data.pending.lock().unwrap();
+                    if !p.outputs.contains(&info.id) {
+                        p.outputs.push(info.id);
+                    }
+                }
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::OutputLeave { output } => {
+                if let Some(info) = state.output_state.info(&output) {
+                    data.pending.lock().unwrap().outputs.retain(|&id| id != info.id);
+                }
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::State { state: raw_bytes } => {
+                let mut maximized = false;
+                let mut minimized = false;
+                let mut activated = false;
+                let mut fullscreen = false;
+                for &chunk in raw_bytes.as_chunks::<4>().0 {
+                    let val = u32::from_ne_bytes(chunk);
+                    match val {
+                        0 => maximized = true,
+                        1 => minimized = true,
+                        2 => activated = true,
+                        3 => fullscreen = true,
+                        _ => {}
+                    }
+                }
+                let mut p = data.pending.lock().unwrap();
+                p.maximized = maximized;
+                p.minimized = minimized;
+                p.activated = activated;
+                p.fullscreen = fullscreen;
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::Parent { parent } => {
+                let parent_id = parent.as_ref().and_then(|p| p.data::<ToplevelHandleData>().map(|d| d.id));
+                data.pending.lock().unwrap().parent_handle_id = parent_id;
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::Done => {
+                let snapshot = data.pending.lock().unwrap().clone();
+                state.foreign_toplevel_manager.insert_or_update(proxy.clone(), snapshot.clone());
+                state.notify_foreign_toplevel_updated(&snapshot);
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::Closed => {
+                let id = data.id;
+                state.foreign_toplevel_manager.remove(id);
+                state.notify_foreign_toplevel_closed(id);
+                proxy.destroy();
+            }
+            _ => {}
+        }
+    }
+}
 
 impl wayland_client::Dispatch<XdgActivationTokenV1, ActivationTokenData> for WaylandState {
     fn event(

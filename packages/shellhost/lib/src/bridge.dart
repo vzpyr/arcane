@@ -21,6 +21,12 @@ class ShellBridge {
       StreamController<void>.broadcast();
   final StreamController<void> _sessionLockFinishedController =
       StreamController<void>.broadcast();
+  final StreamController<List<String>> _clipboardController =
+      StreamController<List<String>>.broadcast();
+  final StreamController<Map<dynamic, dynamic>> _foreignToplevelUpdatedController =
+      StreamController<Map<dynamic, dynamic>>.broadcast();
+  final StreamController<int> _foreignToplevelClosedController =
+      StreamController<int>.broadcast();
 
   List<WlOutput> _currentOutputs = [];
 
@@ -30,6 +36,11 @@ class ShellBridge {
   Stream<Map<String, dynamic>> get onSurfaceError => _errorController.stream;
   Stream<void> get onSessionLocked => _sessionLockedController.stream;
   Stream<void> get onSessionLockFinished => _sessionLockFinishedController.stream;
+  Stream<List<String>> get onClipboardChanged => _clipboardController.stream;
+  Stream<Map<dynamic, dynamic>> get onForeignToplevelUpdated =>
+      _foreignToplevelUpdatedController.stream;
+  Stream<int> get onForeignToplevelClosed =>
+      _foreignToplevelClosedController.stream;
 
   ShellBridge._() {
     _channel.setMethodCallHandler(_handleMethodCall);
@@ -57,6 +68,19 @@ class ShellBridge {
         break;
       case 'sessionLockFinished':
         _sessionLockFinishedController.add(null);
+        break;
+      case 'clipboardChanged':
+        final list = (call.arguments as List).map((e) => e.toString()).toList();
+        _clipboardController.add(list);
+        break;
+      case 'foreignToplevelUpdated':
+        final map = call.arguments as Map<dynamic, dynamic>;
+        _foreignToplevelUpdatedController.add(map);
+        break;
+      case 'foreignToplevelClosed':
+        final map = call.arguments as Map<dynamic, dynamic>;
+        final handleId = (map['handleId'] as num).toInt();
+        _foreignToplevelClosedController.add(handleId);
         break;
       default:
         break;
@@ -121,6 +145,24 @@ class ShellBridge {
     });
   }
 
+  Future<void> setBlurRegions(int viewId, List<Rect>? rects) async {
+    List<Map<String, double>>? serialized;
+    if (rects != null) {
+      serialized = rects
+          .map((r) => {
+                'x': r.left,
+                'y': r.top,
+                'width': r.width,
+                'height': r.height,
+              })
+          .toList();
+    }
+    await _channel.invokeMethod('setBlurRegions', {
+      'viewId': viewId,
+      'regions': serialized,
+    });
+  }
+
   Future<void> startWindowDrag(int viewId) async {
     await _channel.invokeMethod('startWindowDrag', viewId);
   }
@@ -178,5 +220,86 @@ class ShellBridge {
         },
     });
     return ScreenSnapshot.fromMap(result!);
+  }
+
+  Future<String?> getGlobalClipboardText() async {
+    return await _channel.invokeMethod<String>('getGlobalClipboardText');
+  }
+
+  Future<void> setGlobalClipboardText(String text) async {
+    await _channel.invokeMethod('setGlobalClipboardText', {
+      'text': text,
+    });
+  }
+
+  Future<int> gammaGetSize(int outputId) async {
+    final result = await _channel.invokeMethod<int>('gammaGetSize', {
+      'outputId': outputId,
+    });
+    return result ?? 0;
+  }
+
+  Future<void> gammaSetRamps(int outputId, Uint8List ramps) async {
+    await _channel.invokeMethod('gammaSetRamps', {
+      'outputId': outputId,
+      'ramps': ramps,
+    });
+  }
+
+  Future<void> gammaReset(int outputId) async {
+    await _channel.invokeMethod('gammaReset', {
+      'outputId': outputId,
+    });
+  }
+
+  Future<List<Map<dynamic, dynamic>>> foreignToplevelGetList() async {
+    final result = await _channel.invokeMethod<List>('foreignToplevelGetList');
+    if (result == null) return [];
+    return result.cast<Map<dynamic, dynamic>>();
+  }
+
+  Future<void> foreignToplevelActivate(int handleId) async {
+    await _channel.invokeMethod('foreignToplevelActivate', {
+      'handleId': handleId,
+    });
+  }
+
+  Future<void> foreignToplevelSetMaximized(int handleId, bool maximized) async {
+    await _channel.invokeMethod('foreignToplevelSetMaximized', {
+      'handleId': handleId,
+      'maximized': maximized,
+    });
+  }
+
+  Future<void> foreignToplevelSetMinimized(int handleId, bool minimized) async {
+    await _channel.invokeMethod('foreignToplevelSetMinimized', {
+      'handleId': handleId,
+      'minimized': minimized,
+    });
+  }
+
+  Future<void> foreignToplevelSetFullscreen(int handleId, bool fullscreen, {int? outputId}) async {
+    await _channel.invokeMethod('foreignToplevelSetFullscreen', {
+      'handleId': handleId,
+      'fullscreen': fullscreen,
+      if (outputId != null) 'outputId': outputId,
+    });
+  }
+
+  Future<void> foreignToplevelClose(int handleId) async {
+    await _channel.invokeMethod('foreignToplevelClose', {
+      'handleId': handleId,
+    });
+  }
+
+  Future<void> foreignToplevelSetRectangle(int handleId, int viewId, Rect rect) async {
+    await _channel.invokeMethod('foreignToplevelSetRectangle', {
+      'handleId': handleId,
+      'viewId': viewId,
+      'x': rect.left,
+      'y': rect.top,
+      'width': rect.width,
+      'height': rect.height,
+    });
   }
 }

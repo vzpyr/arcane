@@ -1,9 +1,12 @@
 pub mod bridge;
 pub mod builder;
 pub mod cli;
+pub mod clipboard;
 pub mod constants;
 pub mod engine;
 pub mod env;
+pub mod foreign_toplevel;
+pub mod gamma;
 pub mod input;
 pub mod ipc;
 pub mod logging;
@@ -24,6 +27,7 @@ use std::os::raw::c_void;
 use std::sync::Arc;
 
 use smithay_client_toolkit::{
+    background_effect::BackgroundEffectState,
     compositor::CompositorState,
     output::OutputState,
     registry::RegistryState,
@@ -459,6 +463,11 @@ fn run_command(command: Commands) -> Result<(), String> {
             let xdg_activation: Option<XdgActivationV1> = globals.bind(&qh, 1..=1, ()).ok();
             let session_lock_manager: Option<ExtSessionLockManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
             let screencopy_manager: Option<ZwlrScreencopyManagerV1> = globals.bind(&qh, 1..=3, ()).ok();
+            let data_device_manager_state = smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(&globals, &qh).ok();
+            let data_control_manager: Option<wayland_protocols_wlr::data_control::v1::client::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1> = globals.bind(&qh, 1..=2, ()).ok();
+            let gamma_control_manager: Option<wayland_protocols_wlr::gamma_control::v1::client::zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+            let foreign_toplevel_manager: Option<wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1> = globals.bind(&qh, 1..=3, ()).ok();
+            let background_effect_state = BackgroundEffectState::new(&globals, &qh);
             let registry_state = RegistryState::new(&globals);
 
             // Set up RenderBackend
@@ -531,6 +540,11 @@ fn run_command(command: Commands) -> Result<(), String> {
                 xdg_activation,
                 session_lock_manager,
                 screencopy_manager,
+                background_effect_state,
+                data_device_manager_state,
+                data_control_manager,
+                gamma_control_manager,
+                foreign_toplevel_manager,
                 render_backend,
                 task_runner.clone(),
             ));

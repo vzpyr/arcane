@@ -12,7 +12,7 @@ This document is the single source of truth for AI agents and human contributors
 1. **Zero Monolith:** The Rust host knows **nothing** of desktop shell widgets (bars, app launchers, system trays, battery monitors, notifications) or desktop protocols (MPRIS, PulseAudio/PipeWire, NetworkManager, brightness, etc.). All desktop shell logic lives entirely in Dart/Flutter.
 2. **Single Engine & VM, Multiple Views:** Exactly **one** Flutter Engine instance and one Dart VM instance drive all native Wayland surfaces simultaneously using Flutter's multi-view embedder API (`FlutterEngineAddView`, `FlutterEngineRemoveView`).
 3. **Single-Threaded Event Loop:** All event dispatching, task execution, Wayland communication, and rendering coordination are driven on a single thread using [`calloop`](https://docs.rs/calloop). Engine tasks wake the event loop via Calloop's ping mechanism (`calloop::ping`).
-4. **Sanctioned Protocol Scope:** The Rust host communicates only via standard, minimal Wayland protocols for windowing, surfaces, and seat input (e.g., `wl_compositor`, `wl_output`, `wl_seat`, `wl_shm`, `zwlr_layer_shell_v1`, `xdg_shell`, `zxdg_decoration_manager_v1`, `wp_fractional_scale_manager_v1`, `wp_viewporter`). Additional core Wayland windowing protocols (such as session lock, screencopy, activation, or cursor shape) may be integrated as needed, but desktop services and widget logic remain strictly in Dart.
+4. **Sanctioned Protocol Scope:** The Rust host communicates only via standard, minimal Wayland protocols for windowing, surfaces, and seat input (e.g., `wl_compositor`, `wl_output`, `wl_seat`, `wl_shm`, `zwlr_layer_shell_v1`, `xdg_shell`, `zxdg_decoration_manager_v1`, `wp_fractional_scale_manager_v1`, `wp_viewporter`, `ext_background_effect_v1`, `wl_data_device_manager`, `zwlr_data_control_manager_v1`, `zwlr_gamma_control_manager_v1`, `zwlr_foreign_toplevel_manager_v1`). Additional core Wayland windowing protocols (such as session lock, screencopy, activation, or cursor shape) may be integrated as needed, but desktop services and widget logic remain strictly in Dart.
 5. **Interactive Testing Constraint:** **NEVER** simulate cursor movements or dispatch Hyprland actions (`hyprctl dispatch movecursor`, etc.) automatically during interactive tests. Always prompt the user with clear instructions for what to test on screen.
 
 ---
@@ -38,6 +38,9 @@ shellhost/
 │   ├── wayland.rs            # SCTK state handlers, registry, seat, fractional scale, viewporter
 │   ├── surfaces.rs           # SurfaceManager: tracks LayerSurface, WindowSurface, PopupSurface
 │   ├── input.rs              # Keyboard (xkbcommon), pointer events, text input synchronization
+│   ├── clipboard.rs          # System clipboard & data control pipe helpers
+│   ├── gamma.rs              # Output gamma LUTs and memfd helpers
+│   ├── foreign_toplevel.rs   # Foreign toplevel management & handle state tracking
 │   ├── bridge.rs             # StandardMethodCodec bridge, MethodChannel handler
 │   ├── outputs.rs            # Multi-monitor detection, geometry, scale tracking
 │   └── render/
@@ -55,6 +58,10 @@ shellhost/
 │       │       ├── window_surface.dart# WindowSurface widget (xdg_toplevel)
 │       │       ├── popup_surface.dart # PopupSurface widget (xdg_popup via xdg_positioner)
 │       │       ├── input_region.dart  # InputRegion, InputRegionScope, RenderInputRegion
+│       │       ├── blur_region.dart   # BlurRegion, BlurRegionScope, backgroundBlur
+│       │       ├── clipboard.dart     # GlobalClipboard (read/write/history stream)
+│       │       ├── gamma.dart         # GammaController & ColorTemperature (Kelvin/Night Light)
+│       │       ├── foreign_toplevel.dart # ForeignToplevel & ForeignToplevelManager (taskbars/docks)
 │       │       ├── drag_area.dart     # WindowDragArea (interactive window moving)
 │       │       ├── headroom_helper.dart# HeadroomScope & HeadroomOverlayHelper
 │       │       └── shell_outputs.dart # ShellApp & ShellOutputs multi-display InheritedWidget

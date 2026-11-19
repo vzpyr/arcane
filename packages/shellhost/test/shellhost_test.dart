@@ -139,6 +139,24 @@ void main() {
         'regions': null,
       });
 
+      await ShellBridge.instance.setBlurRegions(101, [
+        const Rect.fromLTWH(10, 10, 200, 100),
+      ]);
+      expect(calls.last.method, 'setBlurRegions');
+      expect(calls.last.arguments, {
+        'viewId': 101,
+        'regions': [
+          {'x': 10.0, 'y': 10.0, 'width': 200.0, 'height': 100.0}
+        ],
+      });
+
+      await ShellBridge.instance.setBlurRegions(101, null);
+      expect(calls.last.method, 'setBlurRegions');
+      expect(calls.last.arguments, {
+        'viewId': 101,
+        'regions': null,
+      });
+
       await ShellBridge.instance.startWindowDrag(102);
       expect(calls.last.method, 'startWindowDrag');
       expect(calls.last.arguments, 102);
@@ -191,6 +209,14 @@ void main() {
       final image = await snapshot.toImage();
       expect(image.width, 2);
       expect(image.height, 2);
+
+      await GlobalClipboard.instance.writeText('hello world');
+      expect(calls.last.method, 'setGlobalClipboardText');
+      expect(calls.last.arguments, {'text': 'hello world'});
+
+      final clipText = await GlobalClipboard.instance.readText();
+      expect(calls.last.method, 'getGlobalClipboardText');
+      expect(clipText, isNull);
     });
 
     test('receives host events', () async {
@@ -199,6 +225,7 @@ void main() {
       final errorFuture = ShellBridge.instance.onSurfaceError.first;
       final lockedFuture = ShellBridge.instance.onSessionLocked.first;
       final lockFinishedFuture = ShellBridge.instance.onSessionLockFinished.first;
+      final clipboardFuture = GlobalClipboard.instance.onClipboardChanged.first;
 
       final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       final codec = const StandardMethodCodec();
@@ -255,6 +282,15 @@ void main() {
         (_) {},
       );
       await expectLater(lockFinishedFuture, completes);
+
+      // clipboardChanged
+      await messenger.handlePlatformMessage(
+        'shellhost',
+        codec.encodeMethodCall(const MethodCall('clipboardChanged', ['text/plain', 'image/png'])),
+        (_) {},
+      );
+      final mimes = await clipboardFuture;
+      expect(mimes, ['text/plain', 'image/png']);
     });
   });
 
@@ -265,6 +301,177 @@ void main() {
 
       registry.captureAllInput = false;
       expect(registry.captureAllInput, isFalse);
+    });
+  });
+
+  group('BlurRegionRegistry', () {
+    test('dirty flagging and backgroundBlur toggle', () {
+      final registry = BlurRegionRegistry(99);
+      expect(registry.backgroundBlur, isFalse);
+
+      registry.backgroundBlur = true;
+      expect(registry.backgroundBlur, isTrue);
+    });
+  });
+
+  group('GammaController & ColorTemperature', () {
+    test('ColorTemperature.fromKelvin clamps and calculates RGB multipliers', () {
+      final neutral = ColorTemperature.fromKelvin(6500);
+      expect(neutral.r, closeTo(1.0, 0.05));
+      expect(neutral.g, closeTo(1.0, 0.05));
+      expect(neutral.b, closeTo(1.0, 0.05));
+
+      final warm = ColorTemperature.fromKelvin(3000);
+      expect(warm.r, equals(1.0));
+      expect(warm.b, lessThan(warm.r));
+    });
+
+    test('GammaController methods invoke bridge with expected payloads', () async {
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('shellhost'), (call) async {
+        calls.add(call);
+        if (call.method == 'gammaGetSize') {
+          return 256;
+        }
+        return null;
+      });
+
+      final size = await GammaController.instance.getGammaSize(1);
+      expect(size, 256);
+      expect(calls.last.method, 'gammaGetSize');
+      expect(calls.last.arguments, {'outputId': 1});
+
+      await GammaController.instance.setTemperature(outputId: 1, kelvin: 4500);
+      expect(calls.last.method, 'gammaSetRamps');
+      final rampsArgs = calls.last.arguments as Map;
+      expect(rampsArgs['outputId'], 1);
+      final rampsBytes = rampsArgs['ramps'] as Uint8List;
+      expect(rampsBytes.length, 256 * 2 * 3);
+
+      await GammaController.instance.reset(1);
+      expect(calls.last.method, 'gammaReset');
+      expect(calls.last.arguments, {'outputId': 1});
+    });
+  });
+
+  group('ForeignToplevel & ForeignToplevelManager', () {
+    test('ForeignToplevel.fromMap deserialization and equality', () {
+      final toplevel = ForeignToplevel.fromMap({
+        'handleId': 42,
+        'title': 'Terminal',
+        'appId': 'foot',
+        'outputIds': [1, 2],
+        'maximized': false,
+        'minimized': false,
+        'activated': true,
+        'fullscreen': false,
+        'parentHandleId': null,
+      });
+
+      expect(toplevel.handleId, 42);
+      expect(toplevel.title, 'Terminal');
+      expect(toplevel.appId, 'foot');
+      expect(toplevel.outputIds, [1, 2]);
+      expect(toplevel.activated, isTrue);
+      expect(toplevel.maximized, isFalse);
+    });
+
+    test('ForeignToplevel action methods invoke bridge with expected arguments', () async {
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('shellhost'), (call) async {
+        calls.add(call);
+        return null;
+      });
+
+      const toplevel = ForeignToplevel(
+        handleId: 10,
+        title: 'Editor',
+        appId: 'zed',
+        outputIds: [1],
+        maximized: false,
+        minimized: false,
+        activated: false,
+        fullscreen: false,
+      );
+
+      await toplevel.activate();
+      expect(calls.last.method, 'foreignToplevelActivate');
+      expect(calls.last.arguments, {'handleId': 10});
+
+      await toplevel.setMaximized(true);
+      expect(calls.last.method, 'foreignToplevelSetMaximized');
+      expect(calls.last.arguments, {'handleId': 10, 'maximized': true});
+
+      await toplevel.setMinimized(true);
+      expect(calls.last.method, 'foreignToplevelSetMinimized');
+      expect(calls.last.arguments, {'handleId': 10, 'minimized': true});
+
+      await toplevel.setFullscreen(true, outputId: 2);
+      expect(calls.last.method, 'foreignToplevelSetFullscreen');
+      expect(calls.last.arguments, {'handleId': 10, 'fullscreen': true, 'outputId': 2});
+
+      await toplevel.setRectangle(viewId: 5, rect: const Rect.fromLTWH(10, 20, 100, 50));
+      expect(calls.last.method, 'foreignToplevelSetRectangle');
+      expect(calls.last.arguments, {
+        'handleId': 10,
+        'viewId': 5,
+        'x': 10.0,
+        'y': 20.0,
+        'width': 100.0,
+        'height': 50.0,
+      });
+
+      await toplevel.close();
+      expect(calls.last.method, 'foreignToplevelClose');
+      expect(calls.last.arguments, {'handleId': 10});
+    });
+
+    test('ForeignToplevelManager updates cache and emits stream events', () async {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const codec = StandardMethodCodec();
+
+      final updatedFuture = ForeignToplevelManager.instance.onToplevelUpdated.first;
+      final changedFuture = ForeignToplevelManager.instance.onToplevelsChanged.first;
+
+      await messenger.handlePlatformMessage(
+        'shellhost',
+        codec.encodeMethodCall(const MethodCall('foreignToplevelUpdated', {
+          'handleId': 7,
+          'title': 'Browser',
+          'appId': 'firefox',
+          'outputIds': [1],
+          'maximized': true,
+          'minimized': false,
+          'activated': true,
+          'fullscreen': false,
+          'parentHandleId': null,
+        })),
+        (_) {},
+      );
+
+      final updated = await updatedFuture;
+      expect(updated.handleId, 7);
+      expect(updated.title, 'Browser');
+      expect(updated.appId, 'firefox');
+      expect(updated.maximized, isTrue);
+
+      final list = await changedFuture;
+      expect(list.any((t) => t.handleId == 7), isTrue);
+
+      final closedFuture = ForeignToplevelManager.instance.onToplevelClosed.first;
+      await messenger.handlePlatformMessage(
+        'shellhost',
+        codec.encodeMethodCall(const MethodCall('foreignToplevelClosed', {
+          'handleId': 7,
+        })),
+        (_) {},
+      );
+
+      final closedId = await closedFuture;
+      expect(closedId, 7);
+      expect(ForeignToplevelManager.instance.toplevels.any((t) => t.handleId == 7), isFalse);
     });
   });
 }

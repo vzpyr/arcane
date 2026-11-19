@@ -8,6 +8,7 @@ use smithay_client_toolkit::shell::xdg::XdgSurface as SctkXdgSurface;
 use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::ExtSessionLockSurfaceV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
@@ -51,10 +52,14 @@ pub struct LayerSurfaceState {
     pub target_output: Option<WlOutput>,
     pub viewport: Option<WpViewport>,
     pub fractional_scale: Option<WpFractionalScaleV1>,
+    pub blur_surface: Option<ExtBackgroundEffectSurfaceV1>,
 }
 
 impl Drop for LayerSurfaceState {
     fn drop(&mut self) {
+        if let Some(b) = self.blur_surface.take() {
+            b.destroy();
+        }
         if let Some(vp) = self.viewport.take() {
             vp.destroy();
         }
@@ -78,10 +83,14 @@ pub struct WindowSurfaceState {
     pub min_size: Option<(u32, u32)>,
     pub max_size: Option<(u32, u32)>,
     pub decorated: bool,
+    pub blur_surface: Option<ExtBackgroundEffectSurfaceV1>,
 }
 
 impl Drop for WindowSurfaceState {
     fn drop(&mut self) {
+        if let Some(b) = self.blur_surface.take() {
+            b.destroy();
+        }
         if let Some(vp) = self.viewport.take() {
             vp.destroy();
         }
@@ -102,10 +111,14 @@ pub struct PopupSurfaceState {
     pub viewport: Option<WpViewport>,
     pub fractional_scale: Option<WpFractionalScaleV1>,
     pub grab: bool,
+    pub blur_surface: Option<ExtBackgroundEffectSurfaceV1>,
 }
 
 impl Drop for PopupSurfaceState {
     fn drop(&mut self) {
+        if let Some(b) = self.blur_surface.take() {
+            b.destroy();
+        }
         if let Some(vp) = self.viewport.take() {
             vp.destroy();
         }
@@ -126,10 +139,14 @@ pub struct LockSurfaceState {
     pub viewport: Option<WpViewport>,
     pub fractional_scale: Option<WpFractionalScaleV1>,
     pub pending_reply_handle: Option<usize>,
+    pub blur_surface: Option<ExtBackgroundEffectSurfaceV1>,
 }
 
 impl Drop for LockSurfaceState {
     fn drop(&mut self) {
+        if let Some(b) = self.blur_surface.take() {
+            b.destroy();
+        }
         if let Some(vp) = self.viewport.take() {
             vp.destroy();
         }
@@ -181,6 +198,24 @@ impl ManagedSurface {
             ManagedSurface::Window(state) => Some(state.window.xdg_surface()),
             ManagedSurface::Popup(state) => Some(state.popup.xdg_surface()),
             ManagedSurface::Lock(_) => None,
+        }
+    }
+
+    pub fn blur_surface(&self) -> Option<&ExtBackgroundEffectSurfaceV1> {
+        match self {
+            ManagedSurface::Layer(state) => state.blur_surface.as_ref(),
+            ManagedSurface::Window(state) => state.blur_surface.as_ref(),
+            ManagedSurface::Popup(state) => state.blur_surface.as_ref(),
+            ManagedSurface::Lock(state) => state.blur_surface.as_ref(),
+        }
+    }
+
+    pub fn set_blur_surface(&mut self, blur: Option<ExtBackgroundEffectSurfaceV1>) {
+        match self {
+            ManagedSurface::Layer(state) => state.blur_surface = blur,
+            ManagedSurface::Window(state) => state.blur_surface = blur,
+            ManagedSurface::Popup(state) => state.blur_surface = blur,
+            ManagedSurface::Lock(state) => state.blur_surface = blur,
         }
     }
 }

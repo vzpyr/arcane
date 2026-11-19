@@ -1,5 +1,6 @@
 import 'dart:ui';
 import 'package:flutter/widgets.dart';
+import 'blur_region.dart';
 import 'bridge.dart';
 import 'input_region.dart';
 import 'types.dart';
@@ -14,6 +15,7 @@ class LayerSurface extends StatefulWidget {
   final EdgeInsets margin;
   final WlKeyboardInteractivity keyboardInteractivity;
   final bool captureAllInput;
+  final bool backgroundBlur;
   final Widget child;
 
   const LayerSurface({
@@ -27,6 +29,7 @@ class LayerSurface extends StatefulWidget {
     this.margin = EdgeInsets.zero,
     this.keyboardInteractivity = WlKeyboardInteractivity.none,
     this.captureAllInput = true,
+    this.backgroundBlur = false,
     required this.child,
   });
 
@@ -38,6 +41,7 @@ class _LayerSurfaceState extends State<LayerSurface> with WidgetsBindingObserver
   int? _viewId;
   FlutterView? _view;
   InputRegionRegistry? _registry;
+  BlurRegionRegistry? _blurRegistry;
 
   Map<String, dynamic> _makeConfig() => {
         'output': widget.output?.id,
@@ -81,6 +85,8 @@ class _LayerSurfaceState extends State<LayerSurface> with WidgetsBindingObserver
     _viewId = viewId;
     _registry = InputRegionRegistry(viewId)
       ..captureAllInput = widget.captureAllInput;
+    _blurRegistry = BlurRegionRegistry(viewId)
+      ..backgroundBlur = widget.backgroundBlur;
 
     _resolveView();
   }
@@ -113,6 +119,9 @@ class _LayerSurfaceState extends State<LayerSurface> with WidgetsBindingObserver
       if (oldWidget.captureAllInput != widget.captureAllInput) {
         _registry?.captureAllInput = widget.captureAllInput;
       }
+      if (oldWidget.backgroundBlur != widget.backgroundBlur) {
+        _blurRegistry?.backgroundBlur = widget.backgroundBlur;
+      }
       if (oldWidget.layer != widget.layer ||
           oldWidget.namespace != widget.namespace ||
           oldWidget.anchor != widget.anchor ||
@@ -133,20 +142,24 @@ class _LayerSurfaceState extends State<LayerSurface> with WidgetsBindingObserver
       ShellBridge.instance.destroySurface(_viewId!);
     }
     _registry?.dispose();
+    _blurRegistry?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_view == null || _registry == null) {
+    if (_view == null || _registry == null || _blurRegistry == null) {
       return const ViewCollection(views: []);
     }
 
     return View(
       view: _view!,
-      child: InputRegionScope(
-        registry: _registry!,
-        child: widget.child,
+      child: BlurRegionScope(
+        registry: _blurRegistry!,
+        child: InputRegionScope(
+          registry: _registry!,
+          child: widget.child,
+        ),
       ),
     );
   }
