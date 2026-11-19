@@ -90,10 +90,15 @@ class ShellState extends ChangeNotifier {
     _initMetrics();
   }
 
-  // --- Workspaces & Focus ---
   int activeWorkspace = 1;
   String focusedApp = 'Terminal';
-  final List<String> workspaceNames = ['1: dev', '2: web', '3: chat', '4: media', '5: sys'];
+  final List<String> workspaceNames = [
+    '1: dev',
+    '2: web',
+    '3: chat',
+    '4: media',
+    '5: sys'
+  ];
 
   void setWorkspace(int index) {
     if (activeWorkspace != index) {
@@ -102,7 +107,6 @@ class ShellState extends ChangeNotifier {
     }
   }
 
-  // --- Window & Surface Visibility ---
   bool showSettings = true;
   bool showMonitor = false;
   bool showLauncher = false;
@@ -145,7 +149,6 @@ class ShellState extends ChangeNotifier {
     }
   }
 
-  // --- Hardware Metrics & Realtime Ticker ---
   double cpuUsage = 28.0;
   final List<double> cpuHistory = List.filled(24, 25.0, growable: true);
   double memoryUsedGb = 7.4;
@@ -157,7 +160,6 @@ class ShellState extends ChangeNotifier {
   int batteryLevel = 88;
   bool isBatteryCharging = true;
 
-  // --- Quick Toggles & Controls ---
   bool isWifiEnabled = true;
   String wifiSsid = 'Hyperion-5G';
   bool isBluetoothEnabled = true;
@@ -167,9 +169,8 @@ class ShellState extends ChangeNotifier {
   double nightLightWarmth = 45.0;
   double volume = 72.0;
   double brightness = 80.0;
-  String powerProfile = 'Balanced'; // 'Power Saver', 'Balanced', 'Performance'
+  String powerProfile = 'Balanced';
 
-  // --- Theming & Appearance ---
   static const Map<String, ThemePreset> presets = {
     'obsidian': ThemePreset(
       id: 'obsidian',
@@ -244,21 +245,22 @@ class ShellState extends ChangeNotifier {
   };
 
   static const List<Color> accentSwatches = [
-    Color(0xFF89B4FA), // Sapphire
-    Color(0xFFCBA6F7), // Mauve
-    Color(0xFFF5C2E7), // Flamingo Pink
-    Color(0xFFA6E3A1), // Mint Green
-    Color(0xFFFAB387), // Warm Peach
-    Color(0xFFF9E2AF), // Soft Yellow
-    Color(0xFF00FFC2), // Cyber Neon
-    Color(0xFFF38BA8), // Coral Red
+    Color(0xFF89B4FA),
+    Color(0xFFCBA6F7),
+    Color(0xFFF5C2E7),
+    Color(0xFFA6E3A1),
+    Color(0xFFFAB387),
+    Color(0xFFF9E2AF),
+    Color(0xFF00FFC2),
+    Color(0xFFF38BA8),
   ];
 
   String selectedPresetId = 'obsidian';
   Color activeAccent = const Color(0xFF89B4FA);
   Color activeSecondary = const Color(0xFFCBA6F7);
 
-  ThemePreset get currentPreset => presets[selectedPresetId] ?? presets['obsidian']!;
+  ThemePreset get currentPreset =>
+      presets[selectedPresetId] ?? presets['obsidian']!;
 
   void setPreset(String id) {
     if (presets.containsKey(id) && selectedPresetId != id) {
@@ -315,7 +317,8 @@ class ShellState extends ChangeNotifier {
     nightLightWarmth = val;
     if (isNightLightEnabled) {
       _sunsetDebounce?.cancel();
-      _sunsetDebounce = Timer(const Duration(milliseconds: 60), _syncNightLight);
+      _sunsetDebounce =
+          Timer(const Duration(milliseconds: 60), _syncNightLight);
     }
     notifyListeners();
   }
@@ -329,14 +332,11 @@ class ShellState extends ChangeNotifier {
     }
 
     if (isNightLightEnabled) {
-      // Map warmth 0..100 to Kelvin 6500K..3000K
       final kelvin = (6500 - (nightLightWarmth / 100.0 * 3500)).round();
       try {
         Process.start('hyprsunset', ['-t', '$kelvin']).then((p) {
           _sunsetProcess = p;
-        }).catchError((_) {
-          // If hyprsunset is unavailable, gracefully ignore
-        });
+        }).catchError((_) {});
       } catch (_) {}
     }
   }
@@ -346,7 +346,6 @@ class ShellState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // --- Media Player ---
   final List<MediaTrack> playlist = const [
     MediaTrack(
       title: 'Midnight City',
@@ -401,7 +400,8 @@ class ShellState extends ChangeNotifier {
     if (currentTrackPosition.inSeconds > 3) {
       currentTrackPosition = Duration.zero;
     } else {
-      currentTrackIndex = (currentTrackIndex - 1 + playlist.length) % playlist.length;
+      currentTrackIndex =
+          (currentTrackIndex - 1 + playlist.length) % playlist.length;
       currentTrackPosition = Duration.zero;
     }
     notifyListeners();
@@ -422,7 +422,6 @@ class ShellState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // --- Notifications ---
   final List<ShellNotification> notifications = [
     ShellNotification(
       id: '1',
@@ -435,7 +434,8 @@ class ShellState extends ChangeNotifier {
     ShellNotification(
       id: '2',
       title: 'Sarah Jenkins',
-      message: 'Hey, the new Wayland layer-shell protocol bindings look incredible!',
+      message:
+          'Hey, the new Wayland layer-shell protocol bindings look incredible!',
       appName: 'Slack',
       icon: Icons.chat_bubble_outline,
       iconColor: const Color(0xFFA6E3A1),
@@ -468,7 +468,6 @@ class ShellState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // --- Realtime Metrics Simulation ---
   Timer? _ticker;
   final Random _random = Random();
   double _time = 0.0;
@@ -478,26 +477,27 @@ class ShellState extends ChangeNotifier {
       try {
         _time += 0.2;
 
-        // Realistic CPU fluctuation around sine wave + noise
-        final cpuBase = 25.0 + 15.0 * sin(_time * 0.4) + (_random.nextDouble() * 12.0 - 6.0);
+        final cpuBase = 25.0 +
+            15.0 * sin(_time * 0.4) +
+            (_random.nextDouble() * 12.0 - 6.0);
         cpuUsage = cpuBase.clamp(8.0, 95.0);
         if (cpuHistory.isNotEmpty) {
           cpuHistory.removeAt(0);
         }
         cpuHistory.add(cpuUsage);
 
-        // Memory fluctuation
         memoryUsedGb = (7.2 + 0.6 * sin(_time * 0.1)).clamp(5.0, 14.0);
 
-        // GPU fluctuation
         gpuUsage = (30.0 + 18.0 * cos(_time * 0.3)).clamp(10.0, 90.0);
         gpuTempC = (50.0 + (gpuUsage * 0.2)).clamp(40.0, 78.0);
 
-        // Network fluctuation
-        netRxKbps = (1200.0 + 900.0 * sin(_time * 0.5) + _random.nextDouble() * 400.0).clamp(100.0, 9500.0);
-        netTxKbps = (300.0 + 200.0 * cos(_time * 0.3) + _random.nextDouble() * 100.0).clamp(40.0, 3200.0);
+        netRxKbps =
+            (1200.0 + 900.0 * sin(_time * 0.5) + _random.nextDouble() * 400.0)
+                .clamp(100.0, 9500.0);
+        netTxKbps =
+            (300.0 + 200.0 * cos(_time * 0.3) + _random.nextDouble() * 100.0)
+                .clamp(40.0, 3200.0);
 
-        // Media position advancement
         if (isPlaying) {
           final newSec = currentTrackPosition.inSeconds + 1;
           if (newSec >= currentTrack.duration.inSeconds) {

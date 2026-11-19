@@ -2,8 +2,6 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'bridge.dart';
 
-/// Helper to convert color temperature (Kelvin) to normalized RGB multipliers
-/// using Tanner Helland's algorithm.
 class ColorTemperature {
   final double r;
   final double g;
@@ -11,8 +9,6 @@ class ColorTemperature {
 
   const ColorTemperature({required this.r, required this.g, required this.b});
 
-  /// Calculate RGB channel multipliers for a given Kelvin temperature (1000K to 40000K).
-  /// 6500K represents standard neutral daylight (1.0, 1.0, 1.0).
   factory ColorTemperature.fromKelvin(double kelvin) {
     final temp = kelvin.clamp(1000.0, 40000.0) / 100.0;
 
@@ -47,20 +43,15 @@ class ColorTemperature {
   }
 }
 
-/// Controller for setting output gamma lookup tables (LUTs) and color temperature (e.g. Night Light).
 class GammaController {
   static final GammaController instance = GammaController._();
 
   GammaController._();
 
-  /// Retrieve the gamma ramp size (number of entries per channel) for an output.
-  /// Returns 0 if the compositor or output does not support gamma control.
   Future<int> getGammaSize(int outputId) {
     return ShellBridge.instance.gammaGetSize(outputId);
   }
 
-  /// Set raw 16-bit gamma ramps for an output.
-  /// [red], [green], and [blue] must all have the length matching [getGammaSize].
   Future<void> setRamps({
     required int outputId,
     required Uint16List red,
@@ -69,7 +60,8 @@ class GammaController {
   }) async {
     final size = red.length;
     if (green.length != size || blue.length != size) {
-      throw ArgumentError('Red, Green, and Blue ramps must have the same length');
+      throw ArgumentError(
+          'Red, Green, and Blue ramps must have the same length');
     }
 
     final totalBytes = size * 2 * 3;
@@ -95,8 +87,6 @@ class GammaController {
     );
   }
 
-  /// Convenience method to apply a color temperature (Kelvin, e.g. 4500K for Night Light).
-  /// Generates linear ramps scaled by the temperature factors.
   Future<void> setTemperature({
     required int outputId,
     required double kelvin,
@@ -127,7 +117,6 @@ class GammaController {
     );
   }
 
-  /// Reset the gamma tables for the specified output to compositor defaults.
   Future<void> reset(int outputId) {
     return ShellBridge.instance.gammaReset(outputId);
   }

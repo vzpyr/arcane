@@ -46,10 +46,10 @@ class _CalendarPopupState extends State<CalendarPopup> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Header
               Row(
                 children: [
-                  Icon(Icons.calendar_month, size: 16, color: ShellTheme.accentSecondary),
+                  Icon(Icons.calendar_month,
+                      size: 16, color: ShellTheme.accentSecondary),
                   const SizedBox(width: 8),
                   Text(
                     _formatMonthYear(_selectedDate),
@@ -67,7 +67,8 @@ class _CalendarPopupState extends State<CalendarPopup> {
                     color: ShellTheme.textMuted,
                     onPressed: () {
                       setState(() {
-                        _selectedDate = DateTime(_selectedDate.year, _selectedDate.month - 1, 1);
+                        _selectedDate = DateTime(
+                            _selectedDate.year, _selectedDate.month - 1, 1);
                       });
                     },
                   ),
@@ -79,7 +80,8 @@ class _CalendarPopupState extends State<CalendarPopup> {
                     color: ShellTheme.textMuted,
                     onPressed: () {
                       setState(() {
-                        _selectedDate = DateTime(_selectedDate.year, _selectedDate.month + 1, 1);
+                        _selectedDate = DateTime(
+                            _selectedDate.year, _selectedDate.month + 1, 1);
                       });
                     },
                   ),
@@ -94,11 +96,10 @@ class _CalendarPopupState extends State<CalendarPopup> {
                 ],
               ),
               const SizedBox(height: 12),
-
-              // Calendar Days Header
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: const ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((d) {
+                children:
+                    const ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((d) {
                   return SizedBox(
                     width: 38,
                     child: Text(
@@ -114,15 +115,12 @@ class _CalendarPopupState extends State<CalendarPopup> {
                 }).toList(),
               ),
               const SizedBox(height: 6),
-
-              // Calendar Days Grid
               _buildCalendarGrid(),
               const SizedBox(height: 16),
-
-              // Notifications Section Header
               Row(
                 children: [
-                  const Icon(Icons.notifications_active_outlined, size: 15, color: ShellTheme.accentPink),
+                  const Icon(Icons.notifications_active_outlined,
+                      size: 15, color: ShellTheme.accentPink),
                   const SizedBox(width: 6),
                   const Text(
                     'Notifications',
@@ -135,7 +133,8 @@ class _CalendarPopupState extends State<CalendarPopup> {
                   const SizedBox(width: 6),
                   if (state.notifications.isNotEmpty)
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 1),
                       decoration: BoxDecoration(
                         color: ShellTheme.accentPink.withValues(alpha: 0.2),
                         borderRadius: BorderRadius.circular(10),
@@ -165,8 +164,6 @@ class _CalendarPopupState extends State<CalendarPopup> {
                 ],
               ),
               const SizedBox(height: 8),
-
-              // Notifications List
               if (state.notifications.isEmpty)
                 Container(
                   width: double.infinity,
@@ -178,7 +175,8 @@ class _CalendarPopupState extends State<CalendarPopup> {
                   child: const Center(
                     child: Text(
                       'No new notifications',
-                      style: TextStyle(color: ShellTheme.textMuted, fontSize: 11),
+                      style:
+                          TextStyle(color: ShellTheme.textMuted, fontSize: 11),
                     ),
                   ),
                 )
@@ -203,7 +201,8 @@ class _CalendarPopupState extends State<CalendarPopup> {
                                 color: notif.iconColor.withValues(alpha: 0.15),
                                 borderRadius: BorderRadius.circular(6),
                               ),
-                              child: Icon(notif.icon, size: 14, color: notif.iconColor),
+                              child: Icon(notif.icon,
+                                  size: 14, color: notif.iconColor),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
@@ -246,7 +245,8 @@ class _CalendarPopupState extends State<CalendarPopup> {
                             const SizedBox(width: 4),
                             GestureDetector(
                               onTap: () => state.dismissNotification(notif.id),
-                              child: const Icon(Icons.close, size: 12, color: ShellTheme.textMuted),
+                              child: const Icon(Icons.close,
+                                  size: 12, color: ShellTheme.textMuted),
                             ),
                           ],
                         ),
@@ -263,18 +263,18 @@ class _CalendarPopupState extends State<CalendarPopup> {
 
   Widget _buildCalendarGrid() {
     final now = DateTime.now();
-    final firstDayOfMonth = DateTime(_selectedDate.year, _selectedDate.month, 1);
-    final daysInMonth = DateTime(_selectedDate.year, _selectedDate.month + 1, 0).day;
-    final startingWeekday = (firstDayOfMonth.weekday - 1) % 7; // 0 for Monday
+    final firstDayOfMonth =
+        DateTime(_selectedDate.year, _selectedDate.month, 1);
+    final daysInMonth =
+        DateTime(_selectedDate.year, _selectedDate.month + 1, 0).day;
+    final startingWeekday = (firstDayOfMonth.weekday - 1) % 7;
 
     final List<Widget> dayWidgets = [];
 
-    // Empty spaces for previous month days
     for (int i = 0; i < startingWeekday; i++) {
       dayWidgets.add(const SizedBox(width: 38, height: 28));
     }
 
-    // Days of current month
     for (int day = 1; day <= daysInMonth; day++) {
       final isToday = day == now.day &&
           _selectedDate.month == now.month &&
@@ -328,8 +328,18 @@ class _CalendarPopupState extends State<CalendarPopup> {
 
   String _formatMonthYear(DateTime date) {
     const months = [
-      'January', 'February', 'March', 'April', 'May', 'June',
-      'July', 'August', 'September', 'October', 'November', 'December'
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December'
     ];
     return '${months[date.month - 1]} ${date.year}';
   }

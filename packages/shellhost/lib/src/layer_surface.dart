@@ -37,7 +37,8 @@ class LayerSurface extends StatefulWidget {
   State<LayerSurface> createState() => _LayerSurfaceState();
 }
 
-class _LayerSurfaceState extends State<LayerSurface> with WidgetsBindingObserver {
+class _LayerSurfaceState extends State<LayerSurface>
+    with WidgetsBindingObserver {
   int? _viewId;
   FlutterView? _view;
   InputRegionRegistry? _registry;
@@ -94,7 +95,8 @@ class _LayerSurfaceState extends State<LayerSurface> with WidgetsBindingObserver
   void _resolveView() {
     if (_viewId == null) return;
     final view = PlatformDispatcher.instance.view(id: _viewId!);
-    debugPrint('LayerSurface._resolveView viewId=$_viewId found view=$view (all views: ${PlatformDispatcher.instance.views.map((v) => v.viewId).toList()})');
+    debugPrint(
+        'LayerSurface._resolveView viewId=$_viewId found view=$view (all views: ${PlatformDispatcher.instance.views.map((v) => v.viewId).toList()})');
     if (view != null) {
       if (mounted) {
         setState(() {
@@ -102,7 +104,6 @@ class _LayerSurfaceState extends State<LayerSurface> with WidgetsBindingObserver
         });
       }
     } else {
-      // If the view hasn't arrived in PlatformDispatcher yet, retry on next frame
       WidgetsBinding.instance.scheduleFrame();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _view == null) {

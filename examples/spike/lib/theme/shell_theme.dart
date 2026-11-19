@@ -1,25 +1,20 @@
 import 'package:flutter/material.dart';
 import '../state/shell_state.dart';
 
-/// Design tokens and dynamic theming system for the shellhost showcase.
 class ShellTheme {
-  // Brand & Accent Colors (Dynamic, driven by ShellState)
   static Color get accent => ShellState.instance.activeAccent;
   static Color get accentSecondary => ShellState.instance.activeSecondary;
 
-  // Backgrounds & Surfaces (Dynamic, driven by selected ThemePreset)
   static Color get bgDark => ShellState.instance.currentPreset.bgDark;
   static Color get bgSurface => ShellState.instance.currentPreset.bgSurface;
   static Color get bgCard => ShellState.instance.currentPreset.bgCard;
   static Color get bgCardHover => ShellState.instance.currentPreset.bgCardHover;
   static Color get bgElevated => ShellState.instance.currentPreset.bgElevated;
 
-  // Borders & Dividers (Dynamic)
   static Color get border => ShellState.instance.currentPreset.border;
   static Color get borderLight => ShellState.instance.currentPreset.borderLight;
   static Color get borderGlow => accent.withValues(alpha: 0.4);
 
-  // Constant Semantic Swatches
   static const Color accentBlue = Color(0xFF89B4FA);
   static const Color accentPurple = Color(0xFFCBA6F7);
   static const Color accentPink = Color(0xFFF5C2E7);
@@ -30,23 +25,21 @@ class ShellTheme {
   static const Color accentCyan = Color(0xFF89DCEB);
   static const Color accentNeon = Color(0xFF00FFC2);
 
-  // Text Colors
   static const Color textPrimary = Color(0xFFCDD6F4);
   static const Color textSecondary = Color(0xFFA6ADC8);
   static const Color textMuted = Color(0xFF6C7086);
 
-  // Dynamic Gradients
   static LinearGradient get accentGradient => LinearGradient(
-    colors: [accent, accentSecondary],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
+        colors: [accent, accentSecondary],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      );
 
   static LinearGradient get neonGradient => LinearGradient(
-    colors: [accentCyan, accent],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
+        colors: [accentCyan, accent],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      );
 
   static const LinearGradient warmGradient = LinearGradient(
     colors: [accentPeach, accentPink],
@@ -55,18 +48,23 @@ class ShellTheme {
   );
 
   static LinearGradient get cardGradient => LinearGradient(
-    colors: [bgCard.withValues(alpha: 0.93), bgSurface.withValues(alpha: 0.87)],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
+        colors: [
+          bgCard.withValues(alpha: 0.93),
+          bgSurface.withValues(alpha: 0.87)
+        ],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      );
 
   static LinearGradient get glassGradient => LinearGradient(
-    colors: [border.withValues(alpha: 0.2), bgSurface.withValues(alpha: 0.1)],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
+        colors: [
+          border.withValues(alpha: 0.2),
+          bgSurface.withValues(alpha: 0.1)
+        ],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      );
 
-  // Shadows
   static const List<BoxShadow> softShadow = [
     BoxShadow(
       color: Color(0x66000000),
@@ -76,20 +74,18 @@ class ShellTheme {
   ];
 
   static List<BoxShadow> get glowShadow => [
-    BoxShadow(
-      color: accent.withValues(alpha: 0.25),
-      blurRadius: 12,
-      offset: const Offset(0, 0),
-    ),
-  ];
+        BoxShadow(
+          color: accent.withValues(alpha: 0.25),
+          blurRadius: 12,
+          offset: const Offset(0, 0),
+        ),
+      ];
 
-  // Common Border Radii
   static const BorderRadius radiusSm = BorderRadius.all(Radius.circular(8));
   static const BorderRadius radiusMd = BorderRadius.all(Radius.circular(12));
   static const BorderRadius radiusLg = BorderRadius.all(Radius.circular(16));
   static const BorderRadius radiusPill = BorderRadius.all(Radius.circular(999));
 
-  // Animations
   static const Duration animFast = Duration(milliseconds: 150);
   static const Duration animNormal = Duration(milliseconds: 250);
   static const Duration animSlow = Duration(milliseconds: 400);
@@ -97,7 +93,6 @@ class ShellTheme {
   static const Curve curveSmooth = Curves.easeOutCubic;
   static const Curve curveSpring = Curves.easeOutBack;
 
-  /// Creates a unified dark ThemeData for shell surfaces matching active preset.
   static ThemeData createTheme() {
     return ThemeData(
       useMaterial3: true,

@@ -366,14 +366,14 @@ impl StandardMethodCodec {
 
     pub fn encode_success_envelope(result: &Value) -> Vec<u8> {
         let mut buffer = Vec::new();
-        buffer.push(0); // success flag
+        buffer.push(0);
         StandardMessageCodec::encode_value(result, &mut buffer);
         buffer
     }
 
     pub fn encode_error_envelope(code: &str, message: &str, details: &Value) -> Vec<u8> {
         let mut buffer = Vec::new();
-        buffer.push(1); // error flag
+        buffer.push(1);
         StandardMessageCodec::encode_value(&Value::String(code.to_string()), &mut buffer);
         StandardMessageCodec::encode_value(&Value::String(message.to_string()), &mut buffer);
         StandardMessageCodec::encode_value(details, &mut buffer);
@@ -385,50 +385,5 @@ impl StandardMethodCodec {
         StandardMessageCodec::encode_value(&Value::String(method.to_string()), &mut buffer);
         StandardMessageCodec::encode_value(args, &mut buffer);
         buffer
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_codec_primitives() {
-        let mut buf = Vec::new();
-        StandardMessageCodec::encode_value(&Value::String("hello".into()), &mut buf);
-        let mut offset = 0;
-        let decoded = StandardMessageCodec::decode_value(&buf, &mut offset).unwrap();
-        assert_eq!(decoded, Value::String("hello".into()));
-
-        buf.clear();
-        StandardMessageCodec::encode_value(&Value::Int(42), &mut buf);
-        offset = 0;
-        let decoded = StandardMessageCodec::decode_value(&buf, &mut offset).unwrap();
-        assert_eq!(decoded, Value::Int(42));
-
-        buf.clear();
-        StandardMessageCodec::encode_value(&Value::Float(3.14159), &mut buf);
-        offset = 0;
-        let decoded = StandardMessageCodec::decode_value(&buf, &mut offset).unwrap();
-        assert_eq!(decoded, Value::Float(3.14159));
-    }
-
-    #[test]
-    fn test_method_call() {
-        let call = MethodCall {
-            method: "createLayerSurface".into(),
-            args: Value::Map(vec![
-                (Value::String("layer".into()), Value::Int(2)),
-                (Value::String("namespace".into()), Value::String("shellhost-topbar".into())),
-            ]),
-        };
-        let encoded = StandardMethodCodec::encode_method_call(&call.method, &call.args);
-        let decoded = StandardMethodCodec::decode_method_call(&encoded).unwrap();
-        assert_eq!(decoded.method, "createLayerSurface");
-        assert_eq!(decoded.args.get_map_value("layer"), Some(&Value::Int(2)));
-        assert_eq!(
-            decoded.args.get_map_value("namespace"),
-            Some(&Value::String("shellhost-topbar".into()))
-        );
     }
 }

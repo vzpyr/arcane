@@ -33,7 +33,6 @@ impl PartialOrd for QueuedTask {
 
 impl Ord for QueuedTask {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Reverse order for min-heap
         other.target_time.cmp(&self.target_time)
     }
 }
@@ -222,8 +221,9 @@ impl FlutterEngineWrapper {
                     crate::env::get_release_engine_path().display()
                 ));
             }
-            let elf_path = std::fs::canonicalize(aot_path)
-                .map_err(|e| format!("Failed to canonicalize AOT ELF path {:?}: {}", aot_path, e))?;
+            let elf_path = std::fs::canonicalize(aot_path).map_err(|e| {
+                format!("Failed to canonicalize AOT ELF path {:?}: {}", aot_path, e)
+            })?;
             let c_str = CString::new(elf_path.to_str().unwrap())
                 .map_err(|e| format!("Invalid AOT ELF path: {}", e))?;
             let aot_source = FlutterEngineAOTDataSource {
@@ -302,7 +302,10 @@ impl FlutterEngineWrapper {
                     FlutterEngineCollectAOTData(aot_data);
                 }
             }
-            return Err(format!("FlutterEngineInitialize failed with code {}", result));
+            return Err(format!(
+                "FlutterEngineInitialize failed with code {}",
+                result
+            ));
         }
 
         let run_res = unsafe { FlutterEngineRunInitialized(engine_handle) };
@@ -312,10 +315,17 @@ impl FlutterEngineWrapper {
                     FlutterEngineCollectAOTData(aot_data);
                 }
             }
-            return Err(format!("FlutterEngineRunInitialized failed with code {}", run_res));
+            return Err(format!(
+                "FlutterEngineRunInitialized failed with code {}",
+                run_res
+            ));
         }
 
-        crate::logging::debug("Flutter engine initialized and running", Some("engine"), None);
+        crate::logging::debug(
+            "Flutter engine initialized and running",
+            Some("engine"),
+            None,
+        );
 
         Ok(Self {
             handle: engine_handle,
@@ -377,13 +387,7 @@ impl FlutterEngineWrapper {
         unsafe { FlutterEngineRemoveView(self.handle, &info) };
     }
 
-    pub fn send_window_metrics(
-        &self,
-        view_id: i64,
-        width: usize,
-        height: usize,
-        pixel_ratio: f64,
-    ) {
+    pub fn send_window_metrics(&self, view_id: i64, width: usize, height: usize, pixel_ratio: f64) {
         let metrics = FlutterWindowMetricsEvent {
             struct_size: std::mem::size_of::<FlutterWindowMetricsEvent>(),
             width,

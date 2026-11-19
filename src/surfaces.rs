@@ -1,11 +1,9 @@
-use std::collections::HashMap;
-use smithay_client_toolkit::shell::wlr_layer::{
-    Anchor, LayerSurface,
-};
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, LayerSurface};
 use smithay_client_toolkit::shell::xdg::popup::Popup;
 use smithay_client_toolkit::shell::xdg::window::Window;
 use smithay_client_toolkit::shell::xdg::XdgSurface as SctkXdgSurface;
 use smithay_client_toolkit::shell::WaylandSurface;
+use std::collections::HashMap;
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;

@@ -21,7 +21,8 @@ class SparklineChart extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final effectiveLineColor = lineColor ?? ShellTheme.accent;
-    final effectiveFillColor = fillColor ?? effectiveLineColor.withValues(alpha: 0.2);
+    final effectiveFillColor =
+        fillColor ?? effectiveLineColor.withValues(alpha: 0.2);
 
     return CustomPaint(
       painter: _SparklinePainter(
@@ -85,7 +86,6 @@ class _SparklinePainter extends CustomPainter {
     fillPath.lineTo(size.width, size.height);
     fillPath.close();
 
-    // Draw Fill with vertical gradient
     final fillPaint = Paint()
       ..shader = LinearGradient(
         colors: [fillColor, fillColor.withValues(alpha: 0.0)],
@@ -95,7 +95,6 @@ class _SparklinePainter extends CustomPainter {
       ..style = PaintingStyle.fill;
     canvas.drawPath(fillPath, fillPaint);
 
-    // Draw Stroke
     final strokePaint = Paint()
       ..color = lineColor
       ..style = PaintingStyle.stroke
@@ -110,7 +109,7 @@ class _SparklinePainter extends CustomPainter {
 }
 
 class CircularGauge extends StatelessWidget {
-  final double value; // 0..100
+  final double value;
   final double size;
   final double strokeWidth;
   final Color? trackColor;
@@ -172,7 +171,6 @@ class _CircularGaugePainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = (min(size.width, size.height) - strokeWidth) / 2;
 
-    // Track
     final trackPaint = Paint()
       ..color = trackColor
       ..style = PaintingStyle.stroke
@@ -180,7 +178,6 @@ class _CircularGaugePainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
     canvas.drawCircle(center, radius, trackPaint);
 
-    // Progress Arc
     final progressPaint = Paint()
       ..color = progressColor
       ..style = PaintingStyle.stroke
@@ -261,7 +258,8 @@ class _AudioVisualizerState extends State<AudioVisualizer>
           children: List.generate(widget.barCount, (index) {
             final phase = (index * 0.3);
             final val = widget.isPlaying
-                ? (sin((_controller.value * 2 * pi) + phase).abs() * 0.75 + 0.25)
+                ? (sin((_controller.value * 2 * pi) + phase).abs() * 0.75 +
+                    0.25)
                 : 0.3;
             return Container(
               width: 3,

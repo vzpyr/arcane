@@ -133,7 +133,8 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
 
   List<_AppItem> get _filteredApps {
     return _apps.where((app) {
-      final matchesCat = _selectedCategory == 'All' || app.category == _selectedCategory;
+      final matchesCat =
+          _selectedCategory == 'All' || app.category == _selectedCategory;
       final matchesQuery = _searchQuery.isEmpty ||
           app.title.toLowerCase().contains(_searchQuery.toLowerCase()) ||
           app.description.toLowerCase().contains(_searchQuery.toLowerCase()) ||
@@ -193,7 +194,8 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
     if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
       if (filtered.isNotEmpty) {
         setState(() {
-          _selectedIndex = (_selectedIndex - 1 + filtered.length) % filtered.length;
+          _selectedIndex =
+              (_selectedIndex - 1 + filtered.length) % filtered.length;
         });
       }
       return KeyEventResult.handled;
@@ -207,7 +209,14 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
     }
 
     if (event.logicalKey == LogicalKeyboardKey.tab) {
-      const cats = ['All', 'Development', 'Internet', 'Multimedia', 'System', 'Utilities'];
+      const cats = [
+        'All',
+        'Development',
+        'Internet',
+        'Multimedia',
+        'System',
+        'Utilities'
+      ];
       final nextIdx = (cats.indexOf(_selectedCategory) + 1) % cats.length;
       setState(() {
         _selectedCategory = cats[nextIdx];
@@ -240,16 +249,14 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
               focusNode: _keyboardFocusNode,
               onKeyEvent: _handleKeyEvent,
               child: GestureDetector(
-                // Clicking the darkened backdrop dismisses wofi!
                 onTap: state.toggleLauncher,
                 behavior: HitTestBehavior.opaque,
                 child: Container(
                   width: double.infinity,
                   height: double.infinity,
-                  color: const Color(0x99000000), // Darkened screen overlay
+                  color: const Color(0x99000000),
                   alignment: Alignment.center,
                   child: GestureDetector(
-                    // Prevent clicks inside the panel from bubbling to backdrop
                     onTap: () {},
                     child: Container(
                       width: 640,
@@ -279,13 +286,13 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          // 1. Search Bar Header
                           Container(
                             padding: const EdgeInsets.all(16),
                             decoration: BoxDecoration(
                               color: ShellTheme.bgSurface,
                               border: Border(
-                                bottom: BorderSide(color: ShellTheme.border, width: 1.0),
+                                bottom: BorderSide(
+                                    color: ShellTheme.border, width: 1.0),
                               ),
                             ),
                             child: Row(
@@ -293,7 +300,8 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
                                 Container(
                                   padding: const EdgeInsets.all(8),
                                   decoration: BoxDecoration(
-                                    color: ShellTheme.accent.withValues(alpha: 0.15),
+                                    color: ShellTheme.accent
+                                        .withValues(alpha: 0.15),
                                     shape: BoxShape.circle,
                                   ),
                                   child: Icon(
@@ -322,14 +330,16 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
                                     decoration: InputDecoration(
                                       isDense: true,
                                       border: InputBorder.none,
-                                      hintText: 'Type to search applications, utilities...',
+                                      hintText:
+                                          'Type to search applications, utilities...',
                                       hintStyle: const TextStyle(
                                         color: ShellTheme.textMuted,
                                         fontSize: 14,
                                       ),
                                       suffixIcon: _searchQuery.isNotEmpty
                                           ? IconButton(
-                                              icon: const Icon(Icons.clear, size: 16),
+                                              icon: const Icon(Icons.clear,
+                                                  size: 16),
                                               color: ShellTheme.textMuted,
                                               onPressed: () {
                                                 setState(() {
@@ -344,17 +354,21 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
                                   ),
                                 ),
                                 const SizedBox(width: 8),
-                                // View mode toggle (list vs grid)
                                 Tooltip(
-                                  message: _isGridView ? 'Switch to List view' : 'Switch to Grid view',
+                                  message: _isGridView
+                                      ? 'Switch to List view'
+                                      : 'Switch to Grid view',
                                   child: IconButton(
                                     icon: Icon(
-                                      _isGridView ? Icons.view_list : Icons.grid_view,
+                                      _isGridView
+                                          ? Icons.view_list
+                                          : Icons.grid_view,
                                       size: 18,
                                     ),
                                     color: ShellTheme.textSecondary,
                                     onPressed: () {
-                                      setState(() => _isGridView = !_isGridView);
+                                      setState(
+                                          () => _isGridView = !_isGridView);
                                     },
                                   ),
                                 ),
@@ -370,10 +384,9 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
                               ],
                             ),
                           ),
-
-                          // 2. Category Filter Pills
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 8),
                             color: ShellTheme.bgDark,
                             child: SingleChildScrollView(
                               scrollDirection: Axis.horizontal,
@@ -399,7 +412,8 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
                                         });
                                       },
                                       backgroundColor: ShellTheme.bgSurface,
-                                      selectedColor: ShellTheme.accent.withValues(alpha: 0.2),
+                                      selectedColor: ShellTheme.accent
+                                          .withValues(alpha: 0.2),
                                       labelStyle: TextStyle(
                                         color: isSelected
                                             ? ShellTheme.accent
@@ -424,19 +438,21 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
                               ),
                             ),
                           ),
-
-                          // 3. Application List or Grid (Wofi Style)
                           Expanded(
                             child: filtered.isEmpty
                                 ? Center(
                                     child: Column(
                                       mainAxisSize: MainAxisSize.min,
                                       children: const [
-                                        Icon(Icons.search_off, size: 36, color: ShellTheme.textMuted),
+                                        Icon(Icons.search_off,
+                                            size: 36,
+                                            color: ShellTheme.textMuted),
                                         SizedBox(height: 8),
                                         Text(
                                           'No matching applications',
-                                          style: TextStyle(color: ShellTheme.textMuted, fontSize: 13),
+                                          style: TextStyle(
+                                              color: ShellTheme.textMuted,
+                                              fontSize: 13),
                                         ),
                                       ],
                                     ),
@@ -445,14 +461,14 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
                                     ? _buildGridView(filtered)
                                     : _buildListView(filtered),
                           ),
-
-                          // 4. Footer with keyboard navigation cues
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 8),
                             decoration: BoxDecoration(
                               color: ShellTheme.bgSurface,
                               border: Border(
-                                top: BorderSide(color: ShellTheme.border, width: 1.0),
+                                top: BorderSide(
+                                    color: ShellTheme.border, width: 1.0),
                               ),
                             ),
                             child: Row(
@@ -575,7 +591,8 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
                   ),
                   const SizedBox(width: 8),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                       color: ShellTheme.bgCard,
                       borderRadius: BorderRadius.circular(4),
@@ -635,9 +652,7 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
                     : ShellTheme.bgSurface,
                 borderRadius: ShellTheme.radiusMd,
                 border: Border.all(
-                  color: isSelected
-                      ? ShellTheme.accent
-                      : ShellTheme.border,
+                  color: isSelected ? ShellTheme.accent : ShellTheme.border,
                   width: 1,
                 ),
               ),

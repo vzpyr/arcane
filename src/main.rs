@@ -12,8 +12,8 @@ pub mod ipc;
 pub mod logging;
 pub mod manifest;
 pub mod outputs;
-pub mod render;
 pub mod reload;
+pub mod render;
 pub mod sdk;
 pub mod surfaces;
 pub mod validation;
@@ -32,17 +32,12 @@ use smithay_client_toolkit::{
     output::OutputState,
     registry::RegistryState,
     seat::SeatState,
-    shell::{
-        wlr_layer::LayerShell,
-        xdg::XdgShell,
-    },
+    shell::{wlr_layer::LayerShell, xdg::XdgShell},
     shm::Shm,
 };
 use wayland_client::{globals::registry_queue_init, Connection};
 
-use crate::cli::{
-    parse_cli, render_general_help, Commands, Mode,
-};
+use crate::cli::{parse_cli, render_general_help, Commands, Mode};
 use crate::constants::{FLUTTER_BUILD_BUNDLE_ARGS, JIT_ENGINE_FLAGS};
 use crate::engine::{EngineConfig, FlutterEngineWrapper, TaskRunnerState};
 use crate::flutter_sys::*;
@@ -118,9 +113,7 @@ unsafe extern "C" fn compositor_collect_backing_store(
     state.collect_backing_store(&*renderer)
 }
 
-unsafe extern "C" fn compositor_present_view(
-    present_info: *const FlutterPresentViewInfo,
-) -> bool {
+unsafe extern "C" fn compositor_present_view(present_info: *const FlutterPresentViewInfo) -> bool {
     let info = &*present_info;
     let state = &mut *(info.user_data as *mut WaylandState);
     state.present_view(info)
@@ -185,22 +178,41 @@ unsafe extern "C" fn fatal_signal_handler(sig: libc::c_int) {
         || (now_secs > 0 && last_reload > 0 && now_secs.saturating_sub(last_reload) < 15);
 
     let banner = b"\n[shellhost] [FATAL] Fatal signal intercepted: ";
-    libc::write(libc::STDERR_FILENO, banner.as_ptr() as *const libc::c_void, banner.len());
-    libc::write(libc::STDERR_FILENO, sig_name.as_ptr() as *const libc::c_void, sig_name.len());
-    libc::write(libc::STDERR_FILENO, b"\n" as *const u8 as *const libc::c_void, 1);
+    libc::write(
+        libc::STDERR_FILENO,
+        banner.as_ptr() as *const libc::c_void,
+        banner.len(),
+    );
+    libc::write(
+        libc::STDERR_FILENO,
+        sig_name.as_ptr() as *const libc::c_void,
+        sig_name.len(),
+    );
+    libc::write(
+        libc::STDERR_FILENO,
+        b"\n" as *const u8 as *const libc::c_void,
+        1,
+    );
 
     if is_reloading {
         let msg = b"[shellhost] [FATAL] Crash occurred during or immediately following a hot reload.\n\
 [shellhost] [FATAL] Cause: Incompatible structural Dart changes, broken AST nodes, or unmounted active widgets.\n\
 [shellhost] [FATAL] Action: Please restart the instance using 'cargo run -- run <project>'.\n";
-        libc::write(libc::STDERR_FILENO, msg.as_ptr() as *const libc::c_void, msg.len());
+        libc::write(
+            libc::STDERR_FILENO,
+            msg.as_ptr() as *const libc::c_void,
+            msg.len(),
+        );
     } else {
         let msg = b"[shellhost] [FATAL] A runtime abort or memory access violation occurred in the Flutter engine or host runtime.\n\
 [shellhost] [FATAL] Action: Check the log output or restart the instance.\n";
-        libc::write(libc::STDERR_FILENO, msg.as_ptr() as *const libc::c_void, msg.len());
+        libc::write(
+            libc::STDERR_FILENO,
+            msg.as_ptr() as *const libc::c_void,
+            msg.len(),
+        );
     }
 
-    // Async-signal-safe cleanup of the IPC socket and lock files so immediate restart succeeds
     let mut sock_buf = [0u8; 256];
     for (i, slot) in sock_buf.iter_mut().enumerate() {
         *slot = FATAL_SOCK_PATH[i].load(std::sync::atomic::Ordering::Relaxed);
@@ -217,9 +229,6 @@ unsafe extern "C" fn fatal_signal_handler(sig: libc::c_int) {
         libc::unlink(lock_buf.as_ptr() as *const libc::c_char);
     }
 
-    // Terminate immediately with standard fatal exit code (128 + sig).
-    // Do NOT re-raise with SIG_DFL, as dumping gigabytes of Flutter Engine memory
-    // causes the terminal to freeze while systemd-coredump writes to disk.
     libc::_exit(128 + sig);
 }
 
@@ -318,7 +327,8 @@ fn run_command(command: Commands) -> Result<(), String> {
         }
 
         Commands::Reload(_) => {
-            let display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            let display =
+                crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
             crate::ipc::client_reload(&display)
         }
 
@@ -339,7 +349,8 @@ fn run_command(command: Commands) -> Result<(), String> {
                 }
             };
 
-            let wayland_display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            let wayland_display =
+                crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
             let lock = crate::ipc::InstanceLock::acquire(&wayland_display)?;
             let instance_socket = crate::ipc::InstanceSocket::bind(&wayland_display)?;
             if let Ok(lpath) = crate::ipc::lock_path(&wayland_display) {
@@ -443,7 +454,6 @@ fn run_command(command: Commands) -> Result<(), String> {
                 );
             }
 
-            // Set up Wayland connection
             let conn = Connection::connect_to_env()
                 .map_err(|e| format!("Failed to connect to Wayland display: {}", e))?;
             let (globals, event_queue) = registry_queue_init::<WaylandState>(&conn)
@@ -453,37 +463,40 @@ fn run_command(command: Commands) -> Result<(), String> {
                 .map_err(|e| format!("Failed to bind wl_compositor: {}", e))?;
             let output_state = OutputState::new(&globals, &qh);
             let seat_state = SeatState::new(&globals, &qh);
-            let shm = Shm::bind(&globals, &qh)
-                .map_err(|e| format!("Failed to bind wl_shm: {}", e))?;
+            let shm =
+                Shm::bind(&globals, &qh).map_err(|e| format!("Failed to bind wl_shm: {}", e))?;
             let layer_shell = LayerShell::bind(&globals, &qh).ok();
             let xdg_shell = XdgShell::bind(&globals, &qh).ok();
-            let fractional_scale_manager: Option<WpFractionalScaleManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+            let fractional_scale_manager: Option<WpFractionalScaleManagerV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
             let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
-            let cursor_shape_manager: Option<WpCursorShapeManagerV1> = globals.bind(&qh, 1..=2, ()).ok();
+            let cursor_shape_manager: Option<WpCursorShapeManagerV1> =
+                globals.bind(&qh, 1..=2, ()).ok();
             let xdg_activation: Option<XdgActivationV1> = globals.bind(&qh, 1..=1, ()).ok();
-            let session_lock_manager: Option<ExtSessionLockManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
-            let screencopy_manager: Option<ZwlrScreencopyManagerV1> = globals.bind(&qh, 1..=3, ()).ok();
-            let data_device_manager_state = smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(&globals, &qh).ok();
+            let session_lock_manager: Option<ExtSessionLockManagerV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
+            let screencopy_manager: Option<ZwlrScreencopyManagerV1> =
+                globals.bind(&qh, 1..=3, ()).ok();
+            let data_device_manager_state =
+                smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(
+                    &globals, &qh,
+                )
+                .ok();
             let data_control_manager: Option<wayland_protocols_wlr::data_control::v1::client::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1> = globals.bind(&qh, 1..=2, ()).ok();
             let gamma_control_manager: Option<wayland_protocols_wlr::gamma_control::v1::client::zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
             let foreign_toplevel_manager: Option<wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1> = globals.bind(&qh, 1..=3, ()).ok();
             let background_effect_state = BackgroundEffectState::new(&globals, &qh);
             let registry_state = RegistryState::new(&globals);
 
-            // Set up RenderBackend
             let wayland_display_ptr = conn.backend().display_ptr() as *mut std::ffi::c_void;
-            let render_backend = create_render_backend(
-                validated.renderer,
-                wayland_display_ptr,
-                &shm,
-                None,
-            )?;
+            let render_backend =
+                create_render_backend(validated.renderer, wayland_display_ptr, &shm, None)?;
             let renderer_name = render_backend.name();
-            let wayland_display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            let wayland_display =
+                crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
 
             let renderer_type = render_backend.renderer_type();
 
-            // Single-threaded Calloop event loop
             let mut event_loop = calloop::EventLoop::<WaylandState>::try_new()
                 .map_err(|e| format!("Failed to create calloop event loop: {}", e))?;
             let (ping, ping_source) = calloop::ping::make_ping()
@@ -492,17 +505,15 @@ fn run_command(command: Commands) -> Result<(), String> {
 
             event_loop
                 .handle()
-                .insert_source(ping_source, |_event, _metadata, _state| {
-                    // Task runner woke up event loop
-                })
+                .insert_source(ping_source, |_event, _metadata, _state| {})
                 .map_err(|e| format!("Failed to insert ping source: {}", e))?;
 
-            let wayland_source = calloop_wayland_source::WaylandSource::new(conn.clone(), event_queue);
+            let wayland_source =
+                calloop_wayland_source::WaylandSource::new(conn.clone(), event_queue);
             wayland_source
                 .insert(event_loop.handle())
                 .map_err(|e| format!("Failed to insert wayland source: {}", e))?;
 
-            // Signal handler source for SIGINT and SIGTERM
             use calloop::signals::{Signal, Signals};
             let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM])
                 .map_err(|e| format!("Failed to create signal source: {}", e))?;
@@ -523,7 +534,6 @@ fn run_command(command: Commands) -> Result<(), String> {
                 })
                 .map_err(|e| format!("Failed to insert signal source: {}", e))?;
 
-            // Stable Box for WaylandState
             let mut state = Box::new(WaylandState::new(
                 conn,
                 qh,
@@ -622,7 +632,6 @@ fn run_command(command: Commands) -> Result<(), String> {
             let reload_renderer_config = renderer_config;
             let reload_compositor = compositor;
 
-            // IPC server event source
             let listener_source = calloop::generic::Generic::new(
                 instance_socket
                     .listener
@@ -635,61 +644,75 @@ fn run_command(command: Commands) -> Result<(), String> {
                 .handle()
                 .insert_source(listener_source, move |_readiness, listener, state| {
                     while let Ok((stream, _)) = listener.accept() {
-                        crate::ipc::handle_client_connection(stream, |action, client_stream| match action {
-                            "stop" => {
-                                state.shutdown();
-                                (crate::ipc::IpcActionOutcome::Done, Ok(()))
-                            }
-                            "reload" => match resolved_mode {
-                                Mode::Jit => {
-                                    let sdk_bin = reload_sdk_info.as_ref().unwrap().flutter_bin.clone();
-                                    let reload_path = reload_path.clone();
-                                    if let Ok(mut reply_stream) = client_stream.try_clone() {
-                                        std::thread::spawn(move || {
-                                            let res = crate::reload::trigger_jit_reload(&reload_path, &sdk_bin);
-                                            crate::ipc::mark_reload_finished();
-                                            let resp = match res {
-                                                Ok(()) => crate::ipc::IpcResponse {
-                                                    version: 1,
-                                                    ok: true,
-                                                    error: None,
-                                                },
-                                                Err(e) => crate::ipc::IpcResponse {
-                                                    version: 1,
-                                                    ok: false,
-                                                    error: Some(e),
-                                                },
-                                            };
-                                            crate::ipc::send_ipc_response(&mut reply_stream, &resp);
-                                        });
-                                        (crate::ipc::IpcActionOutcome::Handled, Ok(()))
-                                    } else {
-                                        let res = crate::reload::trigger_jit_reload(&reload_path, &sdk_bin);
+                        crate::ipc::handle_client_connection(stream, |action, client_stream| {
+                            match action {
+                                "stop" => {
+                                    state.shutdown();
+                                    (crate::ipc::IpcActionOutcome::Done, Ok(()))
+                                }
+                                "reload" => match resolved_mode {
+                                    Mode::Jit => {
+                                        let sdk_bin =
+                                            reload_sdk_info.as_ref().unwrap().flutter_bin.clone();
+                                        let reload_path = reload_path.clone();
+                                        if let Ok(mut reply_stream) = client_stream.try_clone() {
+                                            std::thread::spawn(move || {
+                                                let res = crate::reload::trigger_jit_reload(
+                                                    &reload_path,
+                                                    &sdk_bin,
+                                                );
+                                                crate::ipc::mark_reload_finished();
+                                                let resp = match res {
+                                                    Ok(()) => crate::ipc::IpcResponse {
+                                                        version: 1,
+                                                        ok: true,
+                                                        error: None,
+                                                    },
+                                                    Err(e) => crate::ipc::IpcResponse {
+                                                        version: 1,
+                                                        ok: false,
+                                                        error: Some(e),
+                                                    },
+                                                };
+                                                crate::ipc::send_ipc_response(
+                                                    &mut reply_stream,
+                                                    &resp,
+                                                );
+                                            });
+                                            (crate::ipc::IpcActionOutcome::Handled, Ok(()))
+                                        } else {
+                                            let res = crate::reload::trigger_jit_reload(
+                                                &reload_path,
+                                                &sdk_bin,
+                                            );
+                                            (crate::ipc::IpcActionOutcome::Done, res)
+                                        }
+                                    }
+                                    Mode::Aot => {
+                                        let res = crate::reload::trigger_aot_reload(
+                                            &reload_path,
+                                            state,
+                                            &reload_engine_config,
+                                            &reload_renderer_config,
+                                            &reload_compositor,
+                                            Some(platform_message_callback),
+                                            Some(vsync_callback),
+                                            state_ptr as *mut c_void,
+                                        );
                                         (crate::ipc::IpcActionOutcome::Done, res)
                                     }
-                                }
-                                Mode::Aot => {
-                                    let res = crate::reload::trigger_aot_reload(
-                                        &reload_path,
-                                        state,
-                                        &reload_engine_config,
-                                        &reload_renderer_config,
-                                        &reload_compositor,
-                                        Some(platform_message_callback),
-                                        Some(vsync_callback),
-                                        state_ptr as *mut c_void,
-                                    );
-                                    (crate::ipc::IpcActionOutcome::Done, res)
-                                }
-                            },
-                            _ => (crate::ipc::IpcActionOutcome::Done, Err("Unknown action".to_string())),
+                                },
+                                _ => (
+                                    crate::ipc::IpcActionOutcome::Done,
+                                    Err("Unknown action".to_string()),
+                                ),
+                            }
                         });
                     }
                     Ok(calloop::PostAction::Continue)
                 })
                 .map_err(|e| format!("Failed to insert IPC source: {}", e))?;
 
-            // Watcher for JIT mode
             let mut watcher = if validated.watch {
                 Some(
                     crate::watcher::ProjectWatcher::new(path)
@@ -729,8 +752,13 @@ fn run_command(command: Commands) -> Result<(), String> {
                         let path_clone = path.clone();
                         let sdk_bin = validated.sdk_info.as_ref().unwrap().flutter_bin.clone();
                         std::thread::spawn(move || {
-                            if let Err(e) = crate::reload::trigger_jit_reload(&path_clone, &sdk_bin) {
-                                crate::logging::error("Watch reload failed", Some("watcher"), Some(&e));
+                            if let Err(e) = crate::reload::trigger_jit_reload(&path_clone, &sdk_bin)
+                            {
+                                crate::logging::error(
+                                    "Watch reload failed",
+                                    Some("watcher"),
+                                    Some(&e),
+                                );
                             }
                             crate::ipc::mark_reload_finished();
                         });
@@ -766,7 +794,8 @@ fn run_command(command: Commands) -> Result<(), String> {
         }
 
         Commands::Stop(_) => {
-            let display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            let display =
+                crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
             crate::ipc::client_stop(&display)
         }
     }

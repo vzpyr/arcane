@@ -44,7 +44,6 @@ class MediaPopup extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Header
               Row(
                 children: [
                   Icon(Icons.music_note, size: 16, color: ShellTheme.accent),
@@ -68,11 +67,8 @@ class MediaPopup extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 14),
-
-              // Album Art & Title Row
               Row(
                 children: [
-                  // Album Art Card
                   Container(
                     width: 72,
                     height: 72,
@@ -100,7 +96,6 @@ class MediaPopup extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 14),
-                  // Track Details
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -148,8 +143,6 @@ class MediaPopup extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 14),
-
-              // Scrubber Slider
               SliderTheme(
                 data: SliderThemeData(
                   trackHeight: 4,
@@ -157,7 +150,8 @@ class MediaPopup extends StatelessWidget {
                   inactiveTrackColor: ShellTheme.bgSurface,
                   thumbColor: track.accentColor,
                   overlayColor: track.accentColor.withValues(alpha: 0.2),
-                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                  thumbShape:
+                      const RoundSliderThumbShape(enabledThumbRadius: 6),
                   trackShape: const RoundedRectSliderTrackShape(),
                 ),
                 child: Slider(
@@ -175,18 +169,18 @@ class MediaPopup extends StatelessWidget {
                   children: [
                     Text(
                       _formatDuration(state.currentTrackPosition),
-                      style: const TextStyle(color: ShellTheme.textMuted, fontSize: 10),
+                      style: const TextStyle(
+                          color: ShellTheme.textMuted, fontSize: 10),
                     ),
                     Text(
                       _formatDuration(track.duration),
-                      style: const TextStyle(color: ShellTheme.textMuted, fontSize: 10),
+                      style: const TextStyle(
+                          color: ShellTheme.textMuted, fontSize: 10),
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 8),
-
-              // Playback Controls
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
@@ -194,12 +188,15 @@ class MediaPopup extends StatelessWidget {
                     icon: Icon(
                       Icons.shuffle,
                       size: 16,
-                      color: state.isShuffle ? track.accentColor : ShellTheme.textMuted,
+                      color: state.isShuffle
+                          ? track.accentColor
+                          : ShellTheme.textMuted,
                     ),
                     onPressed: state.toggleShuffle,
                   ),
                   IconButton(
-                    icon: const Icon(Icons.skip_previous, size: 22, color: ShellTheme.textPrimary),
+                    icon: const Icon(Icons.skip_previous,
+                        size: 22, color: ShellTheme.textPrimary),
                     onPressed: state.previousTrack,
                   ),
                   GestureDetector(
@@ -228,14 +225,17 @@ class MediaPopup extends StatelessWidget {
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.skip_next, size: 22, color: ShellTheme.textPrimary),
+                    icon: const Icon(Icons.skip_next,
+                        size: 22, color: ShellTheme.textPrimary),
                     onPressed: state.nextTrack,
                   ),
                   IconButton(
                     icon: Icon(
                       Icons.repeat,
                       size: 16,
-                      color: state.isRepeat ? track.accentColor : ShellTheme.textMuted,
+                      color: state.isRepeat
+                          ? track.accentColor
+                          : ShellTheme.textMuted,
                     ),
                     onPressed: state.toggleRepeat,
                   ),

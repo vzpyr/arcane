@@ -33,8 +33,14 @@ impl TextInputState {
 
     pub fn insert_text(&mut self, str_to_insert: &str) {
         let total_utf16 = self.text.encode_utf16().count();
-        let sel_min = self.selection_base.min(self.selection_extent).min(total_utf16);
-        let sel_max = self.selection_base.max(self.selection_extent).min(total_utf16);
+        let sel_min = self
+            .selection_base
+            .min(self.selection_extent)
+            .min(total_utf16);
+        let sel_max = self
+            .selection_base
+            .max(self.selection_extent)
+            .min(total_utf16);
 
         let start_byte = utf16_to_byte_offset(&self.text, sel_min);
         let end_byte = utf16_to_byte_offset(&self.text, sel_max);
@@ -54,8 +60,14 @@ impl TextInputState {
 
     pub fn backspace(&mut self) -> bool {
         let total_utf16 = self.text.encode_utf16().count();
-        let sel_min = self.selection_base.min(self.selection_extent).min(total_utf16);
-        let sel_max = self.selection_base.max(self.selection_extent).min(total_utf16);
+        let sel_min = self
+            .selection_base
+            .min(self.selection_extent)
+            .min(total_utf16);
+        let sel_max = self
+            .selection_base
+            .max(self.selection_extent)
+            .min(total_utf16);
 
         if sel_min != sel_max {
             let start_byte = utf16_to_byte_offset(&self.text, sel_min);
@@ -89,8 +101,14 @@ impl TextInputState {
 
     pub fn delete(&mut self) -> bool {
         let total_utf16 = self.text.encode_utf16().count();
-        let sel_min = self.selection_base.min(self.selection_extent).min(total_utf16);
-        let sel_max = self.selection_base.max(self.selection_extent).min(total_utf16);
+        let sel_min = self
+            .selection_base
+            .min(self.selection_extent)
+            .min(total_utf16);
+        let sel_max = self
+            .selection_base
+            .max(self.selection_extent)
+            .min(total_utf16);
 
         if sel_min != sel_max {
             let start_byte = utf16_to_byte_offset(&self.text, sel_min);
@@ -125,126 +143,120 @@ impl TextInputState {
 pub fn xkb_to_physical_key(raw_code: u32) -> u64 {
     let xkb_keycode = raw_code + 8;
     match xkb_keycode {
-        0x09 => 0x00070029, // escape
-        0x0a => 0x0007001e, // digit1
-        0x0b => 0x0007001f, // digit2
-        0x0c => 0x00070020, // digit3
-        0x0d => 0x00070021, // digit4
-        0x0e => 0x00070022, // digit5
-        0x0f => 0x00070023, // digit6
-        0x10 => 0x00070024, // digit7
-        0x11 => 0x00070025, // digit8
-        0x12 => 0x00070026, // digit9
-        0x13 => 0x00070027, // digit0
-        0x14 => 0x0007002d, // minus
-        0x15 => 0x0007002e, // equal
-        0x16 => 0x0007002a, // backspace
-        0x17 => 0x0007002b, // tab
-        0x18 => 0x00070014, // keyQ
-        0x19 => 0x0007001a, // keyW
-        0x1a => 0x00070008, // keyE
-        0x1b => 0x00070015, // keyR
-        0x1c => 0x00070017, // keyT
-        0x1d => 0x0007001c, // keyY
-        0x1e => 0x00070018, // keyU
-        0x1f => 0x0007000c, // keyI
-        0x20 => 0x00070012, // keyO
-        0x21 => 0x00070013, // keyP
-        0x22 => 0x0007002f, // bracketLeft
-        0x23 => 0x00070030, // bracketRight
-        0x24 => 0x00070028, // enter
-        0x25 => 0x000700e0, // controlLeft
-        0x26 => 0x00070004, // keyA
-        0x27 => 0x00070016, // keyS
-        0x28 => 0x00070007, // keyD
-        0x29 => 0x00070009, // keyF
-        0x2a => 0x0007000a, // keyG
-        0x2b => 0x0007000b, // keyH
-        0x2c => 0x0007000d, // keyJ
-        0x2d => 0x0007000e, // keyK
-        0x2e => 0x0007000f, // keyL
-        0x2f => 0x00070033, // semicolon
-        0x30 => 0x00070034, // quote
-        0x31 => 0x00070035, // backquote
-        0x32 => 0x000700e1, // shiftLeft
-        0x33 => 0x00070031, // backslash
-        0x34 => 0x0007001d, // keyZ
-        0x35 => 0x0007001b, // keyX
-        0x36 => 0x00070006, // keyC
-        0x37 => 0x00070019, // keyV
-        0x38 => 0x00070005, // keyB
-        0x39 => 0x00070011, // keyN
-        0x3a => 0x00070010, // keyM
-        0x3b => 0x00070036, // comma
-        0x3c => 0x00070037, // period
-        0x3d => 0x00070038, // slash
-        0x3e => 0x000700e5, // shiftRight
-        0x3f => 0x00070055, // numpadMultiply
-        0x40 => 0x000700e2, // altLeft
-        0x41 => 0x0007002c, // space
-        0x42 => 0x00070039, // capsLock
-        0x43 => 0x0007003a, // f1
-        0x44 => 0x0007003b, // f2
-        0x45 => 0x0007003c, // f3
-        0x46 => 0x0007003d, // f4
-        0x47 => 0x0007003e, // f5
-        0x48 => 0x0007003f, // f6
-        0x49 => 0x00070040, // f7
-        0x4a => 0x00070041, // f8
-        0x4b => 0x00070042, // f9
-        0x4c => 0x00070043, // f10
-        0x5f => 0x00070044, // f11
-        0x60 => 0x00070045, // f12
-        0x6e => 0x0007004a, // home
-        0x6f => 0x00070052, // arrowUp
-        0x70 => 0x0007004b, // pageUp
-        0x71 => 0x00070050, // arrowLeft
-        0x72 => 0x0007004f, // arrowRight
-        0x73 => 0x0007004d, // end
-        0x74 => 0x00070051, // arrowDown
-        0x75 => 0x0007004e, // pageDown
-        0x77 => 0x0007004c, // delete
-        0x85 => 0x000700e3, // metaLeft
-        0x86 => 0x000700e7, // metaRight
+        0x09 => 0x00070029,
+        0x0a => 0x0007001e,
+        0x0b => 0x0007001f,
+        0x0c => 0x00070020,
+        0x0d => 0x00070021,
+        0x0e => 0x00070022,
+        0x0f => 0x00070023,
+        0x10 => 0x00070024,
+        0x11 => 0x00070025,
+        0x12 => 0x00070026,
+        0x13 => 0x00070027,
+        0x14 => 0x0007002d,
+        0x15 => 0x0007002e,
+        0x16 => 0x0007002a,
+        0x17 => 0x0007002b,
+        0x18 => 0x00070014,
+        0x19 => 0x0007001a,
+        0x1a => 0x00070008,
+        0x1b => 0x00070015,
+        0x1c => 0x00070017,
+        0x1d => 0x0007001c,
+        0x1e => 0x00070018,
+        0x1f => 0x0007000c,
+        0x20 => 0x00070012,
+        0x21 => 0x00070013,
+        0x22 => 0x0007002f,
+        0x23 => 0x00070030,
+        0x24 => 0x00070028,
+        0x25 => 0x000700e0,
+        0x26 => 0x00070004,
+        0x27 => 0x00070016,
+        0x28 => 0x00070007,
+        0x29 => 0x00070009,
+        0x2a => 0x0007000a,
+        0x2b => 0x0007000b,
+        0x2c => 0x0007000d,
+        0x2d => 0x0007000e,
+        0x2e => 0x0007000f,
+        0x2f => 0x00070033,
+        0x30 => 0x00070034,
+        0x31 => 0x00070035,
+        0x32 => 0x000700e1,
+        0x33 => 0x00070031,
+        0x34 => 0x0007001d,
+        0x35 => 0x0007001b,
+        0x36 => 0x00070006,
+        0x37 => 0x00070019,
+        0x38 => 0x00070005,
+        0x39 => 0x00070011,
+        0x3a => 0x00070010,
+        0x3b => 0x00070036,
+        0x3c => 0x00070037,
+        0x3d => 0x00070038,
+        0x3e => 0x000700e5,
+        0x3f => 0x00070055,
+        0x40 => 0x000700e2,
+        0x41 => 0x0007002c,
+        0x42 => 0x00070039,
+        0x43 => 0x0007003a,
+        0x44 => 0x0007003b,
+        0x45 => 0x0007003c,
+        0x46 => 0x0007003d,
+        0x47 => 0x0007003e,
+        0x48 => 0x0007003f,
+        0x49 => 0x00070040,
+        0x4a => 0x00070041,
+        0x4b => 0x00070042,
+        0x4c => 0x00070043,
+        0x5f => 0x00070044,
+        0x60 => 0x00070045,
+        0x6e => 0x0007004a,
+        0x6f => 0x00070052,
+        0x70 => 0x0007004b,
+        0x71 => 0x00070050,
+        0x72 => 0x0007004f,
+        0x73 => 0x0007004d,
+        0x74 => 0x00070051,
+        0x75 => 0x0007004e,
+        0x77 => 0x0007004c,
+        0x85 => 0x000700e3,
+        0x86 => 0x000700e7,
         _ => 0x01500000000 | (xkb_keycode as u64),
     }
 }
 
 pub fn xkb_to_logical_key(keysym: u32) -> u64 {
     match keysym {
-        0xff08 => 0x00100000008, // backspace
-        0xff09 => 0x00100000009, // tab
-        0xff0d => 0x0010000000d, // return / enter
-        0xff8d => 0x0010000000d, // numpad enter
-        0xff1b => 0x0010000001b, // escape
-        0xffff => 0x0010000007f, // delete
-        0xff50 => 0x00100000306, // home
-        0xff51 => 0x00100000302, // left
-        0xff52 => 0x00100000304, // up
-        0xff53 => 0x00100000301, // right
-        0xff54 => 0x00100000303, // down
-        0xff55 => 0x00100000307, // page_up
-        0xff56 => 0x00100000308, // page_down
-        0xff57 => 0x00100000305, // end
+        0xff08 => 0x00100000008,
+        0xff09 => 0x00100000009,
+        0xff0d => 0x0010000000d,
+        0xff8d => 0x0010000000d,
+        0xff1b => 0x0010000001b,
+        0xffff => 0x0010000007f,
+        0xff50 => 0x00100000306,
+        0xff51 => 0x00100000302,
+        0xff52 => 0x00100000304,
+        0xff53 => 0x00100000301,
+        0xff54 => 0x00100000303,
+        0xff55 => 0x00100000307,
+        0xff56 => 0x00100000308,
+        0xff57 => 0x00100000305,
 
-        // Modifiers (Flutter modifier plane: 0x00200000000)
-        0xffe1 => 0x00200000102, // shift_l
-        0xffe2 => 0x00200000103, // shift_r
-        0xffe3 => 0x00200000100, // control_l
-        0xffe4 => 0x00200000101, // control_r
-        0xffe5 => 0x00100000104, // caps_lock
-        0xffe9 => 0x00200000104, // alt_l
-        0xffea => 0x00200000105, // alt_r
-        0xffeb => 0x00200000106, // super_l
-        0xffec => 0x00200000107, // super_r
+        0xffe1 => 0x00200000102,
+        0xffe2 => 0x00200000103,
+        0xffe3 => 0x00200000100,
+        0xffe4 => 0x00200000101,
+        0xffe5 => 0x00100000104,
+        0xffe9 => 0x00200000104,
+        0xffea => 0x00200000105,
+        0xffeb => 0x00200000106,
+        0xffec => 0x00200000107,
 
-        // Unicode BMP code points
         k if k < 0x10000 => {
-            let lower = if (65..=90).contains(&k) {
-                k + 32
-            } else {
-                k
-            };
+            let lower = if (65..=90).contains(&k) { k + 32 } else { k };
             lower as u64
         }
         k => 0x01500000000 | (k as u64),
@@ -326,9 +338,9 @@ impl InputState {
 
     pub fn update_button(&mut self, button: u32, state: ButtonState) -> i64 {
         let mask = match button {
-            0x110 => 1, // Primary (left)
-            0x111 => 2, // Secondary (right)
-            0x112 => 4, // Middle
+            0x110 => 1,
+            0x111 => 2,
+            0x112 => 4,
             _ => 1,
         };
 

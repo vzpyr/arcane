@@ -26,17 +26,43 @@ pub struct ToplevelSnapshot {
 impl ToplevelSnapshot {
     pub fn to_value(&self) -> Value {
         let map = vec![
-            (Value::String("handleId".into()), Value::Int(self.handle_id as i64)),
-            (Value::String("title".into()), Value::String(self.title.clone())),
-            (Value::String("appId".into()), Value::String(self.app_id.clone())),
+            (
+                Value::String("handleId".into()),
+                Value::Int(self.handle_id as i64),
+            ),
+            (
+                Value::String("title".into()),
+                Value::String(self.title.clone()),
+            ),
+            (
+                Value::String("appId".into()),
+                Value::String(self.app_id.clone()),
+            ),
             (
                 Value::String("outputIds".into()),
-                Value::List(self.outputs.iter().map(|&id| Value::Int(id as i64)).collect()),
+                Value::List(
+                    self.outputs
+                        .iter()
+                        .map(|&id| Value::Int(id as i64))
+                        .collect(),
+                ),
             ),
-            (Value::String("maximized".into()), Value::Bool(self.maximized)),
-            (Value::String("minimized".into()), Value::Bool(self.minimized)),
-            (Value::String("activated".into()), Value::Bool(self.activated)),
-            (Value::String("fullscreen".into()), Value::Bool(self.fullscreen)),
+            (
+                Value::String("maximized".into()),
+                Value::Bool(self.maximized),
+            ),
+            (
+                Value::String("minimized".into()),
+                Value::Bool(self.minimized),
+            ),
+            (
+                Value::String("activated".into()),
+                Value::Bool(self.activated),
+            ),
+            (
+                Value::String("fullscreen".into()),
+                Value::Bool(self.fullscreen),
+            ),
             (
                 Value::String("parentHandleId".into()),
                 match self.parent_handle_id {
@@ -92,9 +118,14 @@ impl ForeignToplevelManager {
         }
     }
 
-    pub fn insert_or_update(&mut self, handle: ZwlrForeignToplevelHandleV1, snapshot: ToplevelSnapshot) {
+    pub fn insert_or_update(
+        &mut self,
+        handle: ZwlrForeignToplevelHandleV1,
+        snapshot: ToplevelSnapshot,
+    ) {
         let id = snapshot.handle_id;
-        self.toplevels.insert(id, ForeignToplevelState { handle, snapshot });
+        self.toplevels
+            .insert(id, ForeignToplevelState { handle, snapshot });
     }
 
     pub fn remove(&mut self, id: u64) -> Option<ForeignToplevelState> {

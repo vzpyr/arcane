@@ -1,7 +1,5 @@
-/target/
-/.engine/
 .dart_tool/
+.engine/
 build/
-.DS_Store
-**/linux/flutter/ephemeral/
-**/linux/
+linux/
+target/

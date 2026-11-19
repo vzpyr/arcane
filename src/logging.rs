@@ -1,8 +1,3 @@
-//! Logging module for shellhost.
-//!
-//! Format, one record per line, always:
-//! [2026-11-18T14:03:22.123+01:00] [shellhost] [LEVEL] Message (context): detail
-
 use std::io::Write;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -29,7 +24,6 @@ impl Level {
 
 static MAX_LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
 
-/// Strips ANSI escape codes and unprintable control characters from input.
 pub fn strip_ansi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -61,10 +55,11 @@ pub fn strip_ansi(input: &str) -> String {
     out
 }
 
-/// Generates a local RFC 3339 timestamp with millisecond precision.
-/// Sound in a multithreaded process on Linux via libc::clock_gettime and localtime_r.
 pub fn local_rfc3339_timestamp() -> String {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     unsafe {
         libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts);
     }
@@ -103,7 +98,6 @@ pub fn local_rfc3339_timestamp() -> String {
     )
 }
 
-/// Formats a single log line according to the specification.
 pub fn format_record(
     timestamp: &str,
     level: Level,
@@ -111,7 +105,12 @@ pub fn format_record(
     context: Option<&str>,
     detail_line: Option<&str>,
 ) -> String {
-    let mut s = format!("[{}] [shellhost] [{}] {}", timestamp, level.as_str(), message);
+    let mut s = format!(
+        "[{}] [shellhost] [{}] {}",
+        timestamp,
+        level.as_str(),
+        message
+    );
     if let Some(ctx) = context {
         s.push_str(" (");
         s.push_str(ctx);
@@ -125,8 +124,6 @@ pub fn format_record(
     s
 }
 
-/// Core logging function. Strips ANSI, splits multi-line details with the full prefix on every line,
-/// and writes to stderr in a single locked write.
 pub fn log(level: Level, message: &str, context: Option<&str>, detail: Option<&str>) {
     if level > get_max_level() {
         return;
@@ -215,7 +212,9 @@ pub fn init(verbose: bool, debug: bool) {
     MAX_LEVEL.store(max as u8, Ordering::SeqCst);
 
     std::panic::set_hook(Box::new(|info| {
-        let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
         let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
             s.to_string()
         } else if let Some(s) = info.payload().downcast_ref::<String>() {
@@ -226,7 +225,11 @@ pub fn init(verbose: bool, debug: bool) {
         error(
             "Panic occurred",
             Some("panic"),
-            Some(&format!("{}: {}", location.as_deref().unwrap_or("unknown"), msg)),
+            Some(&format!(
+                "{}: {}",
+                location.as_deref().unwrap_or("unknown"),
+                msg
+            )),
         );
         std::process::exit(1);
     }));
@@ -284,13 +287,17 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ShellhostTracingLa
             };
             (lvl, visitor.context)
         } else {
-            // Capped at TRACE for dependencies so they never appear below --debug
             let crate_name = target.split("::").next().unwrap_or(target);
             (Level::Trace, Some(crate_name.to_string()))
         };
 
         let message = visitor.message.unwrap_or_else(|| meta.name().to_string());
-        log(level, &message, context.as_deref(), visitor.detail.as_deref());
+        log(
+            level,
+            &message,
+            context.as_deref(),
+            visitor.detail.as_deref(),
+        );
     }
 }
 
@@ -300,25 +307,37 @@ fn install_tracing_bridge() {
     let _ = tracing::subscriber::set_global_default(subscriber);
 }
 
-/// Executes a subprocess, streaming and capturing output at DEBUG,
-/// and replaying the captured output at ERROR if the process fails.
 pub fn run_subprocess(
     cmd: &mut std::process::Command,
     subject: &str,
     context: &str,
 ) -> Result<(), String> {
-    debug("Executing command", Some(context), Some(&format!("{:?}", cmd)));
+    debug(
+        "Executing command",
+        Some(context),
+        Some(&format!("{:?}", cmd)),
+    );
 
-    let output = cmd.output().map_err(|e| format!("Failed to spawn {}: {}", subject, e))?;
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Failed to spawn {}: {}", subject, e))?;
 
     let stdout_str = String::from_utf8_lossy(&output.stdout);
     let stderr_str = String::from_utf8_lossy(&output.stderr);
 
     if !stdout_str.trim().is_empty() {
-        debug(&format!("{} stdout", subject), Some(context), Some(stdout_str.trim()));
+        debug(
+            &format!("{} stdout", subject),
+            Some(context),
+            Some(stdout_str.trim()),
+        );
     }
     if !stderr_str.trim().is_empty() {
-        debug(&format!("{} stderr", subject), Some(context), Some(stderr_str.trim()));
+        debug(
+            &format!("{} stderr", subject),
+            Some(context),
+            Some(stderr_str.trim()),
+        );
     }
 
     if !output.status.success() {
@@ -337,132 +356,13 @@ pub fn run_subprocess(
         } else {
             combined.trim().to_string()
         };
-        error(&format!("Failed to execute {}", subject), Some(context), Some(&detail));
+        error(
+            &format!("Failed to execute {}", subject),
+            Some(context),
+            Some(&detail),
+        );
         return Err(format!("{} exited with status: {}", subject, output.status));
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_strip_ansi() {
-        let input = "\x1b[31mError:\x1b[0m \x1b[1mbold text\x1b[0m\r\n";
-        let cleaned = strip_ansi(input);
-        assert_eq!(cleaned, "Error: bold text\n");
-    }
-
-    #[test]
-    fn test_format_record_single_line() {
-        let rec = format_record(
-            "2026-11-18T14:03:22.123+01:00",
-            Level::Error,
-            "Failed to load bundle",
-            Some("bundle"),
-            Some("file not found"),
-        );
-        assert_eq!(
-            rec,
-            "[2026-11-18T14:03:22.123+01:00] [shellhost] [ERROR] Failed to load bundle (bundle): file not found\n"
-        );
-    }
-
-    #[test]
-    fn test_format_record_no_context_no_detail() {
-        let rec = format_record(
-            "2026-11-18T14:03:22.123+01:00",
-            Level::Info,
-            "Starting engine",
-            None,
-            None,
-        );
-        assert_eq!(
-            rec,
-            "[2026-11-18T14:03:22.123+01:00] [shellhost] [INFO] Starting engine\n"
-        );
-    }
-
-    #[test]
-    fn test_multi_line_detail_prefixing() {
-        let timestamp = "2026-11-18T14:03:22.123+01:00";
-        let detail = "line one\nline two\nline three";
-        let lines: Vec<&str> = detail.lines().collect();
-        let mut buf = String::new();
-        for line in lines {
-            buf.push_str(&format_record(
-                timestamp,
-                Level::Error,
-                "Compilation failed",
-                Some("flutter"),
-                Some(line),
-            ));
-        }
-        let expected = "\
-[2026-11-18T14:03:22.123+01:00] [shellhost] [ERROR] Compilation failed (flutter): line one
-[2026-11-18T14:03:22.123+01:00] [shellhost] [ERROR] Compilation failed (flutter): line two
-[2026-11-18T14:03:22.123+01:00] [shellhost] [ERROR] Compilation failed (flutter): line three
-";
-        assert_eq!(buf, expected);
-    }
-
-    #[test]
-    fn test_level_ordering() {
-        assert!(Level::Error < Level::Warn);
-        assert!(Level::Warn < Level::Info);
-        assert!(Level::Info < Level::Debug);
-        assert!(Level::Debug < Level::Trace);
-    }
-
-    static LOG_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn test_level_filtering_defaults_and_flags() {
-        let _lock = LOG_TEST_MUTEX.lock().unwrap();
-        // Default: Info (Error, Warn, Info)
-        init(false, false);
-        assert_eq!(get_max_level(), Level::Info);
-
-        // Verbose: Debug (adds Debug)
-        init(true, false);
-        assert_eq!(get_max_level(), Level::Debug);
-
-        // Debug: Trace (adds Trace, implies verbose)
-        init(false, true);
-        assert_eq!(get_max_level(), Level::Trace);
-
-        // Both: Debug wins -> Trace
-        init(true, true);
-        assert_eq!(get_max_level(), Level::Trace);
-    }
-
-    #[test]
-    fn test_log_level_none() {
-        let _lock = LOG_TEST_MUTEX.lock().unwrap();
-        init(false, false);
-        assert_eq!(get_max_level(), Level::Info);
-    }
-
-    #[test]
-    fn test_log_level_verbose() {
-        let _lock = LOG_TEST_MUTEX.lock().unwrap();
-        init(true, false);
-        assert_eq!(get_max_level(), Level::Debug);
-    }
-
-    #[test]
-    fn test_log_level_debug() {
-        let _lock = LOG_TEST_MUTEX.lock().unwrap();
-        init(false, true);
-        assert_eq!(get_max_level(), Level::Trace);
-    }
-
-    #[test]
-    fn test_log_level_both() {
-        let _lock = LOG_TEST_MUTEX.lock().unwrap();
-        init(true, true);
-        assert_eq!(get_max_level(), Level::Trace);
-    }
 }

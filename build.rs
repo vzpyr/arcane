@@ -1,6 +1,6 @@
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use sha2::{Digest, Sha256};
 
 #[derive(serde::Deserialize)]
 struct EngineConfigFile {
@@ -16,7 +16,9 @@ struct EngineConfig {
 }
 
 fn verify_checksum(path: &Path, expected_hex: &str) -> bool {
-    let Ok(data) = fs::read(path) else { return false };
+    let Ok(data) = fs::read(path) else {
+        return false;
+    };
     let hash = Sha256::digest(&data);
     let hex = hex::encode(hash);
     hex.eq_ignore_ascii_case(expected_hex)
@@ -96,8 +98,14 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", engine_dir.display());
     println!("cargo:rustc-link-lib=dylib=flutter_engine");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN,-rpath,{}", engine_dir.display());
-    println!("cargo:rustc-env=SHELLHOST_PINNED_ENGINE_REVISION={}", config.engine_hash);
+    println!(
+        "cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN,-rpath,{}",
+        engine_dir.display()
+    );
+    println!(
+        "cargo:rustc-env=SHELLHOST_PINNED_ENGINE_REVISION={}",
+        config.engine_hash
+    );
     println!("cargo:rerun-if-changed=engine.json");
     println!("cargo:rerun-if-changed={}", header_path.display());
 }

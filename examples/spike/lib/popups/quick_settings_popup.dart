@@ -39,7 +39,6 @@ class QuickSettingsPopup extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Header
               Row(
                 children: [
                   Icon(Icons.tune, size: 16, color: ShellTheme.accent),
@@ -63,15 +62,14 @@ class QuickSettingsPopup extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 14),
-
-              // 2x2 Quick Toggle Grid
               Row(
                 children: [
                   Expanded(
                     child: _buildToggleTile(
                       icon: Icons.wifi,
                       title: 'Wi-Fi',
-                      subtitle: state.isWifiEnabled ? state.wifiSsid : 'Disabled',
+                      subtitle:
+                          state.isWifiEnabled ? state.wifiSsid : 'Disabled',
                       isActive: state.isWifiEnabled,
                       activeColor: ShellTheme.accent,
                       onTap: state.toggleWifi,
@@ -82,7 +80,9 @@ class QuickSettingsPopup extends StatelessWidget {
                     child: _buildToggleTile(
                       icon: Icons.bluetooth,
                       title: 'Bluetooth',
-                      subtitle: state.isBluetoothEnabled ? state.bluetoothDevice : 'Off',
+                      subtitle: state.isBluetoothEnabled
+                          ? state.bluetoothDevice
+                          : 'Off',
                       isActive: state.isBluetoothEnabled,
                       activeColor: ShellTheme.accentSecondary,
                       onTap: state.toggleBluetooth,
@@ -108,7 +108,9 @@ class QuickSettingsPopup extends StatelessWidget {
                     child: _buildToggleTile(
                       icon: Icons.nightlight_round,
                       title: 'Night Light',
-                      subtitle: state.isNightLightEnabled ? '${state.nightLightWarmth.toInt()}%' : 'Off',
+                      subtitle: state.isNightLightEnabled
+                          ? '${state.nightLightWarmth.toInt()}%'
+                          : 'Off',
                       isActive: state.isNightLightEnabled,
                       activeColor: ShellTheme.accentYellow,
                       onTap: state.toggleNightLight,
@@ -117,8 +119,6 @@ class QuickSettingsPopup extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 16),
-
-              // Sliders Section: Brightness
               _buildSliderRow(
                 icon: Icons.brightness_6,
                 label: 'Display',
@@ -127,8 +127,6 @@ class QuickSettingsPopup extends StatelessWidget {
                 color: ShellTheme.accentYellow,
               ),
               const SizedBox(height: 12),
-
-              // Sliders Section: Volume
               _buildSliderRow(
                 icon: state.volume > 0 ? Icons.volume_up : Icons.volume_off,
                 label: 'Volume',
@@ -137,8 +135,6 @@ class QuickSettingsPopup extends StatelessWidget {
                 color: ShellTheme.accent,
               ),
               const SizedBox(height: 16),
-
-              // Performance Profile Selector
               Container(
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
@@ -173,15 +169,15 @@ class QuickSettingsPopup extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
-
-              // Bottom Power Actions
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   _buildPowerButton(Icons.lock_outline, 'Lock', () {}),
                   _buildPowerButton(Icons.bedtime_outlined, 'Sleep', () {}),
                   _buildPowerButton(Icons.restart_alt, 'Restart', () {}),
-                  _buildPowerButton(Icons.power_settings_new, 'Shut Down', () {}, isDanger: true),
+                  _buildPowerButton(
+                      Icons.power_settings_new, 'Shut Down', () {},
+                      isDanger: true),
                 ],
               ),
             ],
@@ -205,10 +201,14 @@ class QuickSettingsPopup extends StatelessWidget {
         duration: ShellTheme.animFast,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
-          color: isActive ? activeColor.withValues(alpha: 0.15) : ShellTheme.bgSurface,
+          color: isActive
+              ? activeColor.withValues(alpha: 0.15)
+              : ShellTheme.bgSurface,
           borderRadius: ShellTheme.radiusMd,
           border: Border.all(
-            color: isActive ? activeColor.withValues(alpha: 0.6) : ShellTheme.border,
+            color: isActive
+                ? activeColor.withValues(alpha: 0.6)
+                : ShellTheme.border,
             width: 1.0,
           ),
         ),
@@ -237,7 +237,9 @@ class QuickSettingsPopup extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: isActive ? ShellTheme.textPrimary : ShellTheme.textSecondary,
+                      color: isActive
+                          ? ShellTheme.textPrimary
+                          : ShellTheme.textSecondary,
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
                     ),
@@ -321,7 +323,8 @@ class QuickSettingsPopup extends StatelessWidget {
           duration: ShellTheme.animFast,
           padding: const EdgeInsets.symmetric(vertical: 6),
           decoration: BoxDecoration(
-            color: isSelected ? color.withValues(alpha: 0.2) : Colors.transparent,
+            color:
+                isSelected ? color.withValues(alpha: 0.2) : Colors.transparent,
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
               color: isSelected ? color : Colors.transparent,
@@ -340,7 +343,9 @@ class QuickSettingsPopup extends StatelessWidget {
               Text(
                 label,
                 style: TextStyle(
-                  color: isSelected ? ShellTheme.textPrimary : ShellTheme.textMuted,
+                  color: isSelected
+                      ? ShellTheme.textPrimary
+                      : ShellTheme.textMuted,
                   fontSize: 10,
                   fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
                 ),
@@ -364,7 +369,9 @@ class QuickSettingsPopup extends StatelessWidget {
         padding: const EdgeInsets.all(8),
         borderRadius: BorderRadius.circular(8),
         onTap: onTap,
-        borderColor: isDanger ? ShellTheme.accentRed.withValues(alpha: 0.3) : ShellTheme.border,
+        borderColor: isDanger
+            ? ShellTheme.accentRed.withValues(alpha: 0.3)
+            : ShellTheme.border,
         child: Icon(
           icon,
           size: 16,

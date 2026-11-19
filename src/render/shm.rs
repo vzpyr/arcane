@@ -1,10 +1,10 @@
+use smithay_client_toolkit::shm::{slot::SlotPool, Shm};
 use std::collections::HashMap;
 use std::ffi::c_void;
-use smithay_client_toolkit::shm::{slot::SlotPool, Shm};
 use wayland_client::protocol::{wl_shm, wl_surface::WlSurface};
 
-use crate::flutter_sys::*;
 use super::RenderBackend;
+use crate::flutter_sys::*;
 
 pub struct SoftwareSurface {
     pub wl_surface: WlSurface,
@@ -121,7 +121,10 @@ impl RenderBackend for SoftwareBackend {
         if let Some(surf) = self.surfaces.get_mut(&view_id) {
             let (w, h) = (surf.phys_width as i32, surf.phys_height as i32);
             let stride = w * 4;
-            match surf.pool.create_buffer(w, h, stride, wl_shm::Format::Argb8888) {
+            match surf
+                .pool
+                .create_buffer(w, h, stride, wl_shm::Format::Argb8888)
+            {
                 Ok((buffer, canvas)) => {
                     let copy_len = surf.raster_buffer.len().min(canvas.len());
                     canvas[..copy_len].copy_from_slice(&surf.raster_buffer[..copy_len]);

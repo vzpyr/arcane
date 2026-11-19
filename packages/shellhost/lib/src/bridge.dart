@@ -23,7 +23,8 @@ class ShellBridge {
       StreamController<void>.broadcast();
   final StreamController<List<String>> _clipboardController =
       StreamController<List<String>>.broadcast();
-  final StreamController<Map<dynamic, dynamic>> _foreignToplevelUpdatedController =
+  final StreamController<Map<dynamic, dynamic>>
+      _foreignToplevelUpdatedController =
       StreamController<Map<dynamic, dynamic>>.broadcast();
   final StreamController<int> _foreignToplevelClosedController =
       StreamController<int>.broadcast();
@@ -35,7 +36,8 @@ class ShellBridge {
   Stream<int> get onWindowCloseRequested => _closeRequestsController.stream;
   Stream<Map<String, dynamic>> get onSurfaceError => _errorController.stream;
   Stream<void> get onSessionLocked => _sessionLockedController.stream;
-  Stream<void> get onSessionLockFinished => _sessionLockFinishedController.stream;
+  Stream<void> get onSessionLockFinished =>
+      _sessionLockFinishedController.stream;
   Stream<List<String>> get onClipboardChanged => _clipboardController.stream;
   Stream<Map<dynamic, dynamic>> get onForeignToplevelUpdated =>
       _foreignToplevelUpdatedController.stream;
@@ -88,11 +90,13 @@ class ShellBridge {
   }
 
   Future<int> createLayerSurface(Map<String, dynamic> config) async {
-    final result = await _channel.invokeMethod<int>('createLayerSurface', config);
+    final result =
+        await _channel.invokeMethod<int>('createLayerSurface', config);
     return result!;
   }
 
-  Future<void> updateLayerSurface(int viewId, Map<String, dynamic> config) async {
+  Future<void> updateLayerSurface(
+      int viewId, Map<String, dynamic> config) async {
     await _channel.invokeMethod('updateLayerSurface', {
       'viewId': viewId,
       'config': config,
@@ -174,7 +178,8 @@ class ShellBridge {
   }
 
   Future<String> requestActivationToken({int? viewId, String? appId}) async {
-    final result = await _channel.invokeMethod<String>('requestActivationToken', {
+    final result =
+        await _channel.invokeMethod<String>('requestActivationToken', {
       if (viewId != null) 'viewId': viewId,
       if (appId != null) 'appId': appId,
     });
@@ -278,7 +283,8 @@ class ShellBridge {
     });
   }
 
-  Future<void> foreignToplevelSetFullscreen(int handleId, bool fullscreen, {int? outputId}) async {
+  Future<void> foreignToplevelSetFullscreen(int handleId, bool fullscreen,
+      {int? outputId}) async {
     await _channel.invokeMethod('foreignToplevelSetFullscreen', {
       'handleId': handleId,
       'fullscreen': fullscreen,
@@ -292,7 +298,8 @@ class ShellBridge {
     });
   }
 
-  Future<void> foreignToplevelSetRectangle(int handleId, int viewId, Rect rect) async {
+  Future<void> foreignToplevelSetRectangle(
+      int handleId, int viewId, Rect rect) async {
     await _channel.invokeMethod('foreignToplevelSetRectangle', {
       'handleId': handleId,
       'viewId': viewId,

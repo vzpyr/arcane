@@ -1,13 +1,6 @@
 import 'package:flutter/material.dart';
 import 'input_region.dart';
 
-/// A helper that automatically manages [InputRegionRegistry.captureAllInput]
-/// based on whether any overlay routes/entries are active.
-///
-/// In "headroom" layer surfaces (a surface with a transparent, click-through margin),
-/// clicks outside [InputRegion]s normally click through to windows underneath.
-/// Wrapping content with [HeadroomScope] ensures that when dropdown menus, popups,
-/// or dialogs open, the entire surface takes input until closed.
 class HeadroomScope extends StatefulWidget {
   final Widget child;
 
@@ -30,8 +23,6 @@ class _HeadroomScopeState extends State<HeadroomScope> {
 }
 
 class HeadroomOverlayHelper {
-  /// Temporarily sets captureAllInput on the enclosing surface while [fn] runs
-  /// or until an entry is removed.
   static void setCaptureAllInput(BuildContext context, bool capture) {
     final registry = InputRegionScope.of(context);
     if (registry != null) {

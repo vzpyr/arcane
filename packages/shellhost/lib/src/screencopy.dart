@@ -21,7 +21,6 @@ class ScreenSnapshot {
     );
   }
 
-  /// Decodes raw RGBA8888 pixels directly to a GPU-backed [ui.Image]
   Future<ui.Image> toImage() {
     final completer = Completer<ui.Image>();
     ui.decodeImageFromPixels(

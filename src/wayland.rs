@@ -52,15 +52,38 @@ use crate::clipboard::{
     create_pipe, read_pipe_string, DataControlOfferData, DataControlSourceData,
 };
 use crate::engine::{FlutterEngineWrapper, TaskRunnerState};
-use crate::foreign_toplevel::{
-    ForeignToplevelManager, ToplevelHandleData, ToplevelSnapshot,
-};
+use crate::flutter_sys::*;
+use crate::foreign_toplevel::{ForeignToplevelManager, ToplevelHandleData, ToplevelSnapshot};
 use crate::gamma::{write_gamma_memfd, GammaControlData, GammaManager, OutputGammaState};
+use crate::input::{byte_to_utf16_offset, utf16_to_byte_offset, InputState, TextInputState};
+use crate::outputs::collect_outputs;
+use crate::render::RenderBackend;
+use crate::surfaces::{
+    validate_layer_config, LayerSurfaceState, LockSurfaceState, ManagedSurface, PopupSurfaceState,
+    SurfaceManager, WindowSurfaceState, WlEdges,
+};
+use smithay_client_toolkit::shm::raw::RawPool;
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
+use wayland_protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+};
+use wayland_protocols::xdg::activation::v1::client::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::XdgActivationV1,
+};
+use wayland_protocols::xdg::shell::client::xdg_positioner;
 use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_device_v1::{self, ZwlrDataControlDeviceV1},
     zwlr_data_control_manager_v1::ZwlrDataControlManagerV1,
@@ -78,32 +101,6 @@ use wayland_protocols_wlr::gamma_control::v1::client::{
 use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
-};
-use smithay_client_toolkit::shm::raw::RawPool;
-use wayland_protocols::wp::cursor_shape::v1::client::{
-    wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
-    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
-};
-use wayland_protocols::wp::fractional_scale::v1::client::{
-    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
-};
-use wayland_protocols::wp::viewporter::client::{
-    wp_viewport::WpViewport,
-    wp_viewporter::WpViewporter,
-};
-use wayland_protocols::xdg::activation::v1::client::{
-    xdg_activation_token_v1::{self, XdgActivationTokenV1},
-    xdg_activation_v1::XdgActivationV1,
-};
-use wayland_protocols::xdg::shell::client::xdg_positioner;
-use crate::flutter_sys::*;
-use crate::input::{byte_to_utf16_offset, utf16_to_byte_offset, InputState, TextInputState};
-use crate::outputs::collect_outputs;
-use crate::render::RenderBackend;
-use crate::surfaces::{
-    validate_layer_config, LayerSurfaceState, LockSurfaceState, ManagedSurface, PopupSurfaceState,
-    SurfaceManager, WindowSurfaceState, WlEdges,
 };
 
 #[derive(Debug, Clone)]
@@ -313,13 +310,18 @@ impl WaylandState {
                 crate::logging::debug(
                     "Surface scale changed",
                     Some("view"),
-                    Some(&format!("view_id: {}, old: {}, new: {}", view_id, old_scale, new_scale)),
+                    Some(&format!(
+                        "view_id: {}, old: {}, new: {}",
+                        view_id, old_scale, new_scale
+                    )),
                 );
 
                 let phys_w = ((width as f64) * new_scale).round() as usize;
                 let phys_h = ((height as f64) * new_scale).round() as usize;
 
-                let _ = self.render_backend.resize_surface(view_id, width, height, new_scale);
+                let _ = self
+                    .render_backend
+                    .resize_surface(view_id, width, height, new_scale);
 
                 if let Some(engine) = &self.engine {
                     engine.send_window_metrics(view_id, phys_w, phys_h, new_scale);
@@ -346,15 +348,11 @@ impl WaylandState {
         }
 
         if !self.pending_frame_callback {
-            // No frame is currently in-flight with the compositor; immediately fulfill
-            // vsync so Flutter can draw the first animation/interaction frame without delay.
             let now = unsafe { FlutterEngineGetCurrentTime() };
             unsafe {
                 FlutterEngineOnVsync(engine.handle, baton, now, now + 16_666_666);
             }
         } else {
-            // A frame has already been committed and is awaiting the compositor's next vblank.
-            // Queue this vsync request; it will be fulfilled as soon as `frame()` fires.
             self.vsync_batons.push(baton);
         }
     }
@@ -378,7 +376,8 @@ impl WaylandState {
         backing_store_out: &mut FlutterBackingStore,
     ) -> bool {
         let state_ptr = self as *mut WaylandState as *mut c_void;
-        self.render_backend.create_backing_store(config, backing_store_out, state_ptr)
+        self.render_backend
+            .create_backing_store(config, backing_store_out, state_ptr)
     }
 
     pub fn collect_backing_store(&mut self, renderer: &FlutterBackingStore) -> bool {
@@ -397,11 +396,9 @@ impl WaylandState {
             self.render_backend.present(view_id);
             self.has_presented = true;
 
-            // Request frame callback for vsync BEFORE committing
             wl_surface.frame(&self.qh, FrameCallbackData(wl_surface.clone()));
             self.pending_frame_callback = true;
 
-            // Commit the surface so the compositor receives the newly attached buffer AND the frame callback
             wl_surface.commit();
             let _ = self.conn.flush();
             crate::logging::trace(
@@ -479,17 +476,31 @@ impl WaylandState {
             "unlockSession" => self.handle_unlock_session(response_handle),
             "captureOutput" => self.handle_capture_output(call.args, response_handle),
             "getGlobalClipboardText" => self.handle_get_global_clipboard_text(response_handle),
-            "setGlobalClipboardText" => self.handle_set_global_clipboard_text(call.args, response_handle),
+            "setGlobalClipboardText" => {
+                self.handle_set_global_clipboard_text(call.args, response_handle)
+            }
             "gammaGetSize" => self.handle_gamma_get_size(call.args, response_handle),
             "gammaSetRamps" => self.handle_gamma_set_ramps(call.args, response_handle),
             "gammaReset" => self.handle_gamma_reset(call.args, response_handle),
             "foreignToplevelGetList" => self.handle_foreign_toplevel_get_list(response_handle),
-            "foreignToplevelActivate" => self.handle_foreign_toplevel_activate(call.args, response_handle),
-            "foreignToplevelSetMaximized" => self.handle_foreign_toplevel_set_maximized(call.args, response_handle),
-            "foreignToplevelSetMinimized" => self.handle_foreign_toplevel_set_minimized(call.args, response_handle),
-            "foreignToplevelSetFullscreen" => self.handle_foreign_toplevel_set_fullscreen(call.args, response_handle),
-            "foreignToplevelClose" => self.handle_foreign_toplevel_close(call.args, response_handle),
-            "foreignToplevelSetRectangle" => self.handle_foreign_toplevel_set_rectangle(call.args, response_handle),
+            "foreignToplevelActivate" => {
+                self.handle_foreign_toplevel_activate(call.args, response_handle)
+            }
+            "foreignToplevelSetMaximized" => {
+                self.handle_foreign_toplevel_set_maximized(call.args, response_handle)
+            }
+            "foreignToplevelSetMinimized" => {
+                self.handle_foreign_toplevel_set_minimized(call.args, response_handle)
+            }
+            "foreignToplevelSetFullscreen" => {
+                self.handle_foreign_toplevel_set_fullscreen(call.args, response_handle)
+            }
+            "foreignToplevelClose" => {
+                self.handle_foreign_toplevel_close(call.args, response_handle)
+            }
+            "foreignToplevelSetRectangle" => {
+                self.handle_foreign_toplevel_set_rectangle(call.args, response_handle)
+            }
             other => {
                 crate::logging::warn(
                     "Ignored unknown method on shellhost channel",
@@ -516,18 +527,16 @@ impl WaylandState {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) {
             let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
             let args = v.get("args");
-            crate::logging::trace(
-                "Received text input method",
-                Some("bridge"),
-                Some(method),
-            );
+            crate::logging::trace("Received text input method", Some("bridge"), Some(method));
             match method {
                 "TextInput.setClient" => {
                     if let Some(arr) = args.and_then(|a| a.as_array()) {
                         if let Some(id) = arr.first().and_then(|i| i.as_i64()) {
                             self.text_input.client_id = Some(id);
                             if let Some(config) = arr.get(1) {
-                                if let Some(action) = config.get("inputAction").and_then(|a| a.as_str()) {
+                                if let Some(action) =
+                                    config.get("inputAction").and_then(|a| a.as_str())
+                                {
                                     self.text_input.input_action = action.to_string();
                                 }
                             }
@@ -556,7 +565,6 @@ impl WaylandState {
         }
         if let Some(engine) = &self.engine {
             if !response_handle.is_null() {
-                // Flutter's JSONMethodCodec decodes envelope [result], so [null] is success returning null
                 let empty_reply = b"[null]";
                 engine.send_platform_message_response(response_handle, empty_reply);
             }
@@ -660,23 +668,19 @@ impl WaylandState {
         }
 
         match keysym {
-            // Backspace
             0xff08 => {
                 if self.text_input.backspace() {
                     self.send_text_input_update();
                 }
             }
-            // Delete
             0xffff => {
                 if self.text_input.delete() {
                     self.send_text_input_update();
                 }
             }
-            // Return / Enter (standard and numpad)
             0xff0d | 0xff8d => {
                 self.send_text_input_action();
             }
-            // Left arrow
             0xff51 => {
                 let total_utf16 = self.text_input.text.encode_utf16().count();
                 let current_utf16 = self.text_input.selection_base.min(total_utf16);
@@ -693,7 +697,6 @@ impl WaylandState {
                     self.send_text_input_update();
                 }
             }
-            // Right arrow
             0xff53 => {
                 let total_utf16 = self.text_input.text.encode_utf16().count();
                 let current_utf16 = self.text_input.selection_base.min(total_utf16);
@@ -707,13 +710,11 @@ impl WaylandState {
                     }
                 }
             }
-            // Home
             0xff50 => {
                 self.text_input.selection_base = 0;
                 self.text_input.selection_extent = 0;
                 self.send_text_input_update();
             }
-            // End
             0xff57 => {
                 let total_utf16 = self.text_input.text.encode_utf16().count();
                 self.text_input.selection_base = total_utf16;
@@ -759,7 +760,10 @@ impl WaylandState {
         }
 
         let logical = crate::input::xkb_to_logical_key(keysym);
-        let unicode = utf8.and_then(|s| s.chars().next()).map(|c| c as u32).unwrap_or(0);
+        let unicode = utf8
+            .and_then(|s| s.chars().next())
+            .map(|c| c as u32)
+            .unwrap_or(0);
 
         let msg = serde_json::json!({
             "type": type_,
@@ -779,7 +783,10 @@ impl WaylandState {
 
     pub fn on_key_repeat(&mut self, event: KeyEvent) {
         if let Some(engine) = &self.engine {
-            let c_char = event.utf8.as_ref().and_then(|s| std::ffi::CString::new(s.as_str()).ok());
+            let c_char = event
+                .utf8
+                .as_ref()
+                .and_then(|s| std::ffi::CString::new(s.as_str()).ok());
             let char_ptr = c_char.as_ref().map(|c| c.as_ptr());
             let key_event = InputState::make_key_event(
                 FlutterKeyEventType_kFlutterKeyEventTypeRepeat,
@@ -788,14 +795,21 @@ impl WaylandState {
                 char_ptr,
             );
             engine.send_key_event(&key_event);
-            self.send_raw_key_event("keydown", event.raw_code, event.keysym.raw(), event.utf8.as_ref());
+            self.send_raw_key_event(
+                "keydown",
+                event.raw_code,
+                event.keysym.raw(),
+                event.utf8.as_ref(),
+            );
         }
         self.handle_text_input_key(event.keysym.raw(), event.utf8.as_ref());
     }
 
     pub fn apply_cursor_shape(&mut self, shape: Option<Shape>) {
         self.current_cursor_shape = shape;
-        let serial = self.last_pointer_enter_serial.or(self.last_pointer_button_serial);
+        let serial = self
+            .last_pointer_enter_serial
+            .or(self.last_pointer_button_serial);
         if let Some(serial) = serial {
             if let Some(shape) = shape {
                 if let Some(dev) = &self.cursor_shape_device {
@@ -1027,7 +1041,12 @@ impl WaylandState {
 
         let view_id = self.surfaces.next_view_id();
         let wl_surface = self.compositor_state.create_surface(&self.qh);
-        let lock_surface = lock.get_lock_surface(&wl_surface, &target_output, &self.qh, LockSurfaceData { view_id });
+        let lock_surface = lock.get_lock_surface(
+            &wl_surface,
+            &target_output,
+            &self.qh,
+            LockSurfaceData { view_id },
+        );
 
         let scale = self
             .output_state
@@ -1035,9 +1054,10 @@ impl WaylandState {
             .map(|i| i.scale_factor.max(1) as f64)
             .unwrap_or(1.0);
 
-        let viewport = self.viewporter.as_ref().map(|vp| {
-            vp.get_viewport(&wl_surface, &self.qh, ())
-        });
+        let viewport = self
+            .viewporter
+            .as_ref()
+            .map(|vp| vp.get_viewport(&wl_surface, &self.qh, ()));
 
         let fractional_scale = self.fractional_scale_manager.as_ref().map(|fsm| {
             fsm.get_fractional_scale(&wl_surface, &self.qh, FractionalScaleData { view_id })
@@ -1119,7 +1139,14 @@ impl WaylandState {
             state.height = height;
             let is_init = !state.configured;
             state.configured = true;
-            (is_init, state.width, state.height, state.scale, state.pending_reply_handle.take(), state.wl_surface.clone())
+            (
+                is_init,
+                state.width,
+                state.height,
+                state.scale,
+                state.pending_reply_handle.take(),
+                state.wl_surface.clone(),
+            )
         };
 
         if let Some(ManagedSurface::Lock(state)) = self.surfaces.get(view_id) {
@@ -1133,7 +1160,10 @@ impl WaylandState {
         }
 
         if is_initial {
-            if let Err(e) = self.render_backend.create_surface(view_id, &wl_surf, w, h, scale) {
+            if let Err(e) = self
+                .render_backend
+                .create_surface(view_id, &wl_surf, w, h, scale)
+            {
                 crate::logging::error(
                     "Failed to create render surface for lock view",
                     Some("surface"),
@@ -1156,8 +1186,12 @@ impl WaylandState {
 
             if let Some(handle) = pending_reply {
                 if let Some(engine) = &self.engine {
-                    let success = StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
-                    engine.send_platform_message_response(handle as *const FlutterPlatformMessageResponseHandle, &success);
+                    let success =
+                        StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
+                    engine.send_platform_message_response(
+                        handle as *const FlutterPlatformMessageResponseHandle,
+                        &success,
+                    );
                 }
             }
         } else {
@@ -1222,10 +1256,22 @@ impl WaylandState {
         self.next_screencopy_id += 1;
 
         let frame = if let Some(region) = args.get_map_value("region") {
-            let x = region.get_map_value("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as i32;
-            let y = region.get_map_value("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as i32;
-            let w = region.get_map_value("width").and_then(|v| v.as_f64()).unwrap_or(0.0) as i32;
-            let h = region.get_map_value("height").and_then(|v| v.as_f64()).unwrap_or(0.0) as i32;
+            let x = region
+                .get_map_value("x")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as i32;
+            let y = region
+                .get_map_value("y")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as i32;
+            let w = region
+                .get_map_value("width")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as i32;
+            let h = region
+                .get_map_value("height")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as i32;
             manager.capture_output_region(
                 overlay_cursor as i32,
                 &target_output,
@@ -1264,7 +1310,12 @@ impl WaylandState {
 
     pub fn notify_clipboard_changed(&self, mime_types: &[String]) {
         if let Some(engine) = &self.engine {
-            let list = Value::List(mime_types.iter().map(|s| Value::String(s.clone())).collect());
+            let list = Value::List(
+                mime_types
+                    .iter()
+                    .map(|s| Value::String(s.clone()))
+                    .collect(),
+            );
             let encoded = StandardMethodCodec::encode_method_call("clipboardChanged", &list);
             engine.send_platform_message("shellhost", &encoded);
         }
@@ -1289,7 +1340,12 @@ impl WaylandState {
         if let (Some(ddms), Some(dd)) = (&self.data_device_manager_state, &self.data_device) {
             let source = ddms.create_copy_paste_source(
                 &self.qh,
-                ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING"],
+                [
+                    "text/plain;charset=utf-8",
+                    "text/plain",
+                    "UTF8_STRING",
+                    "STRING",
+                ],
             );
             let serial = self
                 .last_pointer_button_serial
@@ -1388,7 +1444,10 @@ impl WaylandState {
         args: Value,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
-        let output_id = args.get_map_value("outputId").and_then(|v| v.as_i64()).unwrap_or(0);
+        let output_id = args
+            .get_map_value("outputId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
         let size = self
             .gamma_manager
             .controls
@@ -1408,7 +1467,10 @@ impl WaylandState {
         args: Value,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
-        let output_id = args.get_map_value("outputId").and_then(|v| v.as_i64()).unwrap_or(0);
+        let output_id = args
+            .get_map_value("outputId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
         let ramps_val = args.get_map_value("ramps");
 
         let mut success = false;
@@ -1458,7 +1520,10 @@ impl WaylandState {
         args: Value,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
-        let output_id = args.get_map_value("outputId").and_then(|v| v.as_i64()).unwrap_or(0);
+        let output_id = args
+            .get_map_value("outputId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
         if let Some(control_state) = self.gamma_manager.controls.remove(&output_id) {
             control_state.control.destroy();
             let _ = self.conn.flush();
@@ -1494,15 +1559,22 @@ impl WaylandState {
 
     pub fn notify_foreign_toplevel_updated(&self, snapshot: &ToplevelSnapshot) {
         if let Some(engine) = &self.engine {
-            let encoded = StandardMethodCodec::encode_method_call("foreignToplevelUpdated", &snapshot.to_value());
+            let encoded = StandardMethodCodec::encode_method_call(
+                "foreignToplevelUpdated",
+                &snapshot.to_value(),
+            );
             engine.send_platform_message("shellhost", &encoded);
         }
     }
 
     pub fn notify_foreign_toplevel_closed(&self, handle_id: u64) {
         if let Some(engine) = &self.engine {
-            let map = vec![(Value::String("handleId".into()), Value::Int(handle_id as i64))];
-            let encoded = StandardMethodCodec::encode_method_call("foreignToplevelClosed", &Value::Map(map));
+            let map = vec![(
+                Value::String("handleId".into()),
+                Value::Int(handle_id as i64),
+            )];
+            let encoded =
+                StandardMethodCodec::encode_method_call("foreignToplevelClosed", &Value::Map(map));
             engine.send_platform_message("shellhost", &encoded);
         }
     }
@@ -1531,7 +1603,10 @@ impl WaylandState {
         args: Value,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
-        let handle_id = args.get_map_value("handleId").and_then(|v| v.as_i64()).unwrap_or(0) as u64;
+        let handle_id = args
+            .get_map_value("handleId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
         if let Some(state) = self.foreign_toplevel_manager.toplevels.get(&handle_id) {
             if let Some(seat) = &self.seat {
                 state.handle.activate(seat);
@@ -1551,8 +1626,14 @@ impl WaylandState {
         args: Value,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
-        let handle_id = args.get_map_value("handleId").and_then(|v| v.as_i64()).unwrap_or(0) as u64;
-        let maximized = args.get_map_value("maximized").and_then(|v| v.as_bool()).unwrap_or(false);
+        let handle_id = args
+            .get_map_value("handleId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let maximized = args
+            .get_map_value("maximized")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         if let Some(state) = self.foreign_toplevel_manager.toplevels.get(&handle_id) {
             if maximized {
                 state.handle.set_maximized();
@@ -1574,8 +1655,14 @@ impl WaylandState {
         args: Value,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
-        let handle_id = args.get_map_value("handleId").and_then(|v| v.as_i64()).unwrap_or(0) as u64;
-        let minimized = args.get_map_value("minimized").and_then(|v| v.as_bool()).unwrap_or(false);
+        let handle_id = args
+            .get_map_value("handleId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let minimized = args
+            .get_map_value("minimized")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         if let Some(state) = self.foreign_toplevel_manager.toplevels.get(&handle_id) {
             if minimized {
                 state.handle.set_minimized();
@@ -1597,16 +1684,22 @@ impl WaylandState {
         args: Value,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
-        let handle_id = args.get_map_value("handleId").and_then(|v| v.as_i64()).unwrap_or(0) as u64;
-        let fullscreen = args.get_map_value("fullscreen").and_then(|v| v.as_bool()).unwrap_or(false);
+        let handle_id = args
+            .get_map_value("handleId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let fullscreen = args
+            .get_map_value("fullscreen")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let output_id = args.get_map_value("outputId").and_then(|v| v.as_i64());
 
         if let Some(state) = self.foreign_toplevel_manager.toplevels.get(&handle_id) {
             if fullscreen {
                 let target_output = output_id.and_then(|oid| {
-                    self.output_state.outputs().find(|o| {
-                        self.output_state.info(o).map(|i| i.id as i64) == Some(oid)
-                    })
+                    self.output_state
+                        .outputs()
+                        .find(|o| self.output_state.info(o).map(|i| i.id as i64) == Some(oid))
                 });
                 state.handle.set_fullscreen(target_output.as_ref());
             } else {
@@ -1627,7 +1720,10 @@ impl WaylandState {
         args: Value,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
-        let handle_id = args.get_map_value("handleId").and_then(|v| v.as_i64()).unwrap_or(0) as u64;
+        let handle_id = args
+            .get_map_value("handleId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
         if let Some(state) = self.foreign_toplevel_manager.toplevels.get(&handle_id) {
             state.handle.close();
             let _ = self.conn.flush();
@@ -1645,12 +1741,30 @@ impl WaylandState {
         args: Value,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
-        let handle_id = args.get_map_value("handleId").and_then(|v| v.as_i64()).unwrap_or(0) as u64;
-        let view_id = args.get_map_value("viewId").and_then(|v| v.as_i64()).unwrap_or(0);
-        let x = args.get_map_value("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let y = args.get_map_value("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let w = args.get_map_value("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let h = args.get_map_value("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let handle_id = args
+            .get_map_value("handleId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let x = args
+            .get_map_value("x")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let y = args
+            .get_map_value("y")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let w = args
+            .get_map_value("width")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let h = args
+            .get_map_value("height")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
 
         if let Some(surface) = self.surfaces.get(view_id) {
             let scale = surface.scale();
@@ -1660,7 +1774,9 @@ impl WaylandState {
             let phys_h = (h * scale).round() as i32;
 
             if let Some(toplevel) = self.foreign_toplevel_manager.toplevels.get(&handle_id) {
-                toplevel.handle.set_rectangle(surface.wl_surface(), phys_x, phys_y, phys_w, phys_h);
+                toplevel
+                    .handle
+                    .set_rectangle(surface.wl_surface(), phys_x, phys_y, phys_w, phys_h);
                 let _ = self.conn.flush();
             }
         }
@@ -1737,11 +1853,8 @@ impl WaylandState {
 
         if let Err(msg) = validate_layer_config(width, height, &anchor_edges) {
             if let Some(engine) = &self.engine {
-                let err = StandardMethodCodec::encode_error_envelope(
-                    "INVALID_CONFIG",
-                    msg,
-                    &Value::Null,
-                );
+                let err =
+                    StandardMethodCodec::encode_error_envelope("INVALID_CONFIG", msg, &Value::Null);
                 engine.send_platform_message_response(response_handle, &err);
             }
             return;
@@ -1813,7 +1926,11 @@ impl WaylandState {
         });
 
         let fractional_scale = self.fractional_scale_manager.as_ref().map(|fsm| {
-            fsm.get_fractional_scale(layer_surface.wl_surface(), &self.qh, FractionalScaleData { view_id })
+            fsm.get_fractional_scale(
+                layer_surface.wl_surface(),
+                &self.qh,
+                FractionalScaleData { view_id },
+            )
         });
 
         layer_surface.commit();
@@ -2000,14 +2117,8 @@ impl WaylandState {
                     let scale = surface.scale();
 
                     for r in list {
-                        let x = r
-                            .get_map_value("x")
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(0.0);
-                        let y = r
-                            .get_map_value("y")
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(0.0);
+                        let x = r.get_map_value("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let y = r.get_map_value("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
                         let w = r
                             .get_map_value("width")
                             .and_then(|v| v.as_f64())
@@ -2029,7 +2140,6 @@ impl WaylandState {
                     wl_surf.commit();
                 }
             } else {
-                // Whole surface takes input
                 wl_surf.set_input_region(None);
                 wl_surf.commit();
             }
@@ -2059,7 +2169,10 @@ impl WaylandState {
             let effect = if let Some(blur) = surface.blur_surface() {
                 Some(blur.clone())
             } else {
-                match self.background_effect_state.get_background_effect(&wl_surf, &self.qh) {
+                match self
+                    .background_effect_state
+                    .get_background_effect(&wl_surf, &self.qh)
+                {
                     Ok(b) => {
                         surface.set_blur_surface(Some(b.clone()));
                         Some(b)
@@ -2079,14 +2192,8 @@ impl WaylandState {
                 if let Some(Value::List(list)) = regions_val {
                     if let Ok(region) = Region::new(&self.compositor_state) {
                         for r in list {
-                            let x = r
-                                .get_map_value("x")
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(0.0);
-                            let y = r
-                                .get_map_value("y")
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(0.0);
+                            let x = r.get_map_value("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let y = r.get_map_value("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
                             let w = r
                                 .get_map_value("width")
                                 .and_then(|v| v.as_f64())
@@ -2153,10 +2260,22 @@ impl WaylandState {
             .get_map_value("height")
             .and_then(|v| v.as_f64())
             .unwrap_or(600.0) as u32;
-        let min_w = args.get_map_value("minWidth").and_then(|v| v.as_f64()).map(|v| v as u32);
-        let min_h = args.get_map_value("minHeight").and_then(|v| v.as_f64()).map(|v| v as u32);
-        let max_w = args.get_map_value("maxWidth").and_then(|v| v.as_f64()).map(|v| v as u32);
-        let max_h = args.get_map_value("maxHeight").and_then(|v| v.as_f64()).map(|v| v as u32);
+        let min_w = args
+            .get_map_value("minWidth")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as u32);
+        let min_h = args
+            .get_map_value("minHeight")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as u32);
+        let max_w = args
+            .get_map_value("maxWidth")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as u32);
+        let max_h = args
+            .get_map_value("maxHeight")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as u32);
         let decorated = args
             .get_map_value("decorated")
             .and_then(|v| v.as_bool())
@@ -2200,7 +2319,11 @@ impl WaylandState {
         });
 
         let fractional_scale = self.fractional_scale_manager.as_ref().map(|fsm| {
-            fsm.get_fractional_scale(window.wl_surface(), &self.qh, FractionalScaleData { view_id })
+            fsm.get_fractional_scale(
+                window.wl_surface(),
+                &self.qh,
+                FractionalScaleData { view_id },
+            )
         });
 
         window.commit();
@@ -2266,8 +2389,14 @@ impl WaylandState {
                 }
             }
 
-            let min_w = cfg.get_map_value("minWidth").and_then(|v| v.as_f64()).map(|v| v as u32);
-            let min_h = cfg.get_map_value("minHeight").and_then(|v| v.as_f64()).map(|v| v as u32);
+            let min_w = cfg
+                .get_map_value("minWidth")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as u32);
+            let min_h = cfg
+                .get_map_value("minHeight")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as u32);
             let new_min = match (min_w, min_h) {
                 (Some(w), Some(h)) => Some((w, h)),
                 _ => None,
@@ -2277,8 +2406,14 @@ impl WaylandState {
                 state.window.set_min_size(new_min);
             }
 
-            let max_w = cfg.get_map_value("maxWidth").and_then(|v| v.as_f64()).map(|v| v as u32);
-            let max_h = cfg.get_map_value("maxHeight").and_then(|v| v.as_f64()).map(|v| v as u32);
+            let max_w = cfg
+                .get_map_value("maxWidth")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as u32);
+            let max_h = cfg
+                .get_map_value("maxHeight")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as u32);
             let new_max = match (max_w, max_h) {
                 (Some(w), Some(h)) => Some((w, h)),
                 _ => None,
@@ -2345,20 +2480,57 @@ impl WaylandState {
             return;
         }
 
-        let anchor_x = args.get_map_value("anchorX").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let anchor_y = args.get_map_value("anchorY").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let anchor_w = args.get_map_value("anchorWidth").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
-        let anchor_h = args.get_map_value("anchorHeight").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
+        let anchor_x = args
+            .get_map_value("anchorX")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let anchor_y = args
+            .get_map_value("anchorY")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let anchor_w = args
+            .get_map_value("anchorWidth")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0)
+            .max(1.0);
+        let anchor_h = args
+            .get_map_value("anchorHeight")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0)
+            .max(1.0);
 
-        let width = args.get_map_value("width").and_then(|v| v.as_f64()).unwrap_or(200.0).max(1.0);
-        let height = args.get_map_value("height").and_then(|v| v.as_f64()).unwrap_or(200.0).max(1.0);
+        let width = args
+            .get_map_value("width")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(200.0)
+            .max(1.0);
+        let height = args
+            .get_map_value("height")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(200.0)
+            .max(1.0);
 
-        let offset_x = args.get_map_value("offsetX").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let offset_y = args.get_map_value("offsetY").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let offset_x = args
+            .get_map_value("offsetX")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let offset_y = args
+            .get_map_value("offsetY")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
 
-        let gravity_idx = args.get_map_value("gravity").and_then(|v| v.as_i64()).unwrap_or(2);
-        let anchor_idx = args.get_map_value("anchor").and_then(|v| v.as_i64()).unwrap_or(6);
-        let grab = args.get_map_value("grab").and_then(|v| v.as_bool()).unwrap_or(true);
+        let gravity_idx = args
+            .get_map_value("gravity")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(2);
+        let anchor_idx = args
+            .get_map_value("anchor")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(6);
+        let grab = args
+            .get_map_value("grab")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
 
         let positioner = match XdgPositioner::new(xdg_shell) {
             Ok(p) => p,
@@ -2376,7 +2548,12 @@ impl WaylandState {
         };
 
         positioner.set_size(width as i32, height as i32);
-        positioner.set_anchor_rect(anchor_x as i32, anchor_y as i32, anchor_w as i32, anchor_h as i32);
+        positioner.set_anchor_rect(
+            anchor_x as i32,
+            anchor_y as i32,
+            anchor_w as i32,
+            anchor_h as i32,
+        );
         positioner.set_offset(offset_x as i32, offset_y as i32);
 
         let anchor = match anchor_idx {
@@ -2422,26 +2599,21 @@ impl WaylandState {
 
         let (popup, initial_scale) = match self.surfaces.get(parent_view_id) {
             Some(ManagedSurface::Layer(state)) => {
-                let popup = match Popup::from_surface(
-                    None,
-                    &positioner,
-                    &self.qh,
-                    wl_surface,
-                    xdg_shell,
-                ) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        if let Some(engine) = &self.engine {
-                            let err = StandardMethodCodec::encode_error_envelope(
-                                "POPUP_ERROR",
-                                &format!("Failed to create popup: {:?}", e),
-                                &Value::Null,
-                            );
-                            engine.send_platform_message_response(response_handle, &err);
+                let popup =
+                    match Popup::from_surface(None, &positioner, &self.qh, wl_surface, xdg_shell) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            if let Some(engine) = &self.engine {
+                                let err = StandardMethodCodec::encode_error_envelope(
+                                    "POPUP_ERROR",
+                                    &format!("Failed to create popup: {:?}", e),
+                                    &Value::Null,
+                                );
+                                engine.send_platform_message_response(response_handle, &err);
+                            }
+                            return;
                         }
-                        return;
-                    }
-                };
+                    };
                 state.layer_surface.get_popup(popup.xdg_popup());
                 (popup, state.scale)
             }
@@ -2508,7 +2680,8 @@ impl WaylandState {
         if grab {
             if let (Some(seat), Some(serial)) = (
                 &self.seat,
-                self.last_pointer_button_serial.or(self.last_keyboard_serial),
+                self.last_pointer_button_serial
+                    .or(self.last_keyboard_serial),
             ) {
                 popup.xdg_popup().grab(seat, serial);
             } else {
@@ -2531,7 +2704,11 @@ impl WaylandState {
         });
 
         let fractional_scale = self.fractional_scale_manager.as_ref().map(|fsm| {
-            fsm.get_fractional_scale(popup.wl_surface(), &self.qh, FractionalScaleData { view_id })
+            fsm.get_fractional_scale(
+                popup.wl_surface(),
+                &self.qh,
+                FractionalScaleData { view_id },
+            )
         });
 
         popup.wl_surface().commit();
@@ -2622,8 +2799,6 @@ impl WaylandState {
         }
     }
 }
-
-// SCTK Delegate implementations
 
 impl CompositorHandler for WaylandState {
     fn scale_factor_changed(
@@ -2976,8 +3151,10 @@ impl PointerHandler for WaylandState {
                     self.last_pointer_button_serial = Some(serial);
                     self.input_state.pointer_x = phys_x;
                     self.input_state.pointer_y = phys_y;
-                    self.input_state
-                        .update_button(button, wayland_client::protocol::wl_pointer::ButtonState::Pressed);
+                    self.input_state.update_button(
+                        button,
+                        wayland_client::protocol::wl_pointer::ButtonState::Pressed,
+                    );
 
                     if let Some(engine) = &self.engine {
                         let down_event = self.input_state.make_pointer_event(
@@ -2997,8 +3174,10 @@ impl PointerHandler for WaylandState {
                     self.last_pointer_button_serial = Some(serial);
                     self.input_state.pointer_x = phys_x;
                     self.input_state.pointer_y = phys_y;
-                    self.input_state
-                        .update_button(button, wayland_client::protocol::wl_pointer::ButtonState::Released);
+                    self.input_state.update_button(
+                        button,
+                        wayland_client::protocol::wl_pointer::ButtonState::Released,
+                    );
 
                     if let Some(engine) = &self.engine {
                         let up_event = self.input_state.make_pointer_event(
@@ -3099,7 +3278,10 @@ impl KeyboardHandler for WaylandState {
             )),
         );
         if let Some(engine) = &self.engine {
-            let c_char = event.utf8.as_ref().and_then(|s| std::ffi::CString::new(s.as_str()).ok());
+            let c_char = event
+                .utf8
+                .as_ref()
+                .and_then(|s| std::ffi::CString::new(s.as_str()).ok());
             let char_ptr = c_char.as_ref().map(|c| c.as_ptr());
             let key_event = InputState::make_key_event(
                 FlutterKeyEventType_kFlutterKeyEventTypeDown,
@@ -3108,7 +3290,12 @@ impl KeyboardHandler for WaylandState {
                 char_ptr,
             );
             engine.send_key_event(&key_event);
-            self.send_raw_key_event("keydown", event.raw_code, event.keysym.raw(), event.utf8.as_ref());
+            self.send_raw_key_event(
+                "keydown",
+                event.raw_code,
+                event.keysym.raw(),
+                event.utf8.as_ref(),
+            );
         }
         self.handle_text_input_key(event.keysym.raw(), event.utf8.as_ref());
     }
@@ -3217,7 +3404,10 @@ impl LayerShellHandler for WaylandState {
         }
 
         if is_initial {
-            if let Err(e) = self.render_backend.create_surface(view_id, &wl_surf, w, h, scale) {
+            if let Err(e) = self
+                .render_backend
+                .create_surface(view_id, &wl_surf, w, h, scale)
+            {
                 crate::logging::error(
                     "Failed to create render surface for layer view",
                     Some("surface"),
@@ -3242,7 +3432,8 @@ impl LayerShellHandler for WaylandState {
 
                 if let Some(ManagedSurface::Layer(st)) = self.surfaces.get_mut(view_id) {
                     if let Some(reply_handle) = st.pending_reply_handle.take() {
-                        let reply = StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
+                        let reply =
+                            StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
                         engine.send_platform_message_response(
                             reply_handle as *const FlutterPlatformMessageResponseHandle,
                             &reply,
@@ -3260,12 +3451,7 @@ impl LayerShellHandler for WaylandState {
         }
     }
 
-    fn closed(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        layer: &LayerSurface,
-    ) {
+    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(layer.wl_surface()) {
             crate::logging::debug(
                 "Layer surface closed",
@@ -3283,12 +3469,7 @@ impl LayerShellHandler for WaylandState {
 }
 
 impl WindowHandler for WaylandState {
-    fn request_close(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        window: &Window,
-    ) {
+    fn request_close(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, window: &Window) {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(window.wl_surface()) {
             crate::logging::debug(
                 "Window close requested",
@@ -3361,7 +3542,10 @@ impl WindowHandler for WaylandState {
         }
 
         if is_initial {
-            if let Err(e) = self.render_backend.create_surface(view_id, &wl_surf, w, h, scale) {
+            if let Err(e) = self
+                .render_backend
+                .create_surface(view_id, &wl_surf, w, h, scale)
+            {
                 crate::logging::error(
                     "Failed to create render surface for window view",
                     Some("surface"),
@@ -3386,7 +3570,8 @@ impl WindowHandler for WaylandState {
 
                 if let Some(ManagedSurface::Window(st)) = self.surfaces.get_mut(view_id) {
                     if let Some(reply_handle) = st.pending_reply_handle.take() {
-                        let reply = StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
+                        let reply =
+                            StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
                         engine.send_platform_message_response(
                             reply_handle as *const FlutterPlatformMessageResponseHandle,
                             &reply,
@@ -3463,7 +3648,10 @@ impl PopupHandler for WaylandState {
         }
 
         if is_initial {
-            if let Err(e) = self.render_backend.create_surface(view_id, &wl_surf, w, h, scale) {
+            if let Err(e) = self
+                .render_backend
+                .create_surface(view_id, &wl_surf, w, h, scale)
+            {
                 crate::logging::error(
                     "Failed to create render surface for popup view",
                     Some("surface"),
@@ -3488,7 +3676,8 @@ impl PopupHandler for WaylandState {
 
                 if let Some(ManagedSurface::Popup(st)) = self.surfaces.get_mut(view_id) {
                     if let Some(reply_handle) = st.pending_reply_handle.take() {
-                        let reply = StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
+                        let reply =
+                            StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
                         engine.send_platform_message_response(
                             reply_handle as *const FlutterPlatformMessageResponseHandle,
                             &reply,
@@ -3506,12 +3695,7 @@ impl PopupHandler for WaylandState {
         }
     }
 
-    fn done(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        popup: &Popup,
-    ) {
+    fn done(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, popup: &Popup) {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(popup.wl_surface()) {
             crate::logging::debug(
                 "Popup dismissed",
@@ -3541,11 +3725,7 @@ impl BackgroundEffectHandler for WaylandState {
     }
 
     fn update_capabilities(&mut self) {
-        crate::logging::debug(
-            "Background effect capabilities updated",
-            Some("blur"),
-            None,
-        );
+        crate::logging::debug("Background effect capabilities updated", Some("blur"), None);
     }
 }
 
@@ -3558,14 +3738,10 @@ impl DataDeviceHandler for WaylandState {
         _x: f64,
         _y: f64,
         _wl_surface: &WlSurface,
-    ) {}
+    ) {
+    }
 
-    fn leave(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _data_device: &WlDataDevice,
-    ) {}
+    fn leave(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _data_device: &WlDataDevice) {}
 
     fn motion(
         &mut self,
@@ -3574,7 +3750,8 @@ impl DataDeviceHandler for WaylandState {
         _data_device: &WlDataDevice,
         _x: f64,
         _y: f64,
-    ) {}
+    ) {
+    }
 
     fn selection(
         &mut self,
@@ -3583,7 +3760,11 @@ impl DataDeviceHandler for WaylandState {
         data_device: &WlDataDevice,
     ) {
         if self.data_control_manager.is_none() {
-            if let Some(offer) = data_device.data::<DataDeviceData>().unwrap().selection_offer() {
+            if let Some(offer) = data_device
+                .data::<DataDeviceData>()
+                .unwrap()
+                .selection_offer()
+            {
                 let mimes: Vec<String> = offer.with_mime_types(|m| m.to_vec());
                 self.notify_clipboard_changed(&mimes);
             }
@@ -3595,7 +3776,8 @@ impl DataDeviceHandler for WaylandState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _data_device: &WlDataDevice,
-    ) {}
+    ) {
+    }
 }
 
 impl DataOfferHandler for WaylandState {
@@ -3605,7 +3787,8 @@ impl DataOfferHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _offer: &mut DragOffer,
         _actions: DndAction,
-    ) {}
+    ) {
+    }
 
     fn selected_action(
         &mut self,
@@ -3613,7 +3796,8 @@ impl DataOfferHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _offer: &mut DragOffer,
         _actions: DndAction,
-    ) {}
+    ) {
+    }
 }
 
 impl DataSourceHandler for WaylandState {
@@ -3623,7 +3807,8 @@ impl DataSourceHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _source: &WlDataSource,
         _mime: Option<String>,
-    ) {}
+    ) {
+    }
 
     fn send_request(
         &mut self,
@@ -3638,28 +3823,20 @@ impl DataSourceHandler for WaylandState {
         }
     }
 
-    fn cancelled(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _source: &WlDataSource,
-    ) {
+    fn cancelled(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _source: &WlDataSource) {
         self.current_copy_source = None;
     }
 
-    fn dnd_dropped(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _source: &WlDataSource,
-    ) {}
+    fn dnd_dropped(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _source: &WlDataSource) {
+    }
 
     fn dnd_finished(
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _source: &WlDataSource,
-    ) {}
+    ) {
+    }
 
     fn action(
         &mut self,
@@ -3667,7 +3844,8 @@ impl DataSourceHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _source: &WlDataSource,
         _action: DndAction,
-    ) {}
+    ) {
+    }
 }
 
 delegate_registry!(WaylandState);
@@ -3759,7 +3937,10 @@ impl wayland_client::Dispatch<ZwlrDataControlSourceV1, DataControlSourceData> fo
         match event {
             zwlr_data_control_source_v1::Event::Send { mime_type, fd } => {
                 let mut file = std::fs::File::from(fd);
-                if mime_type.starts_with("text/") || mime_type == "UTF8_STRING" || mime_type == "STRING" {
+                if mime_type.starts_with("text/")
+                    || mime_type == "UTF8_STRING"
+                    || mime_type == "STRING"
+                {
                     let _ = file.write_all(data.text.as_bytes());
                 }
             }
@@ -3859,7 +4040,11 @@ impl wayland_client::Dispatch<ZwlrForeignToplevelHandleV1, ToplevelHandleData> f
             }
             zwlr_foreign_toplevel_handle_v1::Event::OutputLeave { output } => {
                 if let Some(info) = state.output_state.info(&output) {
-                    data.pending.lock().unwrap().outputs.retain(|&id| id != info.id);
+                    data.pending
+                        .lock()
+                        .unwrap()
+                        .outputs
+                        .retain(|&id| id != info.id);
                 }
             }
             zwlr_foreign_toplevel_handle_v1::Event::State { state: raw_bytes } => {
@@ -3884,12 +4069,16 @@ impl wayland_client::Dispatch<ZwlrForeignToplevelHandleV1, ToplevelHandleData> f
                 p.fullscreen = fullscreen;
             }
             zwlr_foreign_toplevel_handle_v1::Event::Parent { parent } => {
-                let parent_id = parent.as_ref().and_then(|p| p.data::<ToplevelHandleData>().map(|d| d.id));
+                let parent_id = parent
+                    .as_ref()
+                    .and_then(|p| p.data::<ToplevelHandleData>().map(|d| d.id));
                 data.pending.lock().unwrap().parent_handle_id = parent_id;
             }
             zwlr_foreign_toplevel_handle_v1::Event::Done => {
                 let snapshot = data.pending.lock().unwrap().clone();
-                state.foreign_toplevel_manager.insert_or_update(proxy.clone(), snapshot.clone());
+                state
+                    .foreign_toplevel_manager
+                    .insert_or_update(proxy.clone(), snapshot.clone());
                 state.notify_foreign_toplevel_updated(&snapshot);
             }
             zwlr_foreign_toplevel_handle_v1::Event::Closed => {
@@ -3919,9 +4108,11 @@ impl wayland_client::Dispatch<XdgActivationTokenV1, ActivationTokenData> for Way
                 Some(&token),
             );
             if let Some(engine) = &state.engine {
-                let response_handle = data.response_handle as *const FlutterPlatformMessageResponseHandle;
+                let response_handle =
+                    data.response_handle as *const FlutterPlatformMessageResponseHandle;
                 if !response_handle.is_null() {
-                    let success = StandardMethodCodec::encode_success_envelope(&Value::String(token));
+                    let success =
+                        StandardMethodCodec::encode_success_envelope(&Value::String(token));
                     engine.send_platform_message_response(response_handle, &success);
                 }
             }
@@ -3941,15 +4132,23 @@ impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
     ) {
         match event {
             ext_session_lock_v1::Event::Locked => {
-                crate::logging::info("Session lock active (locked event received)", Some("lock"), None);
+                crate::logging::info(
+                    "Session lock active (locked event received)",
+                    Some("lock"),
+                    None,
+                );
                 if let Some(handle) = state.lock_session_reply_handle.take() {
                     if let Some(engine) = &state.engine {
                         let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
-                        engine.send_platform_message_response(handle as *const FlutterPlatformMessageResponseHandle, &success);
+                        engine.send_platform_message_response(
+                            handle as *const FlutterPlatformMessageResponseHandle,
+                            &success,
+                        );
                     }
                 }
                 if let Some(engine) = &state.engine {
-                    let encoded = StandardMethodCodec::encode_method_call("sessionLocked", &Value::Null);
+                    let encoded =
+                        StandardMethodCodec::encode_method_call("sessionLocked", &Value::Null);
                     engine.send_platform_message("shellhost", &encoded);
                 }
             }
@@ -3962,13 +4161,19 @@ impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
                             "Session lock was denied or finished by compositor",
                             &Value::Null,
                         );
-                        engine.send_platform_message_response(handle as *const FlutterPlatformMessageResponseHandle, &err);
+                        engine.send_platform_message_response(
+                            handle as *const FlutterPlatformMessageResponseHandle,
+                            &err,
+                        );
                     }
                 }
                 state.cleanup_lock_surfaces();
                 state.active_lock = None;
                 if let Some(engine) = &state.engine {
-                    let encoded = StandardMethodCodec::encode_method_call("sessionLockFinished", &Value::Null);
+                    let encoded = StandardMethodCodec::encode_method_call(
+                        "sessionLockFinished",
+                        &Value::Null,
+                    );
                     engine.send_platform_message("shellhost", &encoded);
                 }
             }
@@ -3986,7 +4191,12 @@ impl wayland_client::Dispatch<ExtSessionLockSurfaceV1, LockSurfaceData> for Wayl
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        if let ext_session_lock_surface_v1::Event::Configure { serial, width, height } = event {
+        if let ext_session_lock_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
             state.handle_lock_surface_configure(proxy, data.view_id, serial, width, height);
         }
     }
@@ -4002,7 +4212,12 @@ impl wayland_client::Dispatch<ZwlrScreencopyFrameV1, ScreencopyFrameData> for Wa
         qh: &QueueHandle<Self>,
     ) {
         match event {
-            zwlr_screencopy_frame_v1::Event::Buffer { format, width, height, stride } => {
+            zwlr_screencopy_frame_v1::Event::Buffer {
+                format,
+                width,
+                height,
+                stride,
+            } => {
                 let fmt = match format {
                     wayland_client::WEnum::Value(f) => f,
                     _ => wayland_client::protocol::wl_shm::Format::Argb8888,
@@ -4015,7 +4230,15 @@ impl wayland_client::Dispatch<ZwlrScreencopyFrameV1, ScreencopyFrameData> for Wa
 
                     if proxy.version() < 3 {
                         if let Ok(mut pool) = RawPool::new((stride * height) as usize, &state.shm) {
-                            let buf = pool.create_buffer(0, width as i32, height as i32, stride as i32, fmt, (), qh);
+                            let buf = pool.create_buffer(
+                                0,
+                                width as i32,
+                                height as i32,
+                                stride as i32,
+                                fmt,
+                                (),
+                                qh,
+                            );
                             proxy.copy(&buf);
                             entry.buffer = Some(buf);
                             entry.pool = Some(pool);
@@ -4025,9 +4248,18 @@ impl wayland_client::Dispatch<ZwlrScreencopyFrameV1, ScreencopyFrameData> for Wa
             }
             zwlr_screencopy_frame_v1::Event::BufferDone => {
                 if let Some(entry) = state.active_screencopies.get_mut(&data.id) {
-                    let (w, h, stride, format) = (entry.width, entry.height, entry.stride, entry.format);
+                    let (w, h, stride, format) =
+                        (entry.width, entry.height, entry.stride, entry.format);
                     if let Ok(mut pool) = RawPool::new((stride * h) as usize, &state.shm) {
-                        let buf = pool.create_buffer(0, w as i32, h as i32, stride as i32, format, (), qh);
+                        let buf = pool.create_buffer(
+                            0,
+                            w as i32,
+                            h as i32,
+                            stride as i32,
+                            format,
+                            (),
+                            qh,
+                        );
                         proxy.copy(&buf);
                         entry.buffer = Some(buf);
                         entry.pool = Some(pool);
@@ -4051,7 +4283,6 @@ impl wayland_client::Dispatch<ZwlrScreencopyFrameV1, ScreencopyFrameData> for Wa
                                 rgba[dst_start..dst_end].copy_from_slice(&mmap[src_start..src_end]);
                             }
                         }
-                        // Convert BGRA / BGRX in place to RGBA
                         for chunk in rgba.as_chunks_mut::<4>().0 {
                             let b = chunk[0];
                             let r = chunk[2];
@@ -4062,14 +4293,16 @@ impl wayland_client::Dispatch<ZwlrScreencopyFrameV1, ScreencopyFrameData> for Wa
                     }
 
                     if let Some(engine) = &state.engine {
-                        let response_handle = entry.response_handle as *const FlutterPlatformMessageResponseHandle;
+                        let response_handle =
+                            entry.response_handle as *const FlutterPlatformMessageResponseHandle;
                         if !response_handle.is_null() {
                             let map = vec![
                                 (Value::String("width".into()), Value::Int(w as i64)),
                                 (Value::String("height".into()), Value::Int(h as i64)),
                                 (Value::String("pixels".into()), Value::Uint8List(rgba)),
                             ];
-                            let success = StandardMethodCodec::encode_success_envelope(&Value::Map(map));
+                            let success =
+                                StandardMethodCodec::encode_success_envelope(&Value::Map(map));
                             engine.send_platform_message_response(response_handle, &success);
                         }
                     }
@@ -4079,7 +4312,8 @@ impl wayland_client::Dispatch<ZwlrScreencopyFrameV1, ScreencopyFrameData> for Wa
             zwlr_screencopy_frame_v1::Event::Failed => {
                 if let Some(entry) = state.active_screencopies.remove(&data.id) {
                     if let Some(engine) = &state.engine {
-                        let response_handle = entry.response_handle as *const FlutterPlatformMessageResponseHandle;
+                        let response_handle =
+                            entry.response_handle as *const FlutterPlatformMessageResponseHandle;
                         if !response_handle.is_null() {
                             let err = StandardMethodCodec::encode_error_envelope(
                                 "CAPTURE_FAILED",
@@ -4193,7 +4427,10 @@ impl wayland_client::Dispatch<WpFractionalScaleV1, FractionalScaleData> for Wayl
             crate::logging::trace(
                 "Fractional scale preferred scale event",
                 Some("wayland"),
-                Some(&format!("view_id: {}, scale: {:.3}", data.view_id, new_scale)),
+                Some(&format!(
+                    "view_id: {}, scale: {:.3}",
+                    data.view_id, new_scale
+                )),
             );
             state.handle_scale_changed(data.view_id, new_scale);
         }

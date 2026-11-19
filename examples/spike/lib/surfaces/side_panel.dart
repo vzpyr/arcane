@@ -13,7 +13,8 @@ class SidePanelSurface extends StatefulWidget {
 
 class _SidePanelSurfaceState extends State<SidePanelSurface> {
   final TextEditingController _notesController = TextEditingController(
-    text: '• Shellhost multi-view Wayland embedder running smoothly\n• Verified click-through and input regions\n• Single VM driving multiple native surfaces',
+    text:
+        '• Shellhost multi-view Wayland embedder running smoothly\n• Verified click-through and input regions\n• Single VM driving multiple native surfaces',
   );
 
   @override
@@ -54,17 +55,18 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
                 ),
                 child: SafeArea(
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 12),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Header
                         Row(
                           children: [
                             Container(
                               padding: const EdgeInsets.all(6),
                               decoration: BoxDecoration(
-                                color: ShellTheme.accentSecondary.withValues(alpha: 0.2),
+                                color: ShellTheme.accentSecondary
+                                    .withValues(alpha: 0.2),
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Icon(
@@ -103,30 +105,19 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
                           ],
                         ),
                         const SizedBox(height: 16),
-
-                        // Scrollable Content
                         Expanded(
                           child: SingleChildScrollView(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                // 1. System Resource Gauges Card
                                 _buildResourceGaugesCard(state),
                                 const SizedBox(height: 14),
-
-                                // 2. Weather Forecast Card
                                 _buildWeatherCard(),
                                 const SizedBox(height: 14),
-
-                                // 3. Quick Notes / Scratchpad (Interactive text input)
                                 _buildScratchpadCard(),
                                 const SizedBox(height: 14),
-
-                                // 4. Quick Launch Favorites
                                 _buildQuickLaunchCard(state),
                                 const SizedBox(height: 14),
-
-                                // 5. World Clocks
                                 _buildWorldClocksCard(),
                               ],
                             ),
@@ -240,7 +231,8 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
         children: [
           Row(
             children: [
-              const Icon(Icons.cloud_queue, size: 15, color: ShellTheme.accentYellow),
+              const Icon(Icons.cloud_queue,
+                  size: 15, color: ShellTheme.accentYellow),
               const SizedBox(width: 6),
               const Text(
                 'San Francisco, CA',
@@ -259,7 +251,8 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
                 ),
                 child: const Text(
                   'Partly Cloudy',
-                  style: TextStyle(color: ShellTheme.accentYellow, fontSize: 10),
+                  style:
+                      TextStyle(color: ShellTheme.accentYellow, fontSize: 10),
                 ),
               ),
             ],
@@ -279,9 +272,13 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: const [
-                  Text('H: 24°  L: 14°', style: TextStyle(color: ShellTheme.textSecondary, fontSize: 11)),
+                  Text('H: 24°  L: 14°',
+                      style: TextStyle(
+                          color: ShellTheme.textSecondary, fontSize: 11)),
                   SizedBox(height: 2),
-                  Text('Humidity: 58% • Wind: 8 mph', style: TextStyle(color: ShellTheme.textMuted, fontSize: 10)),
+                  Text('Humidity: 58% • Wind: 8 mph',
+                      style:
+                          TextStyle(color: ShellTheme.textMuted, fontSize: 10)),
                 ],
               ),
             ],
@@ -290,11 +287,16 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              _buildForecastDay('Thu', Icons.wb_sunny_outlined, '22°', ShellTheme.accentYellow),
-              _buildForecastDay('Fri', Icons.cloud_outlined, '19°', ShellTheme.textSecondary),
-              _buildForecastDay('Sat', Icons.thunderstorm_outlined, '17°', ShellTheme.accentSecondary),
-              _buildForecastDay('Sun', Icons.wb_cloudy_outlined, '20°', ShellTheme.accentCyan),
-              _buildForecastDay('Mon', Icons.wb_sunny_outlined, '23°', ShellTheme.accentYellow),
+              _buildForecastDay('Thu', Icons.wb_sunny_outlined, '22°',
+                  ShellTheme.accentYellow),
+              _buildForecastDay(
+                  'Fri', Icons.cloud_outlined, '19°', ShellTheme.textSecondary),
+              _buildForecastDay('Sat', Icons.thunderstorm_outlined, '17°',
+                  ShellTheme.accentSecondary),
+              _buildForecastDay('Sun', Icons.wb_cloudy_outlined, '20°',
+                  ShellTheme.accentCyan),
+              _buildForecastDay('Mon', Icons.wb_sunny_outlined, '23°',
+                  ShellTheme.accentYellow),
             ],
           ),
         ],
@@ -302,14 +304,20 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
     );
   }
 
-  Widget _buildForecastDay(String day, IconData icon, String temp, Color iconColor) {
+  Widget _buildForecastDay(
+      String day, IconData icon, String temp, Color iconColor) {
     return Column(
       children: [
-        Text(day, style: const TextStyle(color: ShellTheme.textMuted, fontSize: 10)),
+        Text(day,
+            style: const TextStyle(color: ShellTheme.textMuted, fontSize: 10)),
         const SizedBox(height: 4),
         Icon(icon, size: 16, color: iconColor),
         const SizedBox(height: 4),
-        Text(temp, style: const TextStyle(color: ShellTheme.textPrimary, fontSize: 11, fontWeight: FontWeight.w500)),
+        Text(temp,
+            style: const TextStyle(
+                color: ShellTheme.textPrimary,
+                fontSize: 11,
+                fontWeight: FontWeight.w500)),
       ],
     );
   }
@@ -342,7 +350,8 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
           TextField(
             controller: _notesController,
             maxLines: 4,
-            style: const TextStyle(color: ShellTheme.textPrimary, fontSize: 11, height: 1.4),
+            style: const TextStyle(
+                color: ShellTheme.textPrimary, fontSize: 11, height: 1.4),
             decoration: InputDecoration(
               isDense: true,
               filled: true,
@@ -361,7 +370,8 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
               ),
               contentPadding: const EdgeInsets.all(10),
               hintText: 'Type notes here...',
-              hintStyle: const TextStyle(color: ShellTheme.textMuted, fontSize: 11),
+              hintStyle:
+                  const TextStyle(color: ShellTheme.textMuted, fontSize: 11),
             ),
           ),
         ],
@@ -386,10 +396,14 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              _buildActionTile(Icons.terminal, 'Terminal', ShellTheme.accent, () {}),
-              _buildActionTile(Icons.code, 'Editor', ShellTheme.accentSecondary, () {}),
-              _buildActionTile(Icons.travel_explore, 'Browser', ShellTheme.accentPeach, () {}),
-              _buildActionTile(Icons.settings, 'Settings', ShellTheme.accentPink, state.toggleSettings),
+              _buildActionTile(
+                  Icons.terminal, 'Terminal', ShellTheme.accent, () {}),
+              _buildActionTile(
+                  Icons.code, 'Editor', ShellTheme.accentSecondary, () {}),
+              _buildActionTile(Icons.travel_explore, 'Browser',
+                  ShellTheme.accentPeach, () {}),
+              _buildActionTile(Icons.settings, 'Settings',
+                  ShellTheme.accentPink, state.toggleSettings),
             ],
           ),
         ],
@@ -397,7 +411,8 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
     );
   }
 
-  Widget _buildActionTile(IconData icon, String label, Color color, VoidCallback onTap) {
+  Widget _buildActionTile(
+      IconData icon, String label, Color color, VoidCallback onTap) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -445,7 +460,8 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
           const SizedBox(height: 6),
           _buildClockRow('Tokyo (UTC+9)', nowUtc.add(const Duration(hours: 9))),
           const SizedBox(height: 6),
-          _buildClockRow('New York (UTC-5)', nowUtc.subtract(const Duration(hours: 5))),
+          _buildClockRow(
+              'New York (UTC-5)', nowUtc.subtract(const Duration(hours: 5))),
         ],
       ),
     );
@@ -457,7 +473,9 @@ class _SidePanelSurfaceState extends State<SidePanelSurface> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(city, style: const TextStyle(color: ShellTheme.textSecondary, fontSize: 11)),
+        Text(city,
+            style:
+                const TextStyle(color: ShellTheme.textSecondary, fontSize: 11)),
         Text(
           '$h:$m',
           style: const TextStyle(

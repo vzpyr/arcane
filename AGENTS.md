@@ -65,13 +65,8 @@ shellhost/
 │       │       ├── drag_area.dart     # WindowDragArea (interactive window moving)
 │       │       ├── headroom_helper.dart# HeadroomScope & HeadroomOverlayHelper
 │       │       └── shell_outputs.dart # ShellApp & ShellOutputs multi-display InheritedWidget
-│       └── test/
-│           └── shellhost_test.dart    # Unit tests for types, serialization, and bridge
-├── examples/
-│   └── spike/                # Reference dogfood app running simultaneous surfaces
-└── tests/
-    ├── test_software_init.rs # Headless software renderer engine init test
-    └── test_aot_init.rs      # Headless AOT FFI validation test
+└── examples/
+    └── spike/                # Reference dogfood app running simultaneous surfaces
 ```
 
 ---
@@ -156,7 +151,6 @@ cargo run -- run dist/spike
 1. Add the method name and serialized parameters in [packages/shellhost/lib/src/bridge.dart](packages/shellhost/lib/src/bridge.dart).
 2. Add the corresponding Rust handler in `WaylandState::handle_shellhost_method` in [src/wayland.rs](src/wayland.rs).
 3. If returning a response, encode it using `StandardMethodCodec::encode_success_envelope` or `encode_error_envelope` in [src/bridge.rs](src/bridge.rs).
-4. Add unit test coverage in [packages/shellhost/test/shellhost_test.dart](packages/shellhost/test/shellhost_test.dart).
 
 ### Adding a Wayland Protocol
 - Keep Wayland protocols strictly within the sanctioned desktop shell scope.

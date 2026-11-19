@@ -52,13 +52,15 @@ class PopupSurface extends StatefulWidget {
     this.grab = true,
     this.onDismissed,
     required this.child,
-  }) : assert(anchorRect != null || anchorKey != null, 'Either anchorRect or anchorKey must be provided');
+  }) : assert(anchorRect != null || anchorKey != null,
+            'Either anchorRect or anchorKey must be provided');
 
   @override
   State<PopupSurface> createState() => _PopupSurfaceState();
 }
 
-class _PopupSurfaceState extends State<PopupSurface> with WidgetsBindingObserver {
+class _PopupSurfaceState extends State<PopupSurface>
+    with WidgetsBindingObserver {
   int? _viewId;
   FlutterView? _view;
   InputRegionRegistry? _registry;
@@ -67,7 +69,8 @@ class _PopupSurfaceState extends State<PopupSurface> with WidgetsBindingObserver
   Rect get _effectiveAnchorRect {
     if (widget.anchorRect != null) return widget.anchorRect!;
     if (widget.anchorKey != null) {
-      final box = widget.anchorKey!.currentContext?.findRenderObject() as RenderBox?;
+      final box =
+          widget.anchorKey!.currentContext?.findRenderObject() as RenderBox?;
       if (box != null && box.hasSize) {
         final origin = box.localToGlobal(Offset.zero);
         return origin & box.size;
@@ -146,7 +149,8 @@ class _PopupSurfaceState extends State<PopupSurface> with WidgetsBindingObserver
 
   Future<void> _createPopup(int parentViewId) async {
     final cfg = _makeConfig(parentViewId);
-    debugPrint('PopupSurface: creating popup parentViewId=$parentViewId config=$cfg');
+    debugPrint(
+        'PopupSurface: creating popup parentViewId=$parentViewId config=$cfg');
     final viewId = await ShellBridge.instance.createPopup(cfg);
     debugPrint('PopupSurface: created popup viewId=$viewId');
     if (!mounted) {
@@ -162,7 +166,8 @@ class _PopupSurfaceState extends State<PopupSurface> with WidgetsBindingObserver
   void _resolveView() {
     if (_viewId == null) return;
     final view = PlatformDispatcher.instance.view(id: _viewId!);
-    debugPrint('PopupSurface._resolveView viewId=$_viewId found view=$view (all views: ${PlatformDispatcher.instance.views.map((v) => v.viewId).toList()})');
+    debugPrint(
+        'PopupSurface._resolveView viewId=$_viewId found view=$view (all views: ${PlatformDispatcher.instance.views.map((v) => v.viewId).toList()})');
     if (view != null) {
       if (mounted) {
         setState(() {

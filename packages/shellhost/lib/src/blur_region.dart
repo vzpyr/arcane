@@ -45,7 +45,6 @@ class BlurRegionRegistry extends ChangeNotifier {
     if (!_dirty) return;
     _dirty = false;
 
-    // If explicit regions are registered, use them
     final List<Rect> rects = [];
     for (final region in _regions) {
       if (!region.attached || !region.enabled) continue;
@@ -61,14 +60,12 @@ class BlurRegionRegistry extends ChangeNotifier {
         ShellBridge.instance.setBlurRegions(viewId, rects);
       }
     } else if (_backgroundBlur) {
-      // Full surface blur requested and no explicit sub-regions
       final full = [const Rect.fromLTWH(0, 0, 100000, 100000)];
       if (!_areRectListsEqual(_lastSentRegions, full)) {
         _lastSentRegions = List.unmodifiable(full);
         ShellBridge.instance.setBlurRegions(viewId, full);
       }
     } else {
-      // No blur
       if (_lastSentRegions != null) {
         _lastSentRegions = null;
         ShellBridge.instance.setBlurRegions(viewId, null);
@@ -122,8 +119,7 @@ class BlurRegion extends SingleChildRenderObjectWidget {
   }
 
   @override
-  void updateRenderObject(
-      BuildContext context, RenderBlurRegion renderObject) {
+  void updateRenderObject(BuildContext context, RenderBlurRegion renderObject) {
     renderObject
       ..enabled = enabled
       ..registry = BlurRegionScope.of(context);

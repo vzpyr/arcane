@@ -1,14 +1,14 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use khronos_egl as egl;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use khronos_egl as egl;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::Proxy;
 use wayland_egl::WlEglSurface;
 
-use crate::flutter_sys::*;
 use super::RenderBackend;
+use crate::flutter_sys::*;
 
 struct EglSurfaceUserData {
     backend_ptr: *mut EglBackend,
@@ -103,11 +103,7 @@ impl EglBackend {
             .map_err(|e| format!("eglChooseConfig error: {:?}", e))?
             .ok_or_else(|| "No suitable 8-bit alpha EGL config found".to_string())?;
 
-        let context_attribs = [
-            egl::CONTEXT_CLIENT_VERSION,
-            2,
-            egl::NONE,
-        ];
+        let context_attribs = [egl::CONTEXT_CLIENT_VERSION, 2, egl::NONE];
 
         let context = egl
             .create_context(display, config, None, &context_attribs)
@@ -117,14 +113,10 @@ impl EglBackend {
             .create_context(display, config, Some(context), &context_attribs)
             .ok();
 
-        let pbuffer_attribs = [
-            egl::WIDTH,
-            1,
-            egl::HEIGHT,
-            1,
-            egl::NONE,
-        ];
-        let pbuffer = egl.create_pbuffer_surface(display, config, &pbuffer_attribs).ok();
+        let pbuffer_attribs = [egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE];
+        let pbuffer = egl
+            .create_pbuffer_surface(display, config, &pbuffer_attribs)
+            .ok();
         crate::logging::debug(
             "EGL pbuffer support configured",
             Some("egl"),
@@ -208,7 +200,10 @@ impl RenderBackend for EglBackend {
             crate::logging::debug(
                 "Resized EGL surface",
                 Some("view"),
-                Some(&format!("view_id: {}, size: {}x{}", view_id, phys_w, phys_h)),
+                Some(&format!(
+                    "view_id: {}, size: {}x{}",
+                    view_id, phys_w, phys_h
+                )),
             );
             Ok(())
         } else {
@@ -251,12 +246,19 @@ impl RenderBackend for EglBackend {
             res.is_ok()
         } else {
             let res = if let Some(pbuffer) = self.pbuffer {
-                self.egl.make_current(self.display, Some(pbuffer), Some(pbuffer), Some(self.context))
+                self.egl.make_current(
+                    self.display,
+                    Some(pbuffer),
+                    Some(pbuffer),
+                    Some(self.context),
+                )
             } else {
                 Err(egl::Error::BadSurface)
             };
             if res.is_err() {
-                let surfaceless_res = self.egl.make_current(self.display, None, None, Some(self.context));
+                let surfaceless_res =
+                    self.egl
+                        .make_current(self.display, None, None, Some(self.context));
                 if let Err(e) = &surfaceless_res {
                     crate::logging::error(
                         "Failed to make EGL context current surfaceless",
@@ -360,15 +362,18 @@ impl RenderBackend for EglBackend {
 
         backing_store_out.__bindgen_anon_1.open_gl.type_ =
             FlutterOpenGLTargetType_kFlutterOpenGLTargetTypeSurface;
-        backing_store_out.__bindgen_anon_1.open_gl.__bindgen_anon_1.surface =
-            FlutterOpenGLSurface {
-                struct_size: std::mem::size_of::<FlutterOpenGLSurface>(),
-                user_data: user_data as *mut c_void,
-                make_current_callback: Some(make_surface_current),
-                clear_current_callback: Some(clear_surface_current),
-                destruction_callback: Some(destroy_surface_user_data),
-                format: 0x8058, // GL_RGBA8
-            };
+        backing_store_out
+            .__bindgen_anon_1
+            .open_gl
+            .__bindgen_anon_1
+            .surface = FlutterOpenGLSurface {
+            struct_size: std::mem::size_of::<FlutterOpenGLSurface>(),
+            user_data: user_data as *mut c_void,
+            make_current_callback: Some(make_surface_current),
+            clear_current_callback: Some(clear_surface_current),
+            destruction_callback: Some(destroy_surface_user_data),
+            format: 0x8058,
+        };
 
         true
     }

@@ -54,7 +54,6 @@ class _WindowFrameState extends State<WindowFrame> {
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          // Client-Side Draggable Title Bar
           WindowDragArea(
             child: Container(
               height: 42,
@@ -81,11 +80,13 @@ class _WindowFrameState extends State<WindowFrame> {
                   if (widget.subtitle != null) ...[
                     const SizedBox(width: 8),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
                         color: ShellTheme.bgCard,
                         borderRadius: ShellTheme.radiusSm,
-                        border: Border.all(color: ShellTheme.border, width: 0.5),
+                        border:
+                            Border.all(color: ShellTheme.border, width: 0.5),
                       ),
                       child: Text(
                         widget.subtitle!,
@@ -98,7 +99,6 @@ class _WindowFrameState extends State<WindowFrame> {
                     ),
                   ],
                   const Spacer(),
-                  // Window Action Controls
                   _buildControlButton(
                     icon: Icons.remove,
                     isHovered: _isMinHovered,
@@ -126,7 +126,6 @@ class _WindowFrameState extends State<WindowFrame> {
               ),
             ),
           ),
-          // Content Area
           Expanded(child: widget.child),
         ],
       ),
@@ -151,7 +150,9 @@ class _WindowFrameState extends State<WindowFrame> {
           width: 24,
           height: 24,
           decoration: BoxDecoration(
-            color: isHovered ? hoverColor.withValues(alpha: 0.2) : Colors.transparent,
+            color: isHovered
+                ? hoverColor.withValues(alpha: 0.2)
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(6),
           ),
           child: Center(

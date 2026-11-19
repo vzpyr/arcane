@@ -36,7 +36,8 @@ class _LockSurfaceState extends State<LockSurface> with WidgetsBindingObserver {
   }
 
   Future<void> _createSurface() async {
-    final viewId = await ShellBridge.instance.createLockSurface(widget.output.id);
+    final viewId =
+        await ShellBridge.instance.createLockSurface(widget.output.id);
     if (!mounted) {
       ShellBridge.instance.destroySurface(viewId);
       return;

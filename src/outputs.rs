@@ -1,5 +1,5 @@
-use smithay_client_toolkit::output::OutputState;
 use crate::bridge::Value;
+use smithay_client_toolkit::output::OutputState;
 
 pub fn collect_outputs(output_state: &OutputState) -> Value {
     let mut list = Vec::new();

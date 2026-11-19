@@ -24,7 +24,6 @@ class ShowcaseShellApp extends StatelessWidget {
         return ShellApp(
           child: ViewCollection(
             views: [
-              // 1. Primary Top Bar (LayerSurface)
               const LayerSurface(
                 namespace: 'shellhost-top-bar',
                 layer: WlLayer.top,
@@ -34,8 +33,6 @@ class ShowcaseShellApp extends StatelessWidget {
                 captureAllInput: false,
                 child: TopBarSurface(),
               ),
-
-              // 2. Right-edge Command Center Drawer (LayerSurface)
               if (state.showSidePanel)
                 const LayerSurface(
                   namespace: 'shellhost-side-panel',
@@ -46,8 +43,6 @@ class ShowcaseShellApp extends StatelessWidget {
                   captureAllInput: true,
                   child: SidePanelSurface(),
                 ),
-
-              // 3. System Settings Window (WindowSurface - xdg_toplevel)
               if (state.showSettings)
                 WindowSurface(
                   title: 'System Settings',
@@ -58,8 +53,6 @@ class ShowcaseShellApp extends StatelessWidget {
                   onCloseRequested: state.toggleSettings,
                   child: const SettingsWindowSurface(),
                 ),
-
-              // 4. System Diagnostics & Monitor Window (WindowSurface - xdg_toplevel)
               if (state.showMonitor)
                 WindowSurface(
                   title: 'System Diagnostics & Monitor',
@@ -70,8 +63,6 @@ class ShowcaseShellApp extends StatelessWidget {
                   onCloseRequested: state.toggleMonitor,
                   child: const MonitorWindowSurface(),
                 ),
-
-              // 5. App Launcher / Spotlight Overlay (LayerSurface - WlLayer.overlay, centered wofi-style panel with darkened screen overlay)
               if (state.showLauncher)
                 const LayerSurface(
                   namespace: 'shellhost-launcher-overlay',

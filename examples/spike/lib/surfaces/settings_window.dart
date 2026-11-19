@@ -43,7 +43,6 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
               onClose: state.toggleSettings,
               child: Row(
                 children: [
-                  // Left Navigation Sidebar
                   Container(
                     width: 220,
                     decoration: BoxDecoration(
@@ -54,7 +53,6 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                     ),
                     child: Column(
                       children: [
-                        // Profile Header
                         Padding(
                           padding: const EdgeInsets.all(14.0),
                           child: Row(
@@ -67,7 +65,8 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                                   gradient: ShellTheme.accentGradient,
                                 ),
                                 child: Center(
-                                  child: Icon(Icons.person, color: ShellTheme.bgDark, size: 22),
+                                  child: Icon(Icons.person,
+                                      color: ShellTheme.bgDark, size: 22),
                                 ),
                               ),
                               const SizedBox(width: 10),
@@ -96,8 +95,6 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                         ),
                         Divider(height: 1, color: ShellTheme.border),
                         const SizedBox(height: 8),
-
-                        // Navigation Items
                         Expanded(
                           child: ListView.builder(
                             padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -109,17 +106,23 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                               return Padding(
                                 padding: const EdgeInsets.only(bottom: 4),
                                 child: InkWell(
-                                  onTap: () => setState(() => _selectedTab = index),
+                                  onTap: () =>
+                                      setState(() => _selectedTab = index),
                                   borderRadius: ShellTheme.radiusSm,
                                   child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 8),
                                     decoration: BoxDecoration(
                                       color: isSelected
-                                          ? ShellTheme.accent.withValues(alpha: 0.15)
+                                          ? ShellTheme.accent
+                                              .withValues(alpha: 0.15)
                                           : Colors.transparent,
                                       borderRadius: ShellTheme.radiusSm,
                                       border: isSelected
-                                          ? Border.all(color: ShellTheme.accent.withValues(alpha: 0.5), width: 1)
+                                          ? Border.all(
+                                              color: ShellTheme.accent
+                                                  .withValues(alpha: 0.5),
+                                              width: 1)
                                           : null,
                                     ),
                                     child: Row(
@@ -127,15 +130,21 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                                         Icon(
                                           cat.icon,
                                           size: 16,
-                                          color: isSelected ? ShellTheme.accent : ShellTheme.textSecondary,
+                                          color: isSelected
+                                              ? ShellTheme.accent
+                                              : ShellTheme.textSecondary,
                                         ),
                                         const SizedBox(width: 10),
                                         Text(
                                           cat.title,
                                           style: TextStyle(
-                                            color: isSelected ? ShellTheme.textPrimary : ShellTheme.textSecondary,
+                                            color: isSelected
+                                                ? ShellTheme.textPrimary
+                                                : ShellTheme.textSecondary,
                                             fontSize: 12,
-                                            fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                                            fontWeight: isSelected
+                                                ? FontWeight.w600
+                                                : FontWeight.normal,
                                           ),
                                         ),
                                       ],
@@ -149,8 +158,6 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                       ],
                     ),
                   ),
-
-                  // Right Tab Content
                   Expanded(
                     child: Container(
                       color: ShellTheme.bgDark,
@@ -193,7 +200,10 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
       children: [
         const Text(
           'Appearance',
-          style: TextStyle(color: ShellTheme.textPrimary, fontSize: 18, fontWeight: FontWeight.bold),
+          style: TextStyle(
+              color: ShellTheme.textPrimary,
+              fontSize: 18,
+              fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: 4),
         const Text(
@@ -201,13 +211,14 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
           style: TextStyle(color: ShellTheme.textMuted, fontSize: 12),
         ),
         const SizedBox(height: 20),
-
-        // Theme Presets Header
         Row(
           children: [
             const Text(
               'Theme Preset',
-              style: TextStyle(color: ShellTheme.textSecondary, fontSize: 13, fontWeight: FontWeight.w600),
+              style: TextStyle(
+                  color: ShellTheme.textSecondary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600),
             ),
             const SizedBox(width: 8),
             Container(
@@ -218,14 +229,15 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
               ),
               child: Text(
                 state.currentPreset.name,
-                style: TextStyle(color: ShellTheme.accent, fontSize: 10, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                    color: ShellTheme.accent,
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold),
               ),
             ),
           ],
         ),
         const SizedBox(height: 10),
-
-        // Theme Preset Cards Grid
         LayoutBuilder(
           builder: (context, constraints) {
             return Wrap(
@@ -248,13 +260,14 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
           },
         ),
         const SizedBox(height: 24),
-
-        // Accent Colors
         Row(
           children: [
             const Text(
               'Accent Color',
-              style: TextStyle(color: ShellTheme.textSecondary, fontSize: 13, fontWeight: FontWeight.w600),
+              style: TextStyle(
+                  color: ShellTheme.textSecondary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600),
             ),
             const SizedBox(width: 8),
             const Text(
@@ -268,7 +281,8 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
           spacing: 12,
           runSpacing: 8,
           children: ShellState.accentSwatches.map((color) {
-            final isSelected = state.activeAccent.toARGB32() == color.toARGB32();
+            final isSelected =
+                state.activeAccent.toARGB32() == color.toARGB32();
             return _buildAccentColorDot(
               color: color,
               isSelected: isSelected,
@@ -277,15 +291,14 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
           }).toList(),
         ),
         const SizedBox(height: 24),
-
-        // Night Light Warmth
         GlassCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  const Icon(Icons.nightlight_round, size: 18, color: ShellTheme.accentYellow),
+                  const Icon(Icons.nightlight_round,
+                      size: 18, color: ShellTheme.accentYellow),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -295,14 +308,19 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                           children: [
                             const Text(
                               'Night Light Warmth',
-                              style: TextStyle(color: ShellTheme.textPrimary, fontSize: 13, fontWeight: FontWeight.w600),
+                              style: TextStyle(
+                                  color: ShellTheme.textPrimary,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600),
                             ),
                             if (state.isNightLightEnabled) ...[
                               const SizedBox(width: 8),
                               Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 1),
                                 decoration: BoxDecoration(
-                                  color: ShellTheme.accentYellow.withValues(alpha: 0.2),
+                                  color: ShellTheme.accentYellow
+                                      .withValues(alpha: 0.2),
                                   borderRadius: ShellTheme.radiusSm,
                                 ),
                                 child: Text(
@@ -320,7 +338,8 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                         const SizedBox(height: 2),
                         const Text(
                           'Hardware color temperature (CTM gamma) via hyprsunset',
-                          style: TextStyle(color: ShellTheme.textMuted, fontSize: 11),
+                          style: TextStyle(
+                              color: ShellTheme.textMuted, fontSize: 11),
                         ),
                       ],
                     ),
@@ -336,7 +355,8 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                 const SizedBox(height: 12),
                 Row(
                   children: [
-                    const Icon(Icons.wb_sunny_outlined, size: 14, color: ShellTheme.textMuted),
+                    const Icon(Icons.wb_sunny_outlined,
+                        size: 14, color: ShellTheme.textMuted),
                     Expanded(
                       child: Slider(
                         value: state.nightLightWarmth,
@@ -347,7 +367,8 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                         onChanged: state.setNightLightWarmth,
                       ),
                     ),
-                    const Icon(Icons.wb_sunny, size: 16, color: ShellTheme.accentYellow),
+                    const Icon(Icons.wb_sunny,
+                        size: 16, color: ShellTheme.accentYellow),
                   ],
                 ),
               ],
@@ -384,7 +405,6 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
           children: [
             Row(
               children: [
-                // Preset color preview chips
                 Container(
                   width: 14,
                   height: 14,
@@ -484,17 +504,24 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Displays & Monitors', style: TextStyle(color: ShellTheme.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
+            const Text('Displays & Monitors',
+                style: TextStyle(
+                    color: ShellTheme.textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold)),
             const SizedBox(height: 4),
-            Text('Discovered ${outputs.length} active Wayland outputs via wl_output', style: const TextStyle(color: ShellTheme.textMuted, fontSize: 12)),
+            Text(
+                'Discovered ${outputs.length} active Wayland outputs via wl_output',
+                style:
+                    const TextStyle(color: ShellTheme.textMuted, fontSize: 12)),
             const SizedBox(height: 20),
-
             if (outputs.isEmpty)
               const GlassCard(
                 child: Center(
                   child: Padding(
                     padding: EdgeInsets.all(16),
-                    child: Text('No Wayland outputs detected', style: TextStyle(color: ShellTheme.textMuted)),
+                    child: Text('No Wayland outputs detected',
+                        style: TextStyle(color: ShellTheme.textMuted)),
                   ),
                 ),
               )
@@ -511,7 +538,8 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                             color: ShellTheme.accent.withValues(alpha: 0.15),
                             borderRadius: ShellTheme.radiusMd,
                           ),
-                          child: Icon(Icons.monitor, size: 28, color: ShellTheme.accent),
+                          child: Icon(Icons.monitor,
+                              size: 28, color: ShellTheme.accent),
                         ),
                         const SizedBox(width: 14),
                         Expanded(
@@ -521,24 +549,37 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                               Row(
                                 children: [
                                   Text(
-                                    out.name.isNotEmpty ? out.name : 'Output ${out.id}',
-                                    style: const TextStyle(color: ShellTheme.textPrimary, fontSize: 14, fontWeight: FontWeight.bold),
+                                    out.name.isNotEmpty
+                                        ? out.name
+                                        : 'Output ${out.id}',
+                                    style: const TextStyle(
+                                        color: ShellTheme.textPrimary,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.bold),
                                   ),
                                   const SizedBox(width: 8),
                                   Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
                                     decoration: BoxDecoration(
-                                      color: ShellTheme.accentMint.withValues(alpha: 0.2),
+                                      color: ShellTheme.accentMint
+                                          .withValues(alpha: 0.2),
                                       borderRadius: BorderRadius.circular(4),
                                     ),
-                                    child: const Text('Primary', style: TextStyle(color: ShellTheme.accentMint, fontSize: 9, fontWeight: FontWeight.bold)),
+                                    child: const Text('Primary',
+                                        style: TextStyle(
+                                            color: ShellTheme.accentMint,
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.bold)),
                                   ),
                                 ],
                               ),
                               const SizedBox(height: 4),
                               Text(
                                 'Resolution: ${out.logicalSize.width.toInt()} × ${out.logicalSize.height.toInt()} • Scale: ${out.scale}x',
-                                style: const TextStyle(color: ShellTheme.textSecondary, fontSize: 11),
+                                style: const TextStyle(
+                                    color: ShellTheme.textSecondary,
+                                    fontSize: 11),
                               ),
                             ],
                           ),
@@ -558,20 +599,29 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Sound & Audio', style: TextStyle(color: ShellTheme.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
+        const Text('Sound & Audio',
+            style: TextStyle(
+                color: ShellTheme.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.bold)),
         const SizedBox(height: 4),
-        const Text('Manage audio output levels and devices', style: TextStyle(color: ShellTheme.textMuted, fontSize: 12)),
+        const Text('Manage audio output levels and devices',
+            style: TextStyle(color: ShellTheme.textMuted, fontSize: 12)),
         const SizedBox(height: 20),
-
         GlassCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Master Volume', style: TextStyle(color: ShellTheme.textPrimary, fontSize: 13, fontWeight: FontWeight.w600)),
+              const Text('Master Volume',
+                  style: TextStyle(
+                      color: ShellTheme.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600)),
               const SizedBox(height: 10),
               Row(
                 children: [
-                  Icon(state.volume > 0 ? Icons.volume_up : Icons.volume_off, color: ShellTheme.accent, size: 20),
+                  Icon(state.volume > 0 ? Icons.volume_up : Icons.volume_off,
+                      color: ShellTheme.accent, size: 20),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Slider(
@@ -584,7 +634,11 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                   ),
                   SizedBox(
                     width: 38,
-                    child: Text('${state.volume.toInt()}%', style: const TextStyle(color: ShellTheme.textPrimary, fontSize: 12, fontWeight: FontWeight.bold)),
+                    child: Text('${state.volume.toInt()}%',
+                        style: const TextStyle(
+                            color: ShellTheme.textPrimary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold)),
                   ),
                 ],
               ),
@@ -599,11 +653,15 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Network & Internet', style: TextStyle(color: ShellTheme.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
+        const Text('Network & Internet',
+            style: TextStyle(
+                color: ShellTheme.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.bold)),
         const SizedBox(height: 4),
-        const Text('Wi-Fi, Ethernet, and connectivity status', style: TextStyle(color: ShellTheme.textMuted, fontSize: 12)),
+        const Text('Wi-Fi, Ethernet, and connectivity status',
+            style: TextStyle(color: ShellTheme.textMuted, fontSize: 12)),
         const SizedBox(height: 20),
-
         GlassCard(
           child: Column(
             children: [
@@ -615,8 +673,17 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(state.isWifiEnabled ? state.wifiSsid : 'Wi-Fi Disabled', style: const TextStyle(color: ShellTheme.textPrimary, fontSize: 13, fontWeight: FontWeight.bold)),
-                        const Text('Connected, 866 Mbps (5 GHz)', style: TextStyle(color: ShellTheme.textMuted, fontSize: 11)),
+                        Text(
+                            state.isWifiEnabled
+                                ? state.wifiSsid
+                                : 'Wi-Fi Disabled',
+                            style: const TextStyle(
+                                color: ShellTheme.textPrimary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold)),
+                        const Text('Connected, 866 Mbps (5 GHz)',
+                            style: TextStyle(
+                                color: ShellTheme.textMuted, fontSize: 11)),
                       ],
                     ),
                   ),
@@ -638,11 +705,15 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Power & Battery', style: TextStyle(color: ShellTheme.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
+        const Text('Power & Battery',
+            style: TextStyle(
+                color: ShellTheme.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.bold)),
         const SizedBox(height: 4),
-        const Text('Power profiles and battery conservation', style: TextStyle(color: ShellTheme.textMuted, fontSize: 12)),
+        const Text('Power profiles and battery conservation',
+            style: TextStyle(color: ShellTheme.textMuted, fontSize: 12)),
         const SizedBox(height: 20),
-
         GlassCard(
           child: Row(
             children: [
@@ -652,15 +723,22 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                   color: ShellTheme.accentMint.withValues(alpha: 0.15),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.battery_charging_full, size: 24, color: ShellTheme.accentMint),
+                child: const Icon(Icons.battery_charging_full,
+                    size: 24, color: ShellTheme.accentMint),
               ),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Battery: ${state.batteryLevel}% (Charging)', style: const TextStyle(color: ShellTheme.textPrimary, fontSize: 14, fontWeight: FontWeight.bold)),
-                    const Text('Estimated time until full: 24 minutes', style: TextStyle(color: ShellTheme.textMuted, fontSize: 11)),
+                    Text('Battery: ${state.batteryLevel}% (Charging)',
+                        style: const TextStyle(
+                            color: ShellTheme.textPrimary,
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold)),
+                    const Text('Estimated time until full: 24 minutes',
+                        style: TextStyle(
+                            color: ShellTheme.textMuted, fontSize: 11)),
                   ],
                 ),
               ),
@@ -675,11 +753,15 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('About shellhost', style: TextStyle(color: ShellTheme.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
+        const Text('About shellhost',
+            style: TextStyle(
+                color: ShellTheme.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.bold)),
         const SizedBox(height: 4),
-        const Text('Zero-monolith Wayland Flutter Shell Architecture', style: TextStyle(color: ShellTheme.textMuted, fontSize: 12)),
+        const Text('Zero-monolith Wayland Flutter Shell Architecture',
+            style: TextStyle(color: ShellTheme.textMuted, fontSize: 12)),
         const SizedBox(height: 20),
-
         GlassCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -688,7 +770,11 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                 children: [
                   Icon(Icons.rocket_launch, size: 20, color: ShellTheme.accent),
                   const SizedBox(width: 10),
-                  const Text('Architecture Highlights', style: TextStyle(color: ShellTheme.textPrimary, fontSize: 14, fontWeight: FontWeight.bold)),
+                  const Text('Architecture Highlights',
+                      style: TextStyle(
+                          color: ShellTheme.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold)),
                 ],
               ),
               SizedBox(height: 12),
@@ -698,7 +784,8 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                 '• Sanctioned Wayland protocols: zwlr_layer_shell_v1, xdg_shell, xdg_popup, xdg_positioner, wp_fractional_scale_v1, and wp_viewporter.\n'
                 '• Client-side input region synchronization for click-through transparent headroom margins.\n'
                 '• Zero desktop monolith: all shell logic, bars, panels, and widgets live 100% in Flutter/Dart.',
-                style: TextStyle(color: ShellTheme.textSecondary, fontSize: 12, height: 1.5),
+                style: TextStyle(
+                    color: ShellTheme.textSecondary, fontSize: 12, height: 1.5),
               ),
             ],
           ),

@@ -57,7 +57,8 @@ class _GlassCardState extends State<GlassCard> {
                   : (widget.borderColor ?? ShellTheme.border),
               width: 1.0,
             ),
-            boxShadow: _isHovered ? ShellTheme.glowShadow : ShellTheme.softShadow,
+            boxShadow:
+                _isHovered ? ShellTheme.glowShadow : ShellTheme.softShadow,
           ),
           child: widget.child,
         ),

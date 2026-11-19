@@ -89,7 +89,8 @@ class InputRegionScope extends InheritedWidget {
   });
 
   static InputRegionRegistry? of(BuildContext context) {
-    final scope = context.dependOnInheritedWidgetOfExactType<InputRegionScope>();
+    final scope =
+        context.dependOnInheritedWidgetOfExactType<InputRegionScope>();
     return scope?.registry;
   }
 

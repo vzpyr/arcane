@@ -54,12 +54,14 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
               child: InputRegion(
                 child: Container(
                   height: 42,
-                  margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  margin:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
                     color: ShellTheme.bgDark.withValues(alpha: 0.92),
                     borderRadius: ShellTheme.radiusPill,
-                    border: Border.all(color: ShellTheme.borderLight, width: 1.0),
+                    border:
+                        Border.all(color: ShellTheme.borderLight, width: 1.0),
                     boxShadow: const [
                       BoxShadow(
                         color: Color(0x66000000),
@@ -70,23 +72,16 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
                   ),
                   child: Row(
                     children: [
-                      // 1. App Launcher & Workspaces
                       _buildLauncherPill(state),
                       const SizedBox(width: 8),
                       _buildWorkspaceBar(state),
                       const SizedBox(width: 8),
                       _buildFocusedAppBadge(state),
-
                       const Spacer(),
-
-                      // 2. Center: Media Mini Capsule & Clock / Weather
                       _buildMediaAnchor(state),
                       const SizedBox(width: 8),
                       _buildClockAnchor(state),
-
                       const Spacer(),
-
-                      // 3. Right: Hardware Meters & System Tray
                       _buildHardwareCapsule(state),
                       const SizedBox(width: 6),
                       _buildVolumeBatteryCapsule(state),
@@ -193,7 +188,8 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
               child: Text(
                 '$wsNum',
                 style: TextStyle(
-                  color: isActive ? ShellTheme.bgDark : ShellTheme.textSecondary,
+                  color:
+                      isActive ? ShellTheme.bgDark : ShellTheme.textSecondary,
                   fontSize: 11,
                   fontWeight: isActive ? FontWeight.bold : FontWeight.w500,
                 ),
@@ -215,7 +211,8 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.laptop_chromebook, size: 13, color: ShellTheme.accentSecondary),
+          Icon(Icons.laptop_chromebook,
+              size: 13, color: ShellTheme.accentSecondary),
           const SizedBox(width: 5),
           Text(
             state.focusedApp,
@@ -311,8 +308,22 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
     final minutes = _now.minute.toString().padLeft(2, '0');
     final seconds = _now.second.toString().padLeft(2, '0');
     const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    final dateStr = '${days[_now.weekday - 1]}, ${months[_now.month - 1]} ${_now.day}';
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec'
+    ];
+    final dateStr =
+        '${days[_now.weekday - 1]}, ${months[_now.month - 1]} ${_now.day}';
 
     return ViewAnchor(
       view: isExpanded
@@ -342,14 +353,16 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
                 : ShellTheme.bgSurface,
             borderRadius: ShellTheme.radiusPill,
             border: Border.all(
-              color: isExpanded ? ShellTheme.accentSecondary : ShellTheme.border,
+              color:
+                  isExpanded ? ShellTheme.accentSecondary : ShellTheme.border,
               width: 0.8,
             ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.wb_sunny_outlined, size: 13, color: ShellTheme.accentYellow),
+              const Icon(Icons.wb_sunny_outlined,
+                  size: 13, color: ShellTheme.accentYellow),
               const SizedBox(width: 5),
               const Text(
                 '22°C',
@@ -399,7 +412,8 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
               : ShellTheme.bgSurface,
           borderRadius: ShellTheme.radiusPill,
           border: Border.all(
-            color: state.showMonitor ? ShellTheme.accentMint : ShellTheme.border,
+            color:
+                state.showMonitor ? ShellTheme.accentMint : ShellTheme.border,
             width: 0.8,
           ),
         ),
@@ -451,18 +465,24 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
           const SizedBox(width: 4),
           Text(
             '${state.volume.toInt()}%',
-            style: const TextStyle(color: ShellTheme.textSecondary, fontSize: 10),
+            style:
+                const TextStyle(color: ShellTheme.textSecondary, fontSize: 10),
           ),
           const SizedBox(width: 6),
           Icon(
-            state.isBatteryCharging ? Icons.battery_charging_full : Icons.battery_std,
+            state.isBatteryCharging
+                ? Icons.battery_charging_full
+                : Icons.battery_std,
             size: 13,
-            color: state.batteryLevel > 20 ? ShellTheme.accentMint : ShellTheme.accentRed,
+            color: state.batteryLevel > 20
+                ? ShellTheme.accentMint
+                : ShellTheme.accentRed,
           ),
           const SizedBox(width: 3),
           Text(
             '${state.batteryLevel}%',
-            style: const TextStyle(color: ShellTheme.textSecondary, fontSize: 10),
+            style:
+                const TextStyle(color: ShellTheme.textSecondary, fontSize: 10),
           ),
         ],
       ),
@@ -525,14 +545,18 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
               : ShellTheme.bgSurface,
           shape: BoxShape.circle,
           border: Border.all(
-            color: state.showSidePanel ? ShellTheme.accentSecondary : ShellTheme.border,
+            color: state.showSidePanel
+                ? ShellTheme.accentSecondary
+                : ShellTheme.border,
             width: 0.8,
           ),
         ),
         child: Icon(
           Icons.dashboard_customize_outlined,
           size: 14,
-          color: state.showSidePanel ? ShellTheme.accentSecondary : ShellTheme.textSecondary,
+          color: state.showSidePanel
+              ? ShellTheme.accentSecondary
+              : ShellTheme.textSecondary,
         ),
       ),
     );
@@ -549,14 +573,17 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
               : ShellTheme.bgSurface,
           shape: BoxShape.circle,
           border: Border.all(
-            color: state.showSettings ? ShellTheme.accentPink : ShellTheme.border,
+            color:
+                state.showSettings ? ShellTheme.accentPink : ShellTheme.border,
             width: 0.8,
           ),
         ),
         child: Icon(
           Icons.settings_outlined,
           size: 14,
-          color: state.showSettings ? ShellTheme.accentPink : ShellTheme.textSecondary,
+          color: state.showSettings
+              ? ShellTheme.accentPink
+              : ShellTheme.textSecondary,
         ),
       ),
     );
