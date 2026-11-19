@@ -1,4 +1,4 @@
-use smithay_client_toolkit::shm::{slot::SlotPool, Shm};
+use smithay_client_toolkit::shm::{Shm, slot::SlotPool};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use wayland_client::protocol::{wl_shm, wl_surface::WlSurface};

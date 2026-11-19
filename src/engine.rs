@@ -106,8 +106,10 @@ impl TaskRunnerState {
 }
 
 unsafe extern "C" fn runs_task_on_current_thread(user_data: *mut c_void) -> bool {
-    let runner = &*(user_data as *const TaskRunnerState);
-    std::thread::current().id() == runner.main_thread_id
+    unsafe {
+        let runner = &*(user_data as *const TaskRunnerState);
+        std::thread::current().id() == runner.main_thread_id
+    }
 }
 
 unsafe extern "C" fn post_task_callback(
@@ -115,27 +117,33 @@ unsafe extern "C" fn post_task_callback(
     target_time_nanos: u64,
     user_data: *mut c_void,
 ) {
-    let runner = &*(user_data as *const TaskRunnerState);
-    runner.post_task(task, target_time_nanos);
+    unsafe {
+        let runner = &*(user_data as *const TaskRunnerState);
+        runner.post_task(task, target_time_nanos);
+    }
 }
 
 unsafe extern "C" fn add_view_callback(result: *const FlutterAddViewResult) {
-    if !result.is_null() {
-        crate::logging::debug(
-            "Flutter add view callback received",
-            Some("view"),
-            Some(&format!("added: {}", (*result).added)),
-        );
+    unsafe {
+        if !result.is_null() {
+            crate::logging::debug(
+                "Flutter add view callback received",
+                Some("view"),
+                Some(&format!("added: {}", (*result).added)),
+            );
+        }
     }
 }
 
 unsafe extern "C" fn remove_view_callback(result: *const FlutterRemoveViewResult) {
-    if !result.is_null() {
-        crate::logging::debug(
-            "Flutter remove view callback received",
-            Some("view"),
-            Some(&format!("removed: {}", (*result).removed)),
-        );
+    unsafe {
+        if !result.is_null() {
+            crate::logging::debug(
+                "Flutter remove view callback received",
+                Some("view"),
+                Some(&format!("removed: {}", (*result).removed)),
+            );
+        }
     }
 }
 
@@ -156,32 +164,34 @@ unsafe extern "C" fn engine_log_message_callback(
     message: *const std::os::raw::c_char,
     _user_data: *mut c_void,
 ) {
-    if message.is_null() {
-        return;
-    }
-    let msg_str = CStr::from_ptr(message).to_str().unwrap_or("");
-    let tag_str = if tag.is_null() {
-        "flutter"
-    } else {
-        CStr::from_ptr(tag).to_str().unwrap_or("flutter")
-    };
-
-    let (context, clean_msg) = if msg_str.starts_with("flutter:") {
-        ("dart", msg_str.trim_start_matches("flutter:").trim())
-    } else if tag_str.contains("flutter") {
-        ("dart", msg_str.trim())
-    } else {
-        ("engine", msg_str.trim())
-    };
-
-    if clean_msg.starts_with("The Dart VM service is listening on") {
-        if let Some(pos) = clean_msg.find("http://") {
-            let url = clean_msg[pos..].trim().to_string();
-            set_vm_service_url(url);
+    unsafe {
+        if message.is_null() {
+            return;
         }
-        crate::logging::info("VM service URL", Some("engine"), Some(clean_msg));
-    } else {
-        crate::logging::debug(clean_msg, Some(context), None);
+        let msg_str = CStr::from_ptr(message).to_str().unwrap_or("");
+        let tag_str = if tag.is_null() {
+            "flutter"
+        } else {
+            CStr::from_ptr(tag).to_str().unwrap_or("flutter")
+        };
+
+        let (context, clean_msg) = if msg_str.starts_with("flutter:") {
+            ("dart", msg_str.trim_start_matches("flutter:").trim())
+        } else if tag_str.contains("flutter") {
+            ("dart", msg_str.trim())
+        } else {
+            ("engine", msg_str.trim())
+        };
+
+        if clean_msg.starts_with("The Dart VM service is listening on") {
+            if let Some(pos) = clean_msg.find("http://") {
+                let url = clean_msg[pos..].trim().to_string();
+                set_vm_service_url(url);
+            }
+            crate::logging::info("VM service URL", Some("engine"), Some(clean_msg));
+        } else {
+            crate::logging::debug(clean_msg, Some(context), None);
+        }
     }
 }
 

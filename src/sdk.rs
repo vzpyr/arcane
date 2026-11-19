@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::env::{get_path, PINNED_ENGINE_REVISION};
+use crate::env::{PINNED_ENGINE_REVISION, get_path};
 
 #[derive(Debug, Clone)]
 pub struct SdkInfo {
@@ -19,10 +19,11 @@ pub fn find_flutter_binary() -> Result<PathBuf, String> {
             continue;
         }
         let candidate = Path::new(entry).join("flutter");
-        if let Ok(metadata) = fs::metadata(&candidate) {
-            if metadata.is_file() && (metadata.permissions().mode() & 0o111 != 0) {
-                return Ok(candidate);
-            }
+        if let Ok(metadata) = fs::metadata(&candidate)
+            && metadata.is_file()
+            && (metadata.permissions().mode() & 0o111 != 0)
+        {
+            return Ok(candidate);
         }
     }
 
@@ -52,12 +53,12 @@ pub fn derive_sdk_root(flutter_bin: &Path) -> Result<PathBuf, String> {
 
 pub fn get_sdk_engine_revision(flutter_bin: &Path, sdk_root: &Path) -> Result<String, String> {
     let engine_version_file = sdk_root.join("bin/internal/engine.version");
-    if engine_version_file.is_file() {
-        if let Ok(content) = fs::read_to_string(&engine_version_file) {
-            let rev = content.trim().to_string();
-            if !rev.is_empty() {
-                return Ok(rev);
-            }
+    if engine_version_file.is_file()
+        && let Ok(content) = fs::read_to_string(&engine_version_file)
+    {
+        let rev = content.trim().to_string();
+        if !rev.is_empty() {
+            return Ok(rev);
         }
     }
 

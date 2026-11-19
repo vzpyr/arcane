@@ -118,11 +118,11 @@ impl ProjectWatcher {
     }
 
     pub fn check_debounced(&mut self) -> bool {
-        if let Some(last) = self.last_event {
-            if last.elapsed() >= self.debounce_duration {
-                self.last_event = None;
-                return true;
-            }
+        if let Some(last) = self.last_event
+            && last.elapsed() >= self.debounce_duration
+        {
+            self.last_event = None;
+            return true;
         }
         false
     }

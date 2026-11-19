@@ -35,9 +35,9 @@ use smithay_client_toolkit::{
     shell::{wlr_layer::LayerShell, xdg::XdgShell},
     shm::Shm,
 };
-use wayland_client::{globals::registry_queue_init, Connection};
+use wayland_client::{Connection, globals::registry_queue_init};
 
-use crate::cli::{parse_cli, render_general_help, Commands, Mode};
+use crate::cli::{Commands, Mode, parse_cli, render_general_help};
 use crate::constants::{FLUTTER_BUILD_BUNDLE_ARGS, JIT_ENGINE_FLAGS};
 use crate::engine::{EngineConfig, FlutterEngineWrapper, TaskRunnerState};
 use crate::flutter_sys::*;
@@ -55,23 +55,29 @@ unsafe extern "C" fn gl_proc_resolver(
     user_data: *mut c_void,
     name: *const std::os::raw::c_char,
 ) -> *mut c_void {
-    let state = &*(user_data as *const WaylandState);
-    let cstr = CStr::from_ptr(name);
-    if let Ok(s) = cstr.to_str() {
-        state.render_backend.get_proc_address(s)
-    } else {
-        std::ptr::null_mut()
+    unsafe {
+        let state = &*(user_data as *const WaylandState);
+        let cstr = CStr::from_ptr(name);
+        if let Ok(s) = cstr.to_str() {
+            state.render_backend.get_proc_address(s)
+        } else {
+            std::ptr::null_mut()
+        }
     }
 }
 
 unsafe extern "C" fn gl_make_current(user_data: *mut c_void) -> bool {
-    let state = &*(user_data as *const WaylandState);
-    state.render_backend.make_current(0)
+    unsafe {
+        let state = &*(user_data as *const WaylandState);
+        state.render_backend.make_current(0)
+    }
 }
 
 unsafe extern "C" fn gl_clear_current(user_data: *mut c_void) -> bool {
-    let state = &*(user_data as *const WaylandState);
-    state.render_backend.clear_current(0)
+    unsafe {
+        let state = &*(user_data as *const WaylandState);
+        state.render_backend.clear_current(0)
+    }
 }
 
 unsafe extern "C" fn gl_fbo_callback(_user_data: *mut c_void) -> u32 {
@@ -92,8 +98,10 @@ unsafe extern "C" fn software_surface_present_callback(
 }
 
 unsafe extern "C" fn gl_make_resource_current(user_data: *mut c_void) -> bool {
-    let state = &*(user_data as *const WaylandState);
-    state.render_backend.make_resource_current()
+    unsafe {
+        let state = &*(user_data as *const WaylandState);
+        state.render_backend.make_resource_current()
+    }
 }
 
 unsafe extern "C" fn compositor_create_backing_store(
@@ -101,42 +109,52 @@ unsafe extern "C" fn compositor_create_backing_store(
     backing_store_out: *mut FlutterBackingStore,
     user_data: *mut c_void,
 ) -> bool {
-    let state = &mut *(user_data as *mut WaylandState);
-    state.create_backing_store(&*config, &mut *backing_store_out)
+    unsafe {
+        let state = &mut *(user_data as *mut WaylandState);
+        state.create_backing_store(&*config, &mut *backing_store_out)
+    }
 }
 
 unsafe extern "C" fn compositor_collect_backing_store(
     renderer: *const FlutterBackingStore,
     user_data: *mut c_void,
 ) -> bool {
-    let state = &mut *(user_data as *mut WaylandState);
-    state.collect_backing_store(&*renderer)
+    unsafe {
+        let state = &mut *(user_data as *mut WaylandState);
+        state.collect_backing_store(&*renderer)
+    }
 }
 
 unsafe extern "C" fn compositor_present_view(present_info: *const FlutterPresentViewInfo) -> bool {
-    let info = &*present_info;
-    let state = &mut *(info.user_data as *mut WaylandState);
-    state.present_view(info)
+    unsafe {
+        let info = &*present_info;
+        let state = &mut *(info.user_data as *mut WaylandState);
+        state.present_view(info)
+    }
 }
 
 unsafe extern "C" fn platform_message_callback(
     message: *const FlutterPlatformMessage,
     user_data: *mut c_void,
 ) {
-    let state = &mut *(user_data as *mut WaylandState);
-    let msg = &*message;
-    let channel = CStr::from_ptr(msg.channel).to_str().unwrap_or("");
-    let data = if msg.message.is_null() || msg.message_size == 0 {
-        &[]
-    } else {
-        std::slice::from_raw_parts(msg.message, msg.message_size)
-    };
-    state.handle_platform_message(channel, data, msg.response_handle);
+    unsafe {
+        let state = &mut *(user_data as *mut WaylandState);
+        let msg = &*message;
+        let channel = CStr::from_ptr(msg.channel).to_str().unwrap_or("");
+        let data = if msg.message.is_null() || msg.message_size == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(msg.message, msg.message_size)
+        };
+        state.handle_platform_message(channel, data, msg.response_handle);
+    }
 }
 
 unsafe extern "C" fn vsync_callback(user_data: *mut c_void, baton: isize) {
-    let state = &mut *(user_data as *mut WaylandState);
-    state.on_vsync_request(baton);
+    unsafe {
+        let state = &mut *(user_data as *mut WaylandState);
+        state.on_vsync_request(baton);
+    }
 }
 
 static FATAL_SOCK_PATH: [std::sync::atomic::AtomicU8; 256] =
@@ -160,76 +178,79 @@ fn register_fatal_cleanup_paths(sock: &std::path::Path, lock: &std::path::Path) 
 }
 
 unsafe extern "C" fn fatal_signal_handler(sig: libc::c_int) {
-    let sig_name = match sig {
-        libc::SIGSEGV => "SIGSEGV (Segmentation fault)",
-        libc::SIGBUS => "SIGBUS (Bus error)",
-        libc::SIGILL => "SIGILL (Illegal instruction)",
-        libc::SIGFPE => "SIGFPE (Floating point exception)",
-        libc::SIGABRT => "SIGABRT (Abort / Dart VM Assertion Failure)",
-        _ => "FATAL SIGNAL",
-    };
+    unsafe {
+        let sig_name = match sig {
+            libc::SIGSEGV => "SIGSEGV (Segmentation fault)",
+            libc::SIGBUS => "SIGBUS (Bus error)",
+            libc::SIGILL => "SIGILL (Illegal instruction)",
+            libc::SIGFPE => "SIGFPE (Floating point exception)",
+            libc::SIGABRT => "SIGABRT (Abort / Dart VM Assertion Failure)",
+            _ => "FATAL SIGNAL",
+        };
 
-    let now_secs = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        Ok(d) => d.as_secs(),
-        Err(_) => 0,
-    };
-    let last_reload = crate::ipc::LAST_RELOAD_TIME_SECS.load(std::sync::atomic::Ordering::SeqCst);
-    let is_reloading = crate::ipc::RELOAD_BUSY.load(std::sync::atomic::Ordering::SeqCst)
-        || (now_secs > 0 && last_reload > 0 && now_secs.saturating_sub(last_reload) < 15);
+        let now_secs = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => d.as_secs(),
+            Err(_) => 0,
+        };
+        let last_reload =
+            crate::ipc::LAST_RELOAD_TIME_SECS.load(std::sync::atomic::Ordering::SeqCst);
+        let is_reloading = crate::ipc::RELOAD_BUSY.load(std::sync::atomic::Ordering::SeqCst)
+            || (now_secs > 0 && last_reload > 0 && now_secs.saturating_sub(last_reload) < 15);
 
-    let banner = b"\n[shellhost] [FATAL] Fatal signal intercepted: ";
-    libc::write(
-        libc::STDERR_FILENO,
-        banner.as_ptr() as *const libc::c_void,
-        banner.len(),
-    );
-    libc::write(
-        libc::STDERR_FILENO,
-        sig_name.as_ptr() as *const libc::c_void,
-        sig_name.len(),
-    );
-    libc::write(
-        libc::STDERR_FILENO,
-        b"\n" as *const u8 as *const libc::c_void,
-        1,
-    );
+        let banner = b"\n[shellhost] [FATAL] Fatal signal intercepted: ";
+        libc::write(
+            libc::STDERR_FILENO,
+            banner.as_ptr() as *const libc::c_void,
+            banner.len(),
+        );
+        libc::write(
+            libc::STDERR_FILENO,
+            sig_name.as_ptr() as *const libc::c_void,
+            sig_name.len(),
+        );
+        libc::write(
+            libc::STDERR_FILENO,
+            b"\n" as *const u8 as *const libc::c_void,
+            1,
+        );
 
-    if is_reloading {
-        let msg = b"[shellhost] [FATAL] Crash occurred during or immediately following a hot reload.\n\
+        if is_reloading {
+            let msg = b"[shellhost] [FATAL] Crash occurred during or immediately following a hot reload.\n\
 [shellhost] [FATAL] Cause: Incompatible structural Dart changes, broken AST nodes, or unmounted active widgets.\n\
 [shellhost] [FATAL] Action: Please restart the instance using 'cargo run -- run <project>'.\n";
-        libc::write(
-            libc::STDERR_FILENO,
-            msg.as_ptr() as *const libc::c_void,
-            msg.len(),
-        );
-    } else {
-        let msg = b"[shellhost] [FATAL] A runtime abort or memory access violation occurred in the Flutter engine or host runtime.\n\
+            libc::write(
+                libc::STDERR_FILENO,
+                msg.as_ptr() as *const libc::c_void,
+                msg.len(),
+            );
+        } else {
+            let msg = b"[shellhost] [FATAL] A runtime abort or memory access violation occurred in the Flutter engine or host runtime.\n\
 [shellhost] [FATAL] Action: Check the log output or restart the instance.\n";
-        libc::write(
-            libc::STDERR_FILENO,
-            msg.as_ptr() as *const libc::c_void,
-            msg.len(),
-        );
-    }
+            libc::write(
+                libc::STDERR_FILENO,
+                msg.as_ptr() as *const libc::c_void,
+                msg.len(),
+            );
+        }
 
-    let mut sock_buf = [0u8; 256];
-    for (i, slot) in sock_buf.iter_mut().enumerate() {
-        *slot = FATAL_SOCK_PATH[i].load(std::sync::atomic::Ordering::Relaxed);
-    }
-    if sock_buf[0] != 0 {
-        libc::unlink(sock_buf.as_ptr() as *const libc::c_char);
-    }
+        let mut sock_buf = [0u8; 256];
+        for (i, slot) in sock_buf.iter_mut().enumerate() {
+            *slot = FATAL_SOCK_PATH[i].load(std::sync::atomic::Ordering::Relaxed);
+        }
+        if sock_buf[0] != 0 {
+            libc::unlink(sock_buf.as_ptr() as *const libc::c_char);
+        }
 
-    let mut lock_buf = [0u8; 256];
-    for (i, slot) in lock_buf.iter_mut().enumerate() {
-        *slot = FATAL_LOCK_PATH[i].load(std::sync::atomic::Ordering::Relaxed);
-    }
-    if lock_buf[0] != 0 {
-        libc::unlink(lock_buf.as_ptr() as *const libc::c_char);
-    }
+        let mut lock_buf = [0u8; 256];
+        for (i, slot) in lock_buf.iter_mut().enumerate() {
+            *slot = FATAL_LOCK_PATH[i].load(std::sync::atomic::Ordering::Relaxed);
+        }
+        if lock_buf[0] != 0 {
+            libc::unlink(lock_buf.as_ptr() as *const libc::c_char);
+        }
 
-    libc::_exit(128 + sig);
+        libc::_exit(128 + sig);
+    }
 }
 
 fn install_fatal_signal_handlers() {

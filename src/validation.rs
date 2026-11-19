@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cli::{BuildArgs, Mode, RunArgs};
 use crate::env::{get_wayland_display, get_xdg_runtime_dir};
-use crate::sdk::{resolve_and_verify_sdk, SdkInfo};
+use crate::sdk::{SdkInfo, resolve_and_verify_sdk};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
@@ -219,18 +219,18 @@ pub fn validate_output_dir(
         };
 
         let mut entries = read_dir.peekable();
-        if entries.peek().is_some() {
-            if let Err(e) = crate::manifest::BundleManifest::read_and_validate(&canonical) {
-                return Err(ValidationError::new(
-                    "Path validation failed",
-                    context,
-                    format!(
-                        "{}: output directory is non-empty and not a valid shellhost bundle ({})",
-                        canonical.display(),
-                        e
-                    ),
-                ));
-            }
+        if entries.peek().is_some()
+            && let Err(e) = crate::manifest::BundleManifest::read_and_validate(&canonical)
+        {
+            return Err(ValidationError::new(
+                "Path validation failed",
+                context,
+                format!(
+                    "{}: output directory is non-empty and not a valid shellhost bundle ({})",
+                    canonical.display(),
+                    e
+                ),
+            ));
         }
 
         Ok(canonical)
@@ -507,31 +507,31 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
         return Err(errors);
     }
 
-    if detected_mode == Some(Mode::Aot) {
-        if let Some(ref path) = canonical_path {
-            if let Err(e) = crate::manifest::BundleManifest::read_and_validate(path) {
-                errors.push(ValidationError::new(
-                    "Manifest validation failed",
-                    "manifest",
-                    e,
-                ));
-            }
+    if detected_mode == Some(Mode::Aot)
+        && let Some(ref path) = canonical_path
+    {
+        if let Err(e) = crate::manifest::BundleManifest::read_and_validate(path) {
+            errors.push(ValidationError::new(
+                "Manifest validation failed",
+                "manifest",
+                e,
+            ));
+        }
 
-            let has_app_so = path.join("app.so").exists() || path.join("lib/libapp.so").exists();
-            if !has_app_so {
-                errors.push(ValidationError::new(
-                    "Bundle validation failed",
-                    "bundle",
-                    format!("{}: missing app.so or lib/libapp.so", path.display()),
-                ));
-            }
-            if !path.join("flutter_assets").exists() {
-                errors.push(ValidationError::new(
-                    "Bundle validation failed",
-                    "bundle",
-                    format!("{}: missing flutter_assets directory", path.display()),
-                ));
-            }
+        let has_app_so = path.join("app.so").exists() || path.join("lib/libapp.so").exists();
+        if !has_app_so {
+            errors.push(ValidationError::new(
+                "Bundle validation failed",
+                "bundle",
+                format!("{}: missing app.so or lib/libapp.so", path.display()),
+            ));
+        }
+        if !path.join("flutter_assets").exists() {
+            errors.push(ValidationError::new(
+                "Bundle validation failed",
+                "bundle",
+                format!("{}: missing flutter_assets directory", path.display()),
+            ));
         }
     }
 

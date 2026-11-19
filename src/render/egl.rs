@@ -3,8 +3,8 @@
 use khronos_egl as egl;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::Proxy;
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_egl::WlEglSurface;
 
 use super::RenderBackend;
@@ -19,28 +19,34 @@ unsafe extern "C" fn make_surface_current(
     user_data: *mut c_void,
     state_changed: *mut bool,
 ) -> bool {
-    let data = &*(user_data as *const EglSurfaceUserData);
-    let backend = &*data.backend_ptr;
-    let ok = backend.make_current(data.view_id);
-    if !state_changed.is_null() {
-        *state_changed = false;
+    unsafe {
+        let data = &*(user_data as *const EglSurfaceUserData);
+        let backend = &*data.backend_ptr;
+        let ok = backend.make_current(data.view_id);
+        if !state_changed.is_null() {
+            *state_changed = false;
+        }
+        ok
     }
-    ok
 }
 
 unsafe extern "C" fn clear_surface_current(
     _user_data: *mut c_void,
     state_changed: *mut bool,
 ) -> bool {
-    if !state_changed.is_null() {
-        *state_changed = false;
+    unsafe {
+        if !state_changed.is_null() {
+            *state_changed = false;
+        }
+        true
     }
-    true
 }
 
 unsafe extern "C" fn destroy_surface_user_data(user_data: *mut c_void) {
-    if !user_data.is_null() {
-        drop(Box::from_raw(user_data as *mut EglSurfaceUserData));
+    unsafe {
+        if !user_data.is_null() {
+            drop(Box::from_raw(user_data as *mut EglSurfaceUserData));
+        }
     }
 }
 

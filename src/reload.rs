@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::constants::FLUTTER_BUILD_BUNDLE_ARGS;
-use crate::engine::{get_vm_service_url, EngineConfig, FlutterEngineWrapper, VsyncCallback};
+use crate::engine::{EngineConfig, FlutterEngineWrapper, VsyncCallback, get_vm_service_url};
 use crate::flutter_sys::{
     FlutterCompositor, FlutterPlatformMessageCallback, FlutterRendererConfig,
 };

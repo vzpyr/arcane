@@ -54,10 +54,10 @@ impl Value {
         match self {
             Value::Map(entries) => {
                 for (k, v) in entries {
-                    if let Value::String(k_str) = k {
-                        if k_str == key {
-                            return Some(v);
-                        }
+                    if let Value::String(k_str) = k
+                        && k_str == key
+                    {
+                        return Some(v);
                     }
                 }
                 None
