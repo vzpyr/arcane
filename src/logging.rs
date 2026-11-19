@@ -27,7 +27,7 @@ impl Level {
     }
 }
 
-static MAX_LEVEL: AtomicU8 = AtomicU8::new(Level::Warn as u8);
+static MAX_LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
 
 /// Strips ANSI escape codes and unprintable control characters from input.
 pub fn strip_ansi(input: &str) -> String {
@@ -208,9 +208,9 @@ pub fn init(verbose: bool, debug: bool) {
     let max = if debug {
         Level::Trace
     } else if verbose {
-        Level::Info
+        Level::Debug
     } else {
-        Level::Warn
+        Level::Info
     };
     MAX_LEVEL.store(max as u8, Ordering::SeqCst);
 
@@ -416,21 +416,52 @@ mod tests {
         assert!(Level::Debug < Level::Trace);
     }
 
+    static LOG_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn test_level_filtering_defaults_and_flags() {
-        // Default: Warn (Error and Warn only)
+        let _lock = LOG_TEST_MUTEX.lock().unwrap();
+        // Default: Info (Error, Warn, Info)
         init(false, false);
-        assert_eq!(get_max_level(), Level::Warn);
-
-        // Verbose: Info (adds Info)
-        init(true, false);
         assert_eq!(get_max_level(), Level::Info);
 
-        // Debug: Trace (adds Debug and Trace)
+        // Verbose: Debug (adds Debug)
+        init(true, false);
+        assert_eq!(get_max_level(), Level::Debug);
+
+        // Debug: Trace (adds Trace, implies verbose)
         init(false, true);
         assert_eq!(get_max_level(), Level::Trace);
 
         // Both: Debug wins -> Trace
+        init(true, true);
+        assert_eq!(get_max_level(), Level::Trace);
+    }
+
+    #[test]
+    fn test_log_level_none() {
+        let _lock = LOG_TEST_MUTEX.lock().unwrap();
+        init(false, false);
+        assert_eq!(get_max_level(), Level::Info);
+    }
+
+    #[test]
+    fn test_log_level_verbose() {
+        let _lock = LOG_TEST_MUTEX.lock().unwrap();
+        init(true, false);
+        assert_eq!(get_max_level(), Level::Debug);
+    }
+
+    #[test]
+    fn test_log_level_debug() {
+        let _lock = LOG_TEST_MUTEX.lock().unwrap();
+        init(false, true);
+        assert_eq!(get_max_level(), Level::Trace);
+    }
+
+    #[test]
+    fn test_log_level_both() {
+        let _lock = LOG_TEST_MUTEX.lock().unwrap();
         init(true, true);
         assert_eq!(get_max_level(), Level::Trace);
     }
