@@ -84,22 +84,14 @@ shellhost/
 
 ---
 
-## 4. Key Architectural Discoveries
+## 4. Key Technical Invariants
 
-1. **Flutter Keyboard Dual Dispatch:**
-   - Calling `FlutterEngineSendKeyEvent` alone does not update Flutter's `HardwareKeyboard.logicalKeysPressed` or trigger shortcuts.
-   - Dispatch both `FlutterEngineSendKeyEvent` with standard HID codes and a raw JSON event over the `flutter/keyevent` channel with GTK modifier bitmasks (`0x4` Ctrl, `0x1` Shift, `0x8` Alt).
-2. **UTF-16 Selection Offsets:**
-   - Dart strings and `TextSelection` offsets operate on UTF-16 code units.
-   - Byte offsets break multibyte characters and emojis. Convert to and from UTF-16 code unit offsets using the helpers in [src/input.rs](src/input.rs).
-3. **Popup Parenting across Boundaries:**
-   - Nested views inside `ViewAnchor` cannot resolve parent views via standard `View.of(context)` due to `LookupBoundary`.
-   - Traverse ancestor elements via `context.visitAncestorElements` to resolve parent `viewId`.
-4. **Transparent Headroom & Input Regions:**
-   - Layer surfaces extending beyond their exclusive zone for shadows or tooltips must set `captureAllInput: false`.
-   - Define exact interactive boundaries with `InputRegion`. Transparent areas pass through to underlying windows via `wl_surface.set_input_region`.
-5. **Compositor Keyboard Repeat:**
-   - `wl_keyboard` does not repeat key events natively. Repeat timers must be driven by Calloop using the compositor-advertised `repeat_info`.
+- **Flutter Keyboard Dual Dispatch:** Flutter requires both `FlutterEngineSendKeyEvent` (physical/logical keysyms) and raw JSON events over `flutter/keyevent` (GTK modifier bitmasks `0x4` Ctrl, `0x1` Shift, `0x8` Alt) for `HardwareKeyboard` state and shortcuts to function.
+- **UTF-16 Selection Offsets:** Dart strings and `TextEditingValue` selection offsets operate on UTF-16 code units. Always convert to and from byte offsets using [src/input.rs](src/input.rs) when syncing with `flutter/textinput`.
+- **Popup View Resolution:** `ViewAnchor` places nested views behind a `LookupBoundary`. Resolve the parent `viewId` using `context.visitAncestorElements` rather than `View.of(context)`.
+- **Transparent Headroom & Hit-testing:** Layer surfaces extending beyond their exclusive zone for shadows or popups must set `captureAllInput: false` and declare interactive regions with `InputRegion`. Transparent areas pass through via `wl_surface.set_input_region`.
+- **Compositor Keyboard Repeat:** Wayland compositors do not emit repeat events. Client-side repeat timers must be driven via Calloop using the compositor's advertised `repeat_info`.
+- **Fractional Scale via Viewporter:** Multi-resolution surfaces attach physical-pixel buffers and rely on `wp_viewport` for logical scaling. Do not double-scale geometry in Flutter.
 
 ---
 
