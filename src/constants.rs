@@ -17,6 +17,7 @@ pub const JIT_ENGINE_FLAGS: &[&str] = &[
 pub const FLUTTER_BUILD_BUNDLE_ARGS: &[&str] = &[
     "build",
     "bundle",
+    "--target-platform=linux-x64",
     "--target",
     DART_ENTRY_POINT,
 ];

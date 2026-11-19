@@ -72,6 +72,14 @@ pub fn hot_reload_dart(vm_url: &str, project_dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed to parse reloadSources response: {}", e))?;
 
     if let Some(success) = reload_resp["result"]["success"].as_bool() {
+        if let Some(notices) = reload_resp["result"]["notices"].as_array() {
+            for notice in notices {
+                if let Some(msg) = notice["message"].as_str() {
+                    crate::logging::warn("VM reload notice", Some("reload"), Some(msg));
+                }
+            }
+        }
+
         if success {
             Ok(())
         } else {
@@ -97,20 +105,43 @@ pub fn hot_reload_dart(vm_url: &str, project_dir: &Path) -> Result<(), String> {
 pub fn trigger_jit_reload(project_dir: &Path, flutter_bin: &Path) -> Result<(), String> {
     crate::logging::info("Reload started", Some("instance"), None);
 
-    // 1. Recompile bundle: flutter build bundle
+    // 1. Back up last working kernel_blob.bin so we keep working state if compilation fails
+    let assets_dir = project_dir.join("build/flutter_assets");
+    let kernel_blob = assets_dir.join("kernel_blob.bin");
+    let kernel_backup = assets_dir.join("kernel_blob.bin.bak");
+
+    if kernel_blob.exists() {
+        let _ = std::fs::copy(&kernel_blob, &kernel_backup);
+    }
+
+    // 2. Recompile bundle: flutter build bundle
     let mut cmd = std::process::Command::new(flutter_bin);
     for arg in FLUTTER_BUILD_BUNDLE_ARGS {
         cmd.arg(arg);
     }
     cmd.current_dir(project_dir);
 
-    crate::logging::run_subprocess(&mut cmd, "flutter build bundle", "flutter")
-        .map_err(|e| {
-            crate::logging::error("Compilation failed during reload", Some("reload"), Some(&e));
-            format!("Compilation failed: {}", e)
-        })?;
+    if let Err(e) = crate::logging::run_subprocess(&mut cmd, "flutter build bundle", "flutter") {
+        crate::logging::error("Compilation failed during reload", Some("reload"), Some(&e));
+        // Restore last working bundle
+        if kernel_backup.exists() {
+            let _ = std::fs::copy(&kernel_backup, &kernel_blob);
+            let _ = std::fs::remove_file(&kernel_backup);
+            crate::logging::info(
+                "Preserved last working bundle after compilation failure",
+                Some("reload"),
+                None,
+            );
+        }
+        return Err(format!("Compilation failed: {}", e));
+    }
 
-    // 2. Request VM service reload
+    // Remove backup after successful compilation
+    if kernel_backup.exists() {
+        let _ = std::fs::remove_file(&kernel_backup);
+    }
+
+    // 3. Request VM service reload
     if let Some(url) = get_vm_service_url() {
         hot_reload_dart(&url, project_dir).inspect_err(|e| {
             crate::logging::error("VM service hot reload failed", Some("reload"), Some(e));

@@ -224,9 +224,19 @@ pub fn send_ipc_request(display: &str, action: &str, timeout: Duration) -> Resul
     Ok(response)
 }
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub static RELOAD_BUSY: AtomicBool = AtomicBool::new(false);
+pub static LAST_RELOAD_TIME_SECS: AtomicU64 = AtomicU64::new(0);
+
+pub fn mark_reload_finished() {
+    RELOAD_BUSY.store(false, Ordering::SeqCst);
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    LAST_RELOAD_TIME_SECS.store(now_secs, Ordering::SeqCst);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IpcActionOutcome {
@@ -309,7 +319,7 @@ where
                     } else {
                         let (outcome, res) = on_action("reload", &mut stream);
                         if outcome == IpcActionOutcome::Done {
-                            RELOAD_BUSY.store(false, Ordering::SeqCst);
+                            mark_reload_finished();
                             let resp = match res {
                                 Ok(()) => IpcResponse {
                                     version: 1,

@@ -141,12 +141,15 @@ impl WaylandState {
     }
 
     pub fn shutdown(&mut self) {
+        if self.exit {
+            return;
+        }
+        self.exit = true;
         crate::logging::info("Shutting down instance", Some("instance"), None);
         self.surfaces.clear();
         if let Some(engine) = self.engine.take() {
             drop(engine);
         }
-        self.exit = true;
     }
 
     pub fn handle_scale_changed(&mut self, view_id: i64, new_scale: f64) {
@@ -918,6 +921,7 @@ impl WaylandState {
                 engine.remove_view(view_id);
             }
             self.render_backend.destroy_surface(view_id);
+            self.flush_vsync();
             crate::logging::debug(
                 "Destroyed surface",
                 Some("surface"),
@@ -1596,6 +1600,7 @@ impl OutputHandler for WaylandState {
                     engine.remove_view(view_id);
                 }
                 self.render_backend.destroy_surface(view_id);
+                self.flush_vsync();
             }
         }
 
@@ -2106,6 +2111,7 @@ impl LayerShellHandler for WaylandState {
             }
             self.render_backend.destroy_surface(view_id);
             self.surfaces.remove(view_id);
+            self.flush_vsync();
         }
     }
 }

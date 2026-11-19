@@ -138,6 +138,97 @@ unsafe extern "C" fn vsync_callback(user_data: *mut c_void, baton: isize) {
     state.on_vsync_request(baton);
 }
 
+static FATAL_SOCK_PATH: [std::sync::atomic::AtomicU8; 256] =
+    [const { std::sync::atomic::AtomicU8::new(0) }; 256];
+static FATAL_LOCK_PATH: [std::sync::atomic::AtomicU8; 256] =
+    [const { std::sync::atomic::AtomicU8::new(0) }; 256];
+
+fn register_fatal_cleanup_paths(sock: &std::path::Path, lock: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let sock_bytes = sock.as_os_str().as_bytes();
+    for (i, &b) in sock_bytes.iter().enumerate().take(255) {
+        FATAL_SOCK_PATH[i].store(b, std::sync::atomic::Ordering::Relaxed);
+    }
+    FATAL_SOCK_PATH[sock_bytes.len().min(255)].store(0, std::sync::atomic::Ordering::Relaxed);
+
+    let lock_bytes = lock.as_os_str().as_bytes();
+    for (i, &b) in lock_bytes.iter().enumerate().take(255) {
+        FATAL_LOCK_PATH[i].store(b, std::sync::atomic::Ordering::Relaxed);
+    }
+    FATAL_LOCK_PATH[lock_bytes.len().min(255)].store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+unsafe extern "C" fn fatal_signal_handler(sig: libc::c_int) {
+    let sig_name = match sig {
+        libc::SIGSEGV => "SIGSEGV (Segmentation fault)",
+        libc::SIGBUS => "SIGBUS (Bus error)",
+        libc::SIGILL => "SIGILL (Illegal instruction)",
+        libc::SIGFPE => "SIGFPE (Floating point exception)",
+        libc::SIGABRT => "SIGABRT (Abort / Dart VM Assertion Failure)",
+        _ => "FATAL SIGNAL",
+    };
+
+    let now_secs = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_secs(),
+        Err(_) => 0,
+    };
+    let last_reload = crate::ipc::LAST_RELOAD_TIME_SECS.load(std::sync::atomic::Ordering::SeqCst);
+    let is_reloading = crate::ipc::RELOAD_BUSY.load(std::sync::atomic::Ordering::SeqCst)
+        || (now_secs > 0 && last_reload > 0 && now_secs.saturating_sub(last_reload) < 15);
+
+    let banner = b"\n[shellhost] [FATAL] Fatal signal intercepted: ";
+    libc::write(libc::STDERR_FILENO, banner.as_ptr() as *const libc::c_void, banner.len());
+    libc::write(libc::STDERR_FILENO, sig_name.as_ptr() as *const libc::c_void, sig_name.len());
+    libc::write(libc::STDERR_FILENO, b"\n" as *const u8 as *const libc::c_void, 1);
+
+    if is_reloading {
+        let msg = b"[shellhost] [FATAL] Crash occurred during or immediately following a hot reload.\n\
+[shellhost] [FATAL] Cause: Incompatible structural Dart changes, broken AST nodes, or unmounted active widgets.\n\
+[shellhost] [FATAL] Action: Please restart the instance using 'cargo run -- run <project>'.\n";
+        libc::write(libc::STDERR_FILENO, msg.as_ptr() as *const libc::c_void, msg.len());
+    } else {
+        let msg = b"[shellhost] [FATAL] A runtime abort or memory access violation occurred in the Flutter engine or host runtime.\n\
+[shellhost] [FATAL] Action: Check the log output or restart the instance.\n";
+        libc::write(libc::STDERR_FILENO, msg.as_ptr() as *const libc::c_void, msg.len());
+    }
+
+    // Async-signal-safe cleanup of the IPC socket and lock files so immediate restart succeeds
+    let mut sock_buf = [0u8; 256];
+    for (i, slot) in sock_buf.iter_mut().enumerate() {
+        *slot = FATAL_SOCK_PATH[i].load(std::sync::atomic::Ordering::Relaxed);
+    }
+    if sock_buf[0] != 0 {
+        libc::unlink(sock_buf.as_ptr() as *const libc::c_char);
+    }
+
+    let mut lock_buf = [0u8; 256];
+    for (i, slot) in lock_buf.iter_mut().enumerate() {
+        *slot = FATAL_LOCK_PATH[i].load(std::sync::atomic::Ordering::Relaxed);
+    }
+    if lock_buf[0] != 0 {
+        libc::unlink(lock_buf.as_ptr() as *const libc::c_char);
+    }
+
+    // Terminate immediately with standard fatal exit code (128 + sig).
+    // Do NOT re-raise with SIG_DFL, as dumping gigabytes of Flutter Engine memory
+    // causes the terminal to freeze while systemd-coredump writes to disk.
+    libc::_exit(128 + sig);
+}
+
+fn install_fatal_signal_handlers() {
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = fatal_signal_handler as *const () as usize;
+        sa.sa_flags = libc::SA_RESETHAND;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(libc::SIGSEGV, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGBUS, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGILL, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGFPE, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGABRT, &sa, std::ptr::null_mut());
+    }
+}
+
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if args.len() <= 1 {
@@ -243,6 +334,10 @@ fn run_command(command: Commands) -> Result<(), String> {
             let wayland_display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
             let lock = crate::ipc::InstanceLock::acquire(&wayland_display)?;
             let instance_socket = crate::ipc::InstanceSocket::bind(&wayland_display)?;
+            if let Ok(lpath) = crate::ipc::lock_path(&wayland_display) {
+                register_fatal_cleanup_paths(&instance_socket.path, &lpath);
+            }
+            install_fatal_signal_handlers();
 
             let path = &validated.path;
             let resolved_mode = validated.mode;
@@ -526,7 +621,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                                     if let Ok(mut reply_stream) = client_stream.try_clone() {
                                         std::thread::spawn(move || {
                                             let res = crate::reload::trigger_jit_reload(&reload_path, &sdk_bin);
-                                            crate::ipc::RELOAD_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                                            crate::ipc::mark_reload_finished();
                                             let resp = match res {
                                                 Ok(()) => crate::ipc::IpcResponse {
                                                     version: 1,
@@ -611,7 +706,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                             if let Err(e) = crate::reload::trigger_jit_reload(&path_clone, &sdk_bin) {
                                 crate::logging::error("Watch reload failed", Some("watcher"), Some(&e));
                             }
-                            crate::ipc::RELOAD_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                            crate::ipc::mark_reload_finished();
                         });
                     }
                 }
