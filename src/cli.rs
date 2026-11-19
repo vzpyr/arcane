@@ -8,10 +8,10 @@ use crate::render::RendererType;
 #[command(
     name = "shellhost",
     about = "zero-monolith Flutter shell host for Wayland",
-    version = env!("CARGO_PKG_VERSION"),
+    version,
     disable_help_flag = true,
     disable_version_flag = true,
-    disable_help_subcommand = true,
+    disable_help_subcommand = true
 )]
 pub struct Cli {
     #[arg(long, action = clap::ArgAction::Help)]
