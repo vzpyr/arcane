@@ -103,7 +103,7 @@ fn test_zero_ad_hoc_prints_in_src() {
             // Allowed:
             // 1. `print!("{}", err.render())` or `print!("{}", help)` for CLI help / version
             // 2. `eprint!("{}", help)` for no-arg general help
-            // 3. `eprintln!("Run 'shellhost help...' for usage")` for error hint lines
+            // 3. `eprintln!("Run 'shellhost ... --help' for usage")` for error hint lines
             if line.contains("dbg!") {
                 panic!(
                     "Forbidden dbg! macro found in {}:{} -> {}",
@@ -124,7 +124,7 @@ fn test_zero_ad_hoc_prints_in_src() {
 
             if line.contains("eprintln!") {
                 assert!(
-                    line.contains("Run 'shellhost help"),
+                    line.contains("Run 'shellhost") && line.contains("--help"),
                     "eprintln! outside sanctioned hint lines in {}:{} -> {}",
                     file.display(),
                     line_num + 1,

@@ -14,7 +14,6 @@ Commands:
   build   build an AOT bundle from a Flutter project directory
   reload  reload the running instance (jit hot-reloads, aot restarts)
   stop    stop the running shellhost instance
-  help    print this message or the help of the given subcommand(s)
 
 Options:
       --help     print help

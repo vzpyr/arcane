@@ -37,7 +37,7 @@ use smithay_client_toolkit::{
 use wayland_client::{globals::registry_queue_init, Connection};
 
 use crate::cli::{
-    parse_cli, render_general_help, render_subcommand_help, Commands, Mode,
+    parse_cli, render_general_help, Commands, Mode,
 };
 use crate::constants::{FLUTTER_BUILD_BUNDLE_ARGS, JIT_ENGINE_FLAGS};
 use crate::engine::{EngineConfig, FlutterEngineWrapper, TaskRunnerState};
@@ -163,10 +163,10 @@ fn main() {
                 let first_line = clean.lines().next().unwrap_or("syntax error").trim();
                 crate::logging::error("CLI parse error", Some("cli"), Some(first_line));
                 let subcmd = args.get(1).and_then(|s| s.to_str()).unwrap_or("");
-                if ["run", "build", "reload", "stop", "help"].contains(&subcmd) {
-                    eprintln!("Run 'shellhost help {}' for usage", subcmd);
+                if ["run", "build", "reload", "stop"].contains(&subcmd) {
+                    eprintln!("Run 'shellhost {} --help' for usage", subcmd);
                 } else {
-                    eprintln!("Run 'shellhost help' for usage");
+                    eprintln!("Run 'shellhost --help' for usage");
                 }
                 std::process::exit(2);
             }
@@ -181,28 +181,6 @@ fn main() {
             std::process::exit(2);
         }
     };
-
-    if let Commands::Help { ref command } = command {
-        if let Some(ref subcmd) = command {
-            if let Some(sub_help) = render_subcommand_help(subcmd) {
-                print!("{}", sub_help);
-                std::process::exit(0);
-            } else {
-                crate::logging::init(false, false);
-                crate::logging::error(
-                    "Unknown subcommand for help",
-                    Some("cli"),
-                    Some(&format!("subcommand '{}' does not exist", subcmd)),
-                );
-                eprintln!("Run 'shellhost help' for usage");
-                std::process::exit(2);
-            }
-        } else {
-            let help = render_general_help();
-            print!("{}", help);
-            std::process::exit(0);
-        }
-    }
 
     let (verbose, debug) = match &command {
         Commands::Run(args) => (args.verbose, args.debug),
@@ -220,8 +198,6 @@ fn main() {
 
 fn run_command(command: Commands) -> Result<(), String> {
     match command {
-        Commands::Help { .. } => unreachable!(),
-
         Commands::Reload(_) => {
             let display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
             crate::ipc::client_reload(&display)
@@ -241,7 +217,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                         crate::logging::error(&err.message, Some(&err.context), Some(&err.detail));
                     }
                     if has_usage_err {
-                        eprintln!("Run 'shellhost help build' for usage");
+                        eprintln!("Run 'shellhost build --help' for usage");
                         std::process::exit(2);
                     } else {
                         std::process::exit(1);
@@ -261,7 +237,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                         crate::logging::error(&err.message, Some(&err.context), Some(&err.detail));
                     }
                     if has_usage_err {
-                        eprintln!("Run 'shellhost help run' for usage");
+                        eprintln!("Run 'shellhost run --help' for usage");
                         std::process::exit(2);
                     } else {
                         std::process::exit(1);

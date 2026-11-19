@@ -48,13 +48,6 @@ pub enum Commands {
     /// stop the running shellhost instance
     #[command(disable_help_flag = true)]
     Stop(EmptyArgs),
-
-    /// print this message or the help of the given subcommand(s)
-    #[command(disable_help_flag = true)]
-    Help {
-        /// command name to display help for
-        command: Option<String>,
-    },
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq, Default)]
@@ -258,6 +251,8 @@ mod tests {
         assert!(parse_cli(["shellhost", "fetch"]).is_err());
         assert!(parse_cli(["shellhost", "fetch-engine"]).is_err());
         assert!(parse_cli(["shellhost", "foobar"]).is_err());
+        assert!(parse_cli(["shellhost", "help"]).is_err());
+        assert!(parse_cli(["shellhost", "help", "run"]).is_err());
 
         // Both --verbose and --debug allowed
         let cli = parse_cli(["shellhost", "run", "examples/spike", "--verbose", "--debug"]).unwrap();
