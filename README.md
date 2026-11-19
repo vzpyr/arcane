@@ -10,9 +10,9 @@ zero-monolith Flutter shell host for Wayland
 Usage: shellhost [COMMAND]
 
 Commands:
-  run     run a Flutter shell application
   build   build an AOT bundle from a Flutter project directory
   reload  reload the running instance (jit hot-reloads, aot restarts)
+  run     run a Flutter shell application
   stop    stop the running shellhost instance
 
 Options:
@@ -32,22 +32,6 @@ Exit codes:
 
 ### Commands
 
-#### `shellhost run <path> [OPTIONS]`
-Run a Flutter shell application.
-
-```
-Arguments:
-  <PATH>  path to Flutter project directory or built bundle directory
-
-Options:
-      --help                 print help
-      --mode <MODE>          execution mode: jit (dev) or aot (release) [possible values: jit, aot]
-      --watch                reload automatically when Dart files change (jit only)
-      --renderer <RENDERER>  renderer backend: auto or software (default: auto) [default: auto] [possible values: auto, software]
-      --verbose              enable verbose logging (DEBUG)
-      --debug                enable debug logging (TRACE)
-```
-
 #### `shellhost build <project-dir> <output-dir> [OPTIONS]`
 Build an AOT bundle from a Flutter project directory. The output directory must be missing, empty, or a previous shellhost bundle (which is replaced).
 
@@ -57,9 +41,9 @@ Arguments:
   <OUTPUT_DIR>   the output directory must be missing, empty, or a previous shellhost bundle (which is replaced)
 
 Options:
+      --debug    enable debug logging (TRACE)
       --help     print help
       --verbose  enable verbose logging (DEBUG)
-      --debug    enable debug logging (TRACE)
 ```
 
 #### `shellhost reload`
@@ -68,6 +52,22 @@ Reload the running instance (jit hot-reloads, aot restarts).
 ```
 Options:
       --help  print help
+```
+
+#### `shellhost run <path> [OPTIONS]`
+Run a Flutter shell application.
+
+```
+Arguments:
+  <PATH>  path to Flutter project directory or built bundle directory
+
+Options:
+      --debug                enable debug logging (TRACE)
+      --help                 print help
+      --mode <MODE>          execution mode: jit (dev) or aot (release) [possible values: jit, aot]
+      --renderer <RENDERER>  renderer backend: auto or software (default: auto) [default: auto] [possible values: auto, software]
+      --verbose              enable verbose logging (DEBUG)
+      --watch                reload automatically when Dart files change (jit only)
 ```
 
 #### `shellhost stop`

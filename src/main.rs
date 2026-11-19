@@ -163,7 +163,7 @@ fn main() {
                 let first_line = clean.lines().next().unwrap_or("syntax error").trim();
                 crate::logging::error("CLI parse error", Some("cli"), Some(first_line));
                 let subcmd = args.get(1).and_then(|s| s.to_str()).unwrap_or("");
-                if ["run", "build", "reload", "stop"].contains(&subcmd) {
+                if ["build", "reload", "run", "stop"].contains(&subcmd) {
                     eprintln!("Run 'shellhost {} --help' for usage", subcmd);
                 } else {
                     eprintln!("Run 'shellhost --help' for usage");
@@ -183,8 +183,8 @@ fn main() {
     };
 
     let (verbose, debug) = match &command {
-        Commands::Run(args) => (args.verbose, args.debug),
         Commands::Build(args) => (args.verbose, args.debug),
+        Commands::Run(args) => (args.verbose, args.debug),
         _ => (false, false),
     };
 
@@ -198,16 +198,6 @@ fn main() {
 
 fn run_command(command: Commands) -> Result<(), String> {
     match command {
-        Commands::Reload(_) => {
-            let display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
-            crate::ipc::client_reload(&display)
-        }
-
-        Commands::Stop(_) => {
-            let display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
-            crate::ipc::client_stop(&display)
-        }
-
         Commands::Build(args) => {
             let validated = match validate_build(&args) {
                 Ok(v) => v,
@@ -226,6 +216,11 @@ fn run_command(command: Commands) -> Result<(), String> {
             };
 
             crate::builder::execute_build(&validated).map(|_| ())
+        }
+
+        Commands::Reload(_) => {
+            let display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            crate::ipc::client_reload(&display)
         }
 
         Commands::Run(args) => {
@@ -647,6 +642,11 @@ fn run_command(command: Commands) -> Result<(), String> {
             drop(lock);
 
             Ok(())
+        }
+
+        Commands::Stop(_) => {
+            let display = crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            crate::ipc::client_stop(&display)
         }
     }
 }

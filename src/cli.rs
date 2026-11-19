@@ -33,10 +33,6 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum Commands {
-    /// run a Flutter shell application
-    #[command(disable_help_flag = true)]
-    Run(RunArgs),
-
     /// build an AOT bundle from a Flutter project directory
     #[command(disable_help_flag = true)]
     Build(BuildArgs),
@@ -44,6 +40,10 @@ pub enum Commands {
     /// reload the running instance (jit hot-reloads, aot restarts)
     #[command(disable_help_flag = true)]
     Reload(EmptyArgs),
+
+    /// run a Flutter shell application
+    #[command(disable_help_flag = true)]
+    Run(RunArgs),
 
     /// stop the running shellhost instance
     #[command(disable_help_flag = true)]
@@ -58,19 +58,19 @@ pub struct EmptyArgs {
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct RunArgs {
-    #[arg(long, action = clap::ArgAction::Help, help = "print help")]
-    pub help: Option<bool>,
-
     /// path to Flutter project directory or built bundle directory
     pub path: PathBuf,
+
+    /// enable debug logging (TRACE)
+    #[arg(long)]
+    pub debug: bool,
+
+    #[arg(long, action = clap::ArgAction::Help, help = "print help")]
+    pub help: Option<bool>,
 
     /// execution mode: jit (dev) or aot (release)
     #[arg(long, value_enum)]
     pub mode: Option<Mode>,
-
-    /// reload automatically when Dart files change (jit only)
-    #[arg(long)]
-    pub watch: bool,
 
     /// renderer backend: auto or software (default: auto)
     #[arg(long, value_enum, default_value = "auto")]
@@ -80,29 +80,29 @@ pub struct RunArgs {
     #[arg(long)]
     pub verbose: bool,
 
-    /// enable debug logging (TRACE)
+    /// reload automatically when Dart files change (jit only)
     #[arg(long)]
-    pub debug: bool,
+    pub watch: bool,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct BuildArgs {
-    #[arg(long, action = clap::ArgAction::Help, help = "print help")]
-    pub help: Option<bool>,
-
     /// Flutter project directory
     pub project_dir: PathBuf,
 
     /// the output directory must be missing, empty, or a previous shellhost bundle (which is replaced)
     pub output_dir: PathBuf,
 
-    /// enable verbose logging (DEBUG)
-    #[arg(long)]
-    pub verbose: bool,
-
     /// enable debug logging (TRACE)
     #[arg(long)]
     pub debug: bool,
+
+    #[arg(long, action = clap::ArgAction::Help, help = "print help")]
+    pub help: Option<bool>,
+
+    /// enable verbose logging (DEBUG)
+    #[arg(long)]
+    pub verbose: bool,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, ValueEnum, Debug)]
