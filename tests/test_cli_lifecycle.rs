@@ -129,3 +129,26 @@ fn test_failed_build_leaves_existing_bundle_untouched() {
 
     fs::remove_dir_all(&temp).ok();
 }
+
+#[test]
+fn test_build_output_inside_project_succeeds() {
+    let bin = get_shellhost_bin();
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let spike_dir = manifest_dir.join("examples/spike");
+    let dist_dir = spike_dir.join("dist_test_integration");
+
+    let _ = fs::remove_dir_all(&dist_dir);
+
+    let output = Command::new(&bin)
+        .args(["build", spike_dir.to_str().unwrap(), dist_dir.to_str().unwrap()])
+        .output()
+        .expect("failed to execute shellhost build");
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(dist_dir.join("manifest.json").exists());
+    assert!(dist_dir.join("app.so").exists());
+    assert!(dist_dir.join("flutter_assets").exists());
+    assert!(dist_dir.join("icudtl.dat").exists());
+
+    let _ = fs::remove_dir_all(&dist_dir);
+}
