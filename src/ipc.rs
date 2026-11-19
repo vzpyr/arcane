@@ -25,7 +25,7 @@ pub struct IpcResponse {
 
 pub fn get_runtime_dir() -> Result<PathBuf, String> {
     let xdg_dir = get_xdg_runtime_dir().ok_or_else(|| "XDG_RUNTIME_DIR is not set".to_string())?;
-    let path = PathBuf::from(xdg_dir).join("shellhost");
+    let path = PathBuf::from(xdg_dir).join("arcane");
 
     if !path.exists() {
         std::fs::create_dir_all(&path).map_err(|e| {
@@ -79,7 +79,7 @@ impl InstanceLock {
                 || err.raw_os_error() == Some(libc::EAGAIN)
             {
                 return Err(format!(
-                    "Another shellhost instance is already running on Wayland display '{}'",
+                    "Another Arcane instance is already running on Wayland display '{}'",
                     display
                 ));
             }
@@ -193,7 +193,7 @@ pub fn send_ipc_request(
 
     let mut stream = UnixStream::connect(&sock_path).map_err(|e| {
         format!(
-            "Failed to connect to shellhost instance on display '{}': {}",
+            "Failed to connect to Arcane instance on display '{}': {}",
             display, e
         )
     })?;
@@ -225,11 +225,11 @@ pub fn send_ipc_request(
         .map_err(|e| format!("Failed to read response from IPC socket: {}", e))?;
 
     if line.trim().is_empty() {
-        return Err("Empty response received from shellhost instance".to_string());
+        return Err("Empty response received from Arcane instance".to_string());
     }
 
     let response: IpcResponse = serde_json::from_str(&line)
-        .map_err(|e| format!("Invalid JSON response from shellhost instance: {}", e))?;
+        .map_err(|e| format!("Invalid JSON response from Arcane instance: {}", e))?;
 
     Ok(response)
 }

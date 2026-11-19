@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:shellhost/shellhost.dart';
+import 'package:arcane/arcane.dart';
 import '../state/shell_state.dart';
 import '../theme/shell_theme.dart';
 import '../widgets/glass_card.dart';
@@ -830,7 +830,7 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('About shellhost',
+        const Text('About Arcane',
             style: TextStyle(
                 color: ShellTheme.textPrimary,
                 fontSize: 18,

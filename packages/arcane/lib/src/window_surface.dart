@@ -19,7 +19,7 @@ class WindowSurface extends StatefulWidget {
   const WindowSurface({
     super.key,
     this.title = 'Window',
-    this.appId = 'shellhost-window',
+    this.appId = 'arcane-window',
     this.initialSize = const Size(800, 600),
     this.minSize,
     this.maxSize,

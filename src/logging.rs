@@ -105,12 +105,7 @@ pub fn format_record(
     context: Option<&str>,
     detail_line: Option<&str>,
 ) -> String {
-    let mut s = format!(
-        "[{}] [shellhost] [{}] {}",
-        timestamp,
-        level.as_str(),
-        message
-    );
+    let mut s = format!("[{}] [Arcane] [{}] {}", timestamp, level.as_str(), message);
     if let Some(ctx) = context {
         s.push_str(" (");
         s.push_str(ctx);
@@ -237,9 +232,9 @@ pub fn init(verbose: bool, debug: bool) {
     install_tracing_bridge();
 }
 
-struct ShellhostTracingLayer;
+struct ArcaneTracingLayer;
 
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ShellhostTracingLayer {
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ArcaneTracingLayer {
     fn on_event(
         &self,
         event: &tracing::Event<'_>,
@@ -276,8 +271,8 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ShellhostTracingLa
         };
         event.record(&mut visitor);
 
-        let is_shellhost = target.starts_with("shellhost");
-        let (level, context) = if is_shellhost {
+        let is_arcane = target.starts_with("arcane");
+        let (level, context) = if is_arcane {
             let lvl = match *meta.level() {
                 tracing::Level::ERROR => Level::Error,
                 tracing::Level::WARN => Level::Warn,
@@ -303,7 +298,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ShellhostTracingLa
 
 fn install_tracing_bridge() {
     use tracing_subscriber::prelude::*;
-    let subscriber = tracing_subscriber::registry().with(ShellhostTracingLayer);
+    let subscriber = tracing_subscriber::registry().with(ArcaneTracingLayer);
     let _ = tracing::subscriber::set_global_default(subscriber);
 }
 

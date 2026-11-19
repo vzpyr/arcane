@@ -1,12 +1,12 @@
-# AGENTS.md — shellhost Architecture & Developer Guide
+# AGENTS.md — Arcane Architecture & Developer Guide
 
-Single source of truth for AI agents and human contributors working on `shellhost`.
+Single source of truth for AI agents and human contributors working on `Arcane`.
 
 ---
 
 ## 1. Project Mission & Architecture
 
-`shellhost` is a zero-monolith Flutter shell host for Wayland written in Rust.
+`Arcane` is a zero-monolith Flutter shell host for Wayland written in Rust.
 
 ### Core Architectural Rules
 - **Zero Monolith:** The Rust host knows nothing of desktop shell widgets (bars, launchers, docks, trays, notifications) or desktop system services (MPRIS, PulseAudio, NetworkManager, battery). All shell UI and system integrations live entirely in Dart/Flutter.
@@ -31,7 +31,7 @@ Single source of truth for AI agents and human contributors working on `shellhos
 ## 3. Repository Layout
 
 ```
-shellhost/
+arcane/
 ├── Cargo.toml / Cargo.lock   # Rust crate configuration (edition 2024)
 ├── build.rs                  # Downloads pinned Flutter engine and generates FFI bindings
 ├── engine.json               # Pinned Flutter engine commit hash, URLs, and checksums
@@ -59,9 +59,9 @@ shellhost/
 │       ├── egl.rs            # EGL / GLES backend (wayland-egl)
 │       └── shm.rs            # Software fallback backend (wl_shm)
 ├── packages/
-│   └── shellhost/            # Flutter package exposed to shell applications
+│   └── arcane/               # Flutter package exposed to shell applications
 │       └── lib/
-│           ├── shellhost.dart        # Public exports
+│           ├── arcane.dart           # Public exports
 │           └── src/
 │               ├── bridge.dart        # ShellBridge MethodChannel communication
 │               ├── types.dart         # WlOutput, WlEdges, WlLayer, WlKeyboardInteractivity
@@ -107,7 +107,7 @@ cargo clippy -- -D warnings
 cargo check
 
 # 3. Flutter analysis
-flutter analyze packages/shellhost examples/spike
+flutter analyze packages/arcane examples/spike
 
 # 4. Format checks
 cargo fmt --all -- --check

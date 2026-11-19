@@ -22,7 +22,7 @@ class LayerSurface extends StatefulWidget {
     super.key,
     this.output,
     this.layer = WlLayer.top,
-    this.namespace = 'shellhost-layer',
+    this.namespace = 'arcane-layer',
     this.anchor = const WlEdges.all(),
     this.size,
     this.exclusiveZone = 0,

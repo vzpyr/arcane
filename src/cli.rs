@@ -6,8 +6,8 @@ use crate::render::RendererType;
 
 #[derive(Parser, Debug, Clone)]
 #[command(
-    name = "shellhost",
-    about = "zero-monolith Flutter shell host for Wayland",
+    name = "arcane",
+    about = "Zero-monolith Flutter shell host for Wayland",
     version,
     disable_help_flag = true,
     disable_version_flag = true,

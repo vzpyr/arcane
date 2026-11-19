@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:shellhost/shellhost.dart';
+import 'package:arcane/arcane.dart';
 import '../popups/calendar_popup.dart';
 import '../popups/media_popup.dart';
 import '../popups/quick_settings_popup.dart';

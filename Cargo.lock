@@ -77,6 +77,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "arcane"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
+ "calloop",
+ "calloop-wayland-source",
+ "clap",
+ "hex",
+ "khronos-egl",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smithay-client-toolkit",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+ "wayland-client",
+ "wayland-egl",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "zip",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -961,31 +986,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
 dependencies = [
  "lazy_static",
-]
-
-[[package]]
-name = "shellhost"
-version = "0.1.0"
-dependencies = [
- "bindgen",
- "calloop",
- "calloop-wayland-source",
- "clap",
- "hex",
- "khronos-egl",
- "libc",
- "serde",
- "serde_json",
- "sha2",
- "smithay-client-toolkit",
- "tracing",
- "tracing-subscriber",
- "ureq",
- "wayland-client",
- "wayland-egl",
- "wayland-protocols",
- "wayland-protocols-wlr",
- "zip",
 ]
 
 [[package]]

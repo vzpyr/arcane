@@ -252,7 +252,7 @@ impl FlutterEngineWrapper {
         }
 
         let mut c_args: Vec<CString> = Vec::new();
-        c_args.push(CString::new("shellhost").unwrap());
+        c_args.push(CString::new("arcane").unwrap());
         for arg in config.command_line_args {
             c_args.push(CString::new(arg).unwrap());
         }

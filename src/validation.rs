@@ -226,7 +226,7 @@ pub fn validate_output_dir(
                 "Path validation failed",
                 context,
                 format!(
-                    "{}: output directory is non-empty and not a valid shellhost bundle ({})",
+                    "{}: output directory is non-empty and not a valid Arcane bundle ({})",
                     canonical.display(),
                     e
                 ),

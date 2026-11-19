@@ -1,4 +1,4 @@
-library shellhost;
+library arcane;
 
 export 'src/types.dart';
 export 'src/bridge.dart';

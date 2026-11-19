@@ -16,8 +16,8 @@ class _MonitorWindowSurfaceState extends State<MonitorWindowSurface> {
   String _filterQuery = '';
 
   final List<_ProcessEntry> _processes = [
-    _ProcessEntry(1042, 'shellhost', 'Wayland Host', 4.2, 128, 'Running',
-        ShellTheme.accent),
+    _ProcessEntry(
+        1042, 'arcane', 'Wayland Host', 4.2, 128, 'Running', ShellTheme.accent),
     _ProcessEntry(1043, 'flutter_engine', 'Flutter Embedder', 8.5, 210,
         'Running', ShellTheme.accentSecondary),
     _ProcessEntry(892, 'wayland-compositor', 'Compositor', 3.1, 94, 'Running',

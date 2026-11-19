@@ -1,5 +1,5 @@
+import 'package:arcane/arcane.dart';
 import 'package:flutter/material.dart';
-import 'package:shellhost/shellhost.dart';
 import 'state/shell_state.dart';
 import 'surfaces/launcher_surface.dart';
 import 'surfaces/monitor_window.dart';
@@ -25,7 +25,7 @@ class ShowcaseShellApp extends StatelessWidget {
           child: ViewCollection(
             views: [
               const LayerSurface(
-                namespace: 'shellhost-top-bar',
+                namespace: 'arcane-top-bar',
                 layer: WlLayer.top,
                 anchor: WlEdges(top: true, left: true, right: true),
                 size: Size(0, 52),
@@ -35,7 +35,7 @@ class ShowcaseShellApp extends StatelessWidget {
               ),
               if (state.showSidePanel)
                 const LayerSurface(
-                  namespace: 'shellhost-side-panel',
+                  namespace: 'arcane-side-panel',
                   layer: WlLayer.top,
                   anchor: WlEdges(top: true, bottom: true, right: true),
                   size: Size(360, 0),
@@ -46,7 +46,7 @@ class ShowcaseShellApp extends StatelessWidget {
               if (state.showSettings)
                 WindowSurface(
                   title: 'System Settings',
-                  appId: 'shellhost-settings',
+                  appId: 'arcane-settings',
                   initialSize: const Size(880, 580),
                   minSize: const Size(680, 440),
                   decorated: false,
@@ -56,7 +56,7 @@ class ShowcaseShellApp extends StatelessWidget {
               if (state.showMonitor)
                 WindowSurface(
                   title: 'System Diagnostics & Monitor',
-                  appId: 'shellhost-monitor',
+                  appId: 'arcane-monitor',
                   initialSize: const Size(840, 540),
                   minSize: const Size(640, 400),
                   decorated: false,
@@ -65,7 +65,7 @@ class ShowcaseShellApp extends StatelessWidget {
                 ),
               if (state.showLauncher)
                 const LayerSurface(
-                  namespace: 'shellhost-launcher-overlay',
+                  namespace: 'arcane-launcher-overlay',
                   layer: WlLayer.overlay,
                   anchor: WlEdges.all(),
                   size: Size(0, 0),

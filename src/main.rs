@@ -197,7 +197,7 @@ unsafe extern "C" fn fatal_signal_handler(sig: libc::c_int) {
         let is_reloading = crate::ipc::RELOAD_BUSY.load(std::sync::atomic::Ordering::SeqCst)
             || (now_secs > 0 && last_reload > 0 && now_secs.saturating_sub(last_reload) < 15);
 
-        let banner = b"\n[shellhost] [FATAL] Fatal signal intercepted: ";
+        let banner = b"\n[Arcane] [FATAL] Fatal signal intercepted: ";
         libc::write(
             libc::STDERR_FILENO,
             banner.as_ptr() as *const libc::c_void,
@@ -215,17 +215,17 @@ unsafe extern "C" fn fatal_signal_handler(sig: libc::c_int) {
         );
 
         if is_reloading {
-            let msg = b"[shellhost] [FATAL] Crash occurred during or immediately following a hot reload.\n\
-[shellhost] [FATAL] Cause: Incompatible structural Dart changes, broken AST nodes, or unmounted active widgets.\n\
-[shellhost] [FATAL] Action: Please restart the instance using 'cargo run -- run <project>'.\n";
+            let msg = b"[Arcane] [FATAL] Crash occurred during or immediately following a hot reload.\n\
+[Arcane] [FATAL] Cause: Incompatible structural Dart changes, broken AST nodes, or unmounted active widgets.\n\
+[Arcane] [FATAL] Action: Please restart the instance using 'cargo run -- run <project>'.\n";
             libc::write(
                 libc::STDERR_FILENO,
                 msg.as_ptr() as *const libc::c_void,
                 msg.len(),
             );
         } else {
-            let msg = b"[shellhost] [FATAL] A runtime abort or memory access violation occurred in the Flutter engine or host runtime.\n\
-[shellhost] [FATAL] Action: Check the log output or restart the instance.\n";
+            let msg = b"[Arcane] [FATAL] A runtime abort or memory access violation occurred in the Flutter engine or host runtime.\n\
+[Arcane] [FATAL] Action: Check the log output or restart the instance.\n";
             libc::write(
                 libc::STDERR_FILENO,
                 msg.as_ptr() as *const libc::c_void,
@@ -293,9 +293,9 @@ fn main() {
                 crate::logging::error("CLI parse error", Some("cli"), Some(first_line));
                 let subcmd = args.get(1).and_then(|s| s.to_str()).unwrap_or("");
                 if ["build", "reload", "run", "stop"].contains(&subcmd) {
-                    eprintln!("Run 'shellhost {} --help' for usage", subcmd);
+                    eprintln!("Run 'arcane {} --help' for usage", subcmd);
                 } else {
-                    eprintln!("Run 'shellhost --help' for usage");
+                    eprintln!("Run 'arcane --help' for usage");
                 }
                 std::process::exit(2);
             }
@@ -336,7 +336,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                         crate::logging::error(&err.message, Some(&err.context), Some(&err.detail));
                     }
                     if has_usage_err {
-                        eprintln!("Run 'shellhost build --help' for usage");
+                        eprintln!("Run 'arcane build --help' for usage");
                         std::process::exit(2);
                     } else {
                         std::process::exit(1);
@@ -362,7 +362,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                         crate::logging::error(&err.message, Some(&err.context), Some(&err.detail));
                     }
                     if has_usage_err {
-                        eprintln!("Run 'shellhost run --help' for usage");
+                        eprintln!("Run 'arcane run --help' for usage");
                         std::process::exit(2);
                     } else {
                         std::process::exit(1);

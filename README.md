@@ -1,19 +1,19 @@
-# shellhost
+# Arcane
 
 A zero-monolith Flutter shell host for Wayland written in Rust.
 
 ## CLI Reference
 
 ```
-zero-monolith Flutter shell host for Wayland
+Zero-monolith Flutter shell host for Wayland
 
-Usage: shellhost [COMMAND]
+Usage: arcane [COMMAND]
 
 Commands:
   build   build an AOT bundle from a Flutter project directory
   reload  reload the running instance (jit hot-reloads, aot restarts)
   run     run a Flutter shell application
-  stop    stop the running shellhost instance
+  stop    stop the running Arcane instance
 
 Options:
       --help     print help
@@ -32,13 +32,13 @@ Exit codes:
 
 ### Commands
 
-#### `shellhost build <project-dir> <output-dir> [OPTIONS]`
-Build an AOT bundle from a Flutter project directory. The output directory must be missing, empty, or a previous shellhost bundle (which is replaced).
+#### `arcane build <project-dir> <output-dir> [OPTIONS]`
+Build an AOT bundle from a Flutter project directory. The output directory must be missing, empty, or a previous Arcane bundle (which is replaced).
 
 ```
 Arguments:
   <PROJECT_DIR>  Flutter project directory
-  <OUTPUT_DIR>   the output directory must be missing, empty, or a previous shellhost bundle (which is replaced)
+  <OUTPUT_DIR>   the output directory must be missing, empty, or a previous Arcane bundle (which is replaced)
 
 Options:
       --debug    enable debug logging (TRACE)
@@ -46,7 +46,7 @@ Options:
       --verbose  enable verbose logging (DEBUG)
 ```
 
-#### `shellhost reload`
+#### `arcane reload`
 Reload the running instance (jit hot-reloads, aot restarts).
 
 ```
@@ -54,7 +54,7 @@ Options:
       --help  print help
 ```
 
-#### `shellhost run <path> [OPTIONS]`
+#### `arcane run <path> [OPTIONS]`
 Run a Flutter shell application.
 
 ```
@@ -70,8 +70,8 @@ Options:
       --watch                reload automatically when Dart files change (jit only)
 ```
 
-#### `shellhost stop`
-Stop the running shellhost instance.
+#### `arcane stop`
+Stop the running Arcane instance.
 
 ```
 Options:
@@ -83,14 +83,14 @@ Options:
 ## Engine Runtime Modes & Limitations
 
 ### JIT Mode (Development)
-- Default runtime mode when running a Flutter project directory (`shellhost run <project>`).
-- Fully functional with Dart VM service, hot reload (`shellhost reload`), and file watching (`--watch`).
+- Default runtime mode when running a Flutter project directory (`arcane run <project>`).
+- Fully functional with Dart VM service, hot reload (`arcane reload`), and file watching (`--watch`).
 - Engine flags bind the VM service to loopback with authentication codes enabled.
 
 ### AOT Mode (Release)
-- `shellhost build <project> <output>` compiles self-contained AOT release bundles containing `manifest.json`, `app.so`, `flutter_assets`, and `icudtl.dat`.
+- `arcane build <project> <output>` compiles self-contained AOT release bundles containing `manifest.json`, `app.so`, `flutter_assets`, and `icudtl.dat`.
 - **Runtime limitation:** Upstream Google prebuilt Flutter embedders (`linux-x64-embedder.zip` on Google Cloud Storage) are compiled exclusively in JIT / debug mode. Google's release CI for Linux desktop only publishes the GTK desktop runner (`linux-x64-flutter-gtk.zip`), not the standalone release embedder.
-- Because the pinned engine downloaded by `build.rs` is JIT-only, running an AOT bundle (`shellhost run <bundle>` or `shellhost run <bundle> --mode aot`) will fail before starting the engine with:
+- Because the pinned engine downloaded by `build.rs` is JIT-only, running an AOT bundle (`arcane run <bundle>` or `arcane run <bundle> --mode aot`) will fail before starting the engine with:
   ```
   [ERROR] AOT mode is not supported by the installed Flutter engine (engine): expected release engine at <repo>/.engine/release/libflutter_engine.so
   ```
@@ -108,8 +108,8 @@ cargo clippy -- -D warnings
 cargo test
 
 # Dart package unit tests
-cd packages/shellhost && flutter test && cd ../..
+cd packages/arcane && flutter test && cd ../..
 
 # Flutter analyzer
-flutter analyze packages/shellhost examples/spike
+flutter analyze packages/arcane examples/spike
 ```

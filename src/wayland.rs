@@ -433,7 +433,7 @@ impl WaylandState {
             return;
         }
 
-        if channel != "shellhost" {
+        if channel != "arcane" {
             if let Some(engine) = &self.engine
                 && !response_handle.is_null()
             {
@@ -449,7 +449,7 @@ impl WaylandState {
                 crate::logging::error(
                     "Failed to decode method call",
                     Some("bridge"),
-                    Some(&format!("channel: shellhost, error: {}", e)),
+                    Some(&format!("channel: arcane, error: {}", e)),
                 );
                 return;
             }
@@ -506,7 +506,7 @@ impl WaylandState {
             }
             other => {
                 crate::logging::warn(
-                    "Ignored unknown method on shellhost channel",
+                    "Ignored unknown method on arcane channel",
                     Some("bridge"),
                     Some(other),
                 );
@@ -1339,7 +1339,7 @@ impl WaylandState {
                     .collect(),
             );
             let encoded = StandardMethodCodec::encode_method_call("clipboardChanged", &list);
-            engine.send_platform_message("shellhost", &encoded);
+            engine.send_platform_message("arcane", &encoded);
         }
     }
 
@@ -1584,7 +1584,7 @@ impl WaylandState {
                 "foreignToplevelUpdated",
                 &snapshot.to_value(),
             );
-            engine.send_platform_message("shellhost", &encoded);
+            engine.send_platform_message("arcane", &encoded);
         }
     }
 
@@ -1596,7 +1596,7 @@ impl WaylandState {
             )];
             let encoded =
                 StandardMethodCodec::encode_method_call("foreignToplevelClosed", &Value::Map(map));
-            engine.send_platform_message("shellhost", &encoded);
+            engine.send_platform_message("arcane", &encoded);
         }
     }
 
@@ -1838,7 +1838,7 @@ impl WaylandState {
         let namespace = args
             .get_map_value("namespace")
             .and_then(|v| v.as_str())
-            .unwrap_or("shellhost-layer");
+            .unwrap_or("arcane-layer");
         let layer_idx = args
             .get_map_value("layer")
             .and_then(|v| v.as_i64())
@@ -2269,11 +2269,11 @@ impl WaylandState {
         let title = args
             .get_map_value("title")
             .and_then(|v| v.as_str())
-            .unwrap_or("shellhost-window");
+            .unwrap_or("arcane-window");
         let app_id = args
             .get_map_value("appId")
             .and_then(|v| v.as_str())
-            .unwrap_or("shellhost-window");
+            .unwrap_or("arcane-window");
         let width = args
             .get_map_value("width")
             .and_then(|v| v.as_f64())
@@ -2817,7 +2817,7 @@ impl WaylandState {
         if let Some(engine) = &self.engine {
             let outputs = collect_outputs(&self.output_state);
             let encoded = StandardMethodCodec::encode_method_call("outputsChanged", &outputs);
-            engine.send_platform_message("shellhost", &encoded);
+            engine.send_platform_message("arcane", &encoded);
         }
     }
 }
@@ -3502,7 +3502,7 @@ impl WindowHandler for WaylandState {
                     "windowCloseRequested",
                     &Value::Int(view_id),
                 );
-                engine.send_platform_message("shellhost", &encoded);
+                engine.send_platform_message("arcane", &encoded);
             }
         }
     }
@@ -3726,7 +3726,7 @@ impl PopupHandler for WaylandState {
                     "windowCloseRequested",
                     &Value::Int(view_id),
                 );
-                engine.send_platform_message("shellhost", &encoded);
+                engine.send_platform_message("arcane", &encoded);
             }
         }
     }
@@ -4167,7 +4167,7 @@ impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
                 if let Some(engine) = &state.engine {
                     let encoded =
                         StandardMethodCodec::encode_method_call("sessionLocked", &Value::Null);
-                    engine.send_platform_message("shellhost", &encoded);
+                    engine.send_platform_message("arcane", &encoded);
                 }
             }
             ext_session_lock_v1::Event::Finished => {
@@ -4192,7 +4192,7 @@ impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
                         "sessionLockFinished",
                         &Value::Null,
                     );
-                    engine.send_platform_message("shellhost", &encoded);
+                    engine.send_platform_message("arcane", &encoded);
                 }
             }
             _ => {}

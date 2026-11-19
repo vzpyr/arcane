@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:shellhost/shellhost.dart';
+import 'package:arcane/arcane.dart';
 import '../theme/shell_theme.dart';
 
 class WindowFrame extends StatefulWidget {

@@ -14,7 +14,7 @@ class SidePanelSurface extends StatefulWidget {
 class _SidePanelSurfaceState extends State<SidePanelSurface> {
   final TextEditingController _notesController = TextEditingController(
     text:
-        '• Shellhost multi-view Wayland embedder running smoothly\n• Verified click-through and input regions\n• Single VM driving multiple native surfaces',
+        '• Arcane multi-view Wayland embedder running smoothly\n• Verified click-through and input regions\n• Single VM driving multiple native surfaces',
   );
 
   @override

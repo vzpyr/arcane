@@ -69,7 +69,7 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
     _AppItem(
       id: 'monitor',
       title: 'System Monitor',
-      command: 'shellhost monitor',
+      command: 'arcane monitor',
       description: 'Live hardware diagnostics and task manager',
       category: 'System',
       icon: Icons.monitor_heart,
@@ -78,8 +78,8 @@ class _LauncherSurfaceState extends State<LauncherSurface> {
     _AppItem(
       id: 'settings',
       title: 'System Settings',
-      command: 'shellhost settings',
-      description: 'Shellhost appearance, displays & audio',
+      command: 'arcane settings',
+      description: 'Arcane appearance, displays & audio',
       category: 'System',
       icon: Icons.settings,
       iconColor: ShellTheme.accentSecondary,

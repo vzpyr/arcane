@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'package:flutter/material.dart';
-import 'package:shellhost/shellhost.dart';
+import 'package:arcane/arcane.dart';
 
 enum ShellPopupType {
   none,
@@ -436,7 +436,7 @@ class ShellState extends ChangeNotifier {
       id: '1',
       title: 'Flutter Engine Ready',
       message: 'Single VM multi-view embedder running with 0 warnings.',
-      appName: 'shellhost',
+      appName: 'Arcane',
       icon: Icons.rocket_launch,
       iconColor: const Color(0xFF89B4FA),
     ),

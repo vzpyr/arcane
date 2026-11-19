@@ -7,7 +7,7 @@ class ShellBridge {
   static final ShellBridge instance = ShellBridge._();
 
   final MethodChannel _channel = const MethodChannel(
-    'shellhost',
+    'arcane',
     StandardMethodCodec(),
   );
 
