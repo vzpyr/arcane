@@ -115,7 +115,12 @@ pub fn validate_input_dir(path: &Path, context: &str) -> Result<PathBuf, Validat
 
 /// Validates an output directory path for the build command.
 /// The output directory must be missing, empty, or a previous shellhost bundle.
-pub fn validate_output_dir(path: &Path, context: &str) -> Result<PathBuf, ValidationError> {
+/// It must not equal or be an ancestor of the Flutter project directory.
+pub fn validate_output_dir(
+    path: &Path,
+    context: &str,
+    project_dir: Option<&Path>,
+) -> Result<PathBuf, ValidationError> {
     let path_str = path.display().to_string();
 
     if path.as_os_str().is_empty() {
@@ -153,6 +158,29 @@ pub fn validate_output_dir(path: &Path, context: &str) -> Result<PathBuf, Valida
                 ));
             }
         };
+
+        if let Some(proj) = project_dir {
+            if canonical == proj {
+                return Err(ValidationError::new(
+                    "Path validation failed",
+                    context,
+                    format!(
+                        "{}: output directory cannot be the project directory",
+                        canonical.display()
+                    ),
+                ));
+            }
+            if proj.starts_with(&canonical) {
+                return Err(ValidationError::new(
+                    "Path validation failed",
+                    context,
+                    format!(
+                        "{}: output directory cannot be an ancestor of the project directory",
+                        canonical.display()
+                    ),
+                ));
+            }
+        }
 
         // Check writable and traversable
         let cstr = match CString::new(canonical.as_os_str().as_bytes()) {
@@ -248,7 +276,32 @@ pub fn validate_output_dir(path: &Path, context: &str) -> Result<PathBuf, Valida
 
         // Return canonicalized parent joined with remaining components
         let relative = path.strip_prefix(existing_ancestor).unwrap_or(path);
-        Ok(canonical_ancestor.join(relative))
+        let result = canonical_ancestor.join(relative);
+
+        if let Some(proj) = project_dir {
+            if result == proj {
+                return Err(ValidationError::new(
+                    "Path validation failed",
+                    context,
+                    format!(
+                        "{}: output directory cannot be the project directory",
+                        result.display()
+                    ),
+                ));
+            }
+            if proj.starts_with(&result) {
+                return Err(ValidationError::new(
+                    "Path validation failed",
+                    context,
+                    format!(
+                        "{}: output directory cannot be an ancestor of the project directory",
+                        result.display()
+                    ),
+                ));
+            }
+        }
+
+        Ok(result)
     }
 }
 
@@ -509,8 +562,9 @@ pub fn validate_build(args: &BuildArgs) -> Result<ValidatedBuildArgs, Vec<Valida
     let mut errors = Vec::new();
 
     // 1. Validate project directory
-    let canonical_project = match validate_input_dir(&args.project_dir, "project_dir") {
-        Ok(p) => {
+    let raw_canonical_project = validate_input_dir(&args.project_dir, "project_dir");
+    let canonical_project = match raw_canonical_project {
+        Ok(ref p) => {
             let pubspec = p.join("pubspec.yaml");
             if !pubspec.exists() {
                 errors.push(ValidationError::new(
@@ -520,17 +574,26 @@ pub fn validate_build(args: &BuildArgs) -> Result<ValidatedBuildArgs, Vec<Valida
                 ));
                 None
             } else {
-                Some(p)
+                Some(p.clone())
             }
         }
-        Err(e) => {
-            errors.push(e);
+        Err(ref e) => {
+            errors.push(e.clone());
             None
         }
     };
 
+    let proj_for_out_check = match &raw_canonical_project {
+        Ok(p) => Some(p.as_path()),
+        Err(_) => None,
+    };
+
     // 2. Validate output directory
-    let canonical_output = match validate_output_dir(&args.output_dir, "output_dir") {
+    let canonical_output = match validate_output_dir(
+        &args.output_dir,
+        "output_dir",
+        proj_for_out_check,
+    ) {
         Ok(p) => Some(p),
         Err(e) => {
             errors.push(e);
@@ -605,31 +668,31 @@ mod tests {
 
         // 1. Missing directory whose parent exists is OK
         let missing = temp.join("sub_missing");
-        assert!(validate_output_dir(&missing, "test").is_ok());
+        assert!(validate_output_dir(&missing, "test", None).is_ok());
 
         // 2. Empty directory is OK
         let empty = temp.join("empty_dir");
         fs::create_dir_all(&empty).unwrap();
-        assert!(validate_output_dir(&empty, "test").is_ok());
+        assert!(validate_output_dir(&empty, "test", None).is_ok());
 
         // 3. Non-empty directory without manifest is rejected
         let non_bundle = temp.join("non_bundle");
         fs::create_dir_all(&non_bundle).unwrap();
         fs::write(non_bundle.join("random.txt"), "hello").unwrap();
-        assert!(validate_output_dir(&non_bundle, "test").is_err());
+        assert!(validate_output_dir(&non_bundle, "test", None).is_err());
 
         // 4. Non-empty directory with valid manifest.json (format: 1, correct engine) is OK
         let bundle = temp.join("bundle");
         fs::create_dir_all(&bundle).unwrap();
         let manifest = crate::manifest::BundleManifest::for_pinned_engine();
         manifest.write_to_dir(&bundle).unwrap();
-        assert!(validate_output_dir(&bundle, "test").is_ok());
+        assert!(validate_output_dir(&bundle, "test", None).is_ok());
 
         // 5. Non-empty directory with invalid manifest format is rejected
         let bad_bundle = temp.join("bad_bundle");
         fs::create_dir_all(&bad_bundle).unwrap();
         fs::write(bad_bundle.join("manifest.json"), r#"{"format": 2}"#).unwrap();
-        assert!(validate_output_dir(&bad_bundle, "test").is_err());
+        assert!(validate_output_dir(&bad_bundle, "test", None).is_err());
 
         fs::remove_dir_all(&temp).ok();
     }
@@ -750,6 +813,96 @@ mod tests {
         };
         let errs = validate_run(&run_missing).err().unwrap();
         assert!(!errs.iter().any(|e| e.is_usage_error));
+
+        fs::remove_dir_all(&temp).ok();
+    }
+
+    #[test]
+    fn test_build_output_dir_equals_project_refused() {
+        let temp = std::env::temp_dir().join("test_shellhost_build_out_equals");
+        fs::create_dir_all(&temp).unwrap();
+        fs::write(temp.join("pubspec.yaml"), "name: test_proj\n").unwrap();
+        // Even if it contains a valid manifest:
+        let manifest = crate::manifest::BundleManifest::for_pinned_engine();
+        manifest.write_to_dir(&temp).unwrap();
+
+        let build_args = BuildArgs {
+            help: None,
+            project_dir: temp.clone(),
+            output_dir: temp.clone(),
+            verbose: false,
+            debug: false,
+        };
+
+        let res = validate_build(&build_args);
+        assert!(res.is_err());
+        let errs = res.err().unwrap();
+        assert!(
+            errs.iter().any(|e| e.context == "output_dir"
+                && e.detail.contains("cannot be the project directory")),
+            "expected output_dir error, got {:?}",
+            errs
+        );
+
+        fs::remove_dir_all(&temp).ok();
+    }
+
+    #[test]
+    fn test_build_output_dir_ancestor_of_project_refused() {
+        let temp = std::env::temp_dir().join("test_shellhost_build_out_ancestor");
+        let sub_proj = temp.join("sub_proj");
+        fs::create_dir_all(&sub_proj).unwrap();
+        fs::write(sub_proj.join("pubspec.yaml"), "name: sub_proj\n").unwrap();
+        // Even if ancestor contains a valid manifest:
+        let manifest = crate::manifest::BundleManifest::for_pinned_engine();
+        manifest.write_to_dir(&temp).unwrap();
+
+        let build_args = BuildArgs {
+            help: None,
+            project_dir: sub_proj,
+            output_dir: temp.clone(),
+            verbose: false,
+            debug: false,
+        };
+
+        let res = validate_build(&build_args);
+        assert!(res.is_err());
+        let errs = res.err().unwrap();
+        assert!(
+            errs.iter().any(|e| e.context == "output_dir"
+                && e.detail.contains("cannot be an ancestor of the project directory")),
+            "expected ancestor error, got {:?}",
+            errs
+        );
+
+        fs::remove_dir_all(&temp).ok();
+    }
+
+    #[test]
+    fn test_build_output_dir_inside_project_allowed() {
+        let temp = std::env::temp_dir().join("test_shellhost_build_out_inside");
+        fs::create_dir_all(&temp).unwrap();
+        fs::write(temp.join("pubspec.yaml"), "name: test_inside\n").unwrap();
+        let inside_out = temp.join("dist");
+
+        let build_args = BuildArgs {
+            help: None,
+            project_dir: temp.clone(),
+            output_dir: inside_out,
+            verbose: false,
+            debug: false,
+        };
+
+        let res = validate_build(&build_args);
+        // SDK and engine verification might pass or fail depending on env,
+        // but output_dir validation itself MUST NOT fail.
+        if let Err(errs) = res {
+            assert!(
+                !errs.iter().any(|e| e.context == "output_dir"),
+                "unexpected output_dir error: {:?}",
+                errs
+            );
+        }
 
         fs::remove_dir_all(&temp).ok();
     }
