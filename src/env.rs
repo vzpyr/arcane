@@ -43,50 +43,43 @@ pub fn get_xdg_runtime_dir() -> Option<String> {
     get_var("XDG_RUNTIME_DIR")
 }
 
-pub const PINNED_ENGINE_REVISION: &str = env!("SHELLHOST_PINNED_ENGINE_REVISION");
-
-pub const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-pub const COMPILED_ENGINE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.engine");
-
-pub fn get_release_engine_dir() -> PathBuf {
-    Path::new(COMPILED_ENGINE_DIR).join("release")
+#[derive(serde::Deserialize)]
+struct EngineConfig {
+    engine_hash: String,
 }
 
-pub fn get_release_engine_path() -> PathBuf {
-    get_release_engine_dir().join("libflutter_engine.so")
+pub fn pinned_engine_revision() -> &'static str {
+    static REVISION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    REVISION.get_or_init(|| {
+        let json_str = include_str!("../engine.json");
+        let config: EngineConfig = serde_json::from_str(json_str).expect("Invalid engine.json");
+        config.engine_hash
+    })
 }
 
-pub fn is_aot_supported() -> bool {
-    get_release_engine_path().exists()
+pub fn find_engine_dir() -> Result<PathBuf, String> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+        && parent.join("libflutter_engine.so").exists()
+        && parent.join("icudtl.dat").exists()
+    {
+        return Ok(parent.to_path_buf());
+    }
+    let local_engine = Path::new(".engine");
+    if local_engine.join("libflutter_engine.so").exists()
+        && local_engine.join("icudtl.dat").exists()
+    {
+        return Ok(local_engine.to_path_buf());
+    }
+    Err("Flutter engine artifacts (libflutter_engine.so, icudtl.dat) missing".to_string())
 }
 
 pub fn verify_engine_artifacts() -> Result<PathBuf, String> {
-    let engine_path = Path::new(COMPILED_ENGINE_DIR);
-    if !engine_path.exists() {
-        return Err(format!(
-            "Engine artifacts directory does not exist at expected location: {}",
-            engine_path.display()
-        ));
-    }
+    find_engine_dir()
+}
 
-    let lib_path = engine_path.join("libflutter_engine.so");
-    if !lib_path.exists() {
-        return Err(format!(
-            "Engine library (libflutter_engine.so) missing at expected location: {}",
-            lib_path.display()
-        ));
-    }
-
-    let icu_path = engine_path.join("icudtl.dat");
-    if !icu_path.exists() {
-        return Err(format!(
-            "Engine ICU data (icudtl.dat) missing at expected location: {}",
-            icu_path.display()
-        ));
-    }
-
-    Ok(engine_path.to_path_buf())
+pub fn is_aot_supported() -> bool {
+    verify_engine_artifacts().is_ok()
 }
 
 #[allow(non_upper_case_globals)]

@@ -166,14 +166,11 @@ pub fn trigger_aot_reload(
     crate::logging::info("Reload started", Some("instance"), None);
 
     if !crate::env::is_aot_supported() {
-        let err = format!(
-            "expected release engine at {}",
-            crate::env::get_release_engine_path().display()
-        );
+        let err = "Flutter engine artifacts missing";
         crate::logging::error(
             "AOT mode is not supported by the installed Flutter engine",
             Some("engine"),
-            Some(&err),
+            Some(err),
         );
         return Err(format!(
             "AOT mode is not supported by the installed Flutter engine: {}",

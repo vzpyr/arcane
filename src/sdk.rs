@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::env::{PINNED_ENGINE_REVISION, get_path};
+use crate::env::{get_path, pinned_engine_revision};
 
 #[derive(Debug, Clone)]
 pub struct SdkInfo {
@@ -97,10 +97,11 @@ pub fn resolve_and_verify_sdk() -> Result<SdkInfo, String> {
     let sdk_root = derive_sdk_root(&flutter_bin)?;
     let engine_revision = get_sdk_engine_revision(&flutter_bin, &sdk_root)?;
 
-    if engine_revision != PINNED_ENGINE_REVISION {
+    let pinned = pinned_engine_revision();
+    if engine_revision != pinned {
         return Err(format!(
             "Flutter SDK engine revision mismatch: expected '{}', found '{}' at {}",
-            PINNED_ENGINE_REVISION,
+            pinned,
             engine_revision,
             sdk_root.display()
         ));

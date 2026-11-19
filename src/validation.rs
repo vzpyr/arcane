@@ -499,10 +499,7 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
         errors.push(ValidationError::new(
             "AOT mode is not supported by the installed Flutter engine",
             "engine",
-            format!(
-                "expected release engine at {}",
-                crate::env::get_release_engine_path().display()
-            ),
+            "Flutter engine artifacts missing",
         ));
         return Err(errors);
     }

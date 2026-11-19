@@ -8,7 +8,7 @@ use crate::render::RendererType;
 #[command(
     name = "shellhost",
     about = "zero-monolith Flutter shell host for Wayland",
-    version = crate::env::CARGO_PKG_VERSION,
+    version = env!("CARGO_PKG_VERSION"),
     disable_help_flag = true,
     disable_version_flag = true,
     disable_help_subcommand = true,

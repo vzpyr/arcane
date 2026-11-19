@@ -98,14 +98,26 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", engine_dir.display());
     println!("cargo:rustc-link-lib=dylib=flutter_engine");
-    println!(
-        "cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN,-rpath,{}",
-        engine_dir.display()
-    );
-    println!(
-        "cargo:rustc-env=SHELLHOST_PINNED_ENGINE_REVISION={}",
-        config.engine_hash
-    );
+    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
     println!("cargo:rerun-if-changed=engine.json");
     println!("cargo:rerun-if-changed={}", header_path.display());
+
+    if let Some(target_dir) = out_dir.ancestors().nth(3) {
+        let src_engine = engine_dir.join("libflutter_engine.so");
+        let src_icu = engine_dir.join("icudtl.dat");
+        if src_engine.exists() {
+            let _ = fs::copy(&src_engine, target_dir.join("libflutter_engine.so"));
+            let deps_dir = target_dir.join("deps");
+            if deps_dir.is_dir() {
+                let _ = fs::copy(&src_engine, deps_dir.join("libflutter_engine.so"));
+            }
+        }
+        if src_icu.exists() {
+            let _ = fs::copy(&src_icu, target_dir.join("icudtl.dat"));
+            let deps_dir = target_dir.join("deps");
+            if deps_dir.is_dir() {
+                let _ = fs::copy(&src_icu, deps_dir.join("icudtl.dat"));
+            }
+        }
+    }
 }

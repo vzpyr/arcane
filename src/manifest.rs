@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-use crate::env::PINNED_ENGINE_REVISION;
+use crate::env::pinned_engine_revision;
 
 pub const MANIFEST_FILENAME: &str = "manifest.json";
 pub const MANIFEST_FORMAT_VERSION: u32 = 1;
@@ -22,7 +22,7 @@ impl BundleManifest {
     }
 
     pub fn for_pinned_engine() -> Self {
-        Self::new(PINNED_ENGINE_REVISION)
+        Self::new(pinned_engine_revision())
     }
 
     pub fn read_and_validate(bundle_dir: &Path) -> Result<Self, String> {
@@ -49,12 +49,13 @@ impl BundleManifest {
             ));
         }
 
-        if manifest.engine != PINNED_ENGINE_REVISION {
+        let pinned = pinned_engine_revision();
+        if manifest.engine != pinned {
             return Err(format!(
                 "Engine revision mismatch in {}: bundle built for {}, host requires {}",
                 path.display(),
                 manifest.engine,
-                PINNED_ENGINE_REVISION
+                pinned
             ));
         }
 
