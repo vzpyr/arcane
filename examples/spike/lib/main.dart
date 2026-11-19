@@ -69,7 +69,7 @@ class ShowcaseShellApp extends StatelessWidget {
                   layer: WlLayer.overlay,
                   anchor: WlEdges.all(),
                   size: Size(0, 0),
-                  exclusiveZone: 0,
+                  exclusiveZone: -1,
                   keyboardInteractivity: WlKeyboardInteractivity.onDemand,
                   captureAllInput: true,
                   child: LauncherSurface(),

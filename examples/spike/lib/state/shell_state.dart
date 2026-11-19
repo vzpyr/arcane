@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:shellhost/shellhost.dart';
 
 enum ShellPopupType {
   none,
@@ -286,6 +287,14 @@ class ShellState extends ChangeNotifier {
 
   void setBrightness(double val) {
     brightness = val.clamp(0.0, 100.0);
+    notifyListeners();
+  }
+
+  double scrollMultiplier = 2.5;
+
+  void setScrollMultiplier(double val) {
+    scrollMultiplier = val.clamp(0.5, 10.0);
+    ShellBridge.instance.setScrollSpeedMultiplier(scrollMultiplier);
     notifyListeners();
   }
 

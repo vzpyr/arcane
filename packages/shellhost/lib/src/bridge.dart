@@ -309,4 +309,10 @@ class ShellBridge {
       'height': rect.height,
     });
   }
+
+  Future<void> setScrollSpeedMultiplier(double multiplier) async {
+    await _channel.invokeMethod('setScrollSpeedMultiplier', {
+      'multiplier': multiplier,
+    });
+  }
 }

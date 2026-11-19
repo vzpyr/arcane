@@ -375,6 +375,83 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
             ],
           ),
         ),
+        const SizedBox(height: 16),
+        GlassCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.mouse_outlined,
+                      size: 18, color: ShellTheme.accent),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Text(
+                              'Pointer Scroll Speed',
+                              style: TextStyle(
+                                  color: ShellTheme.textPrimary,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: ShellTheme.accent.withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '${state.scrollMultiplier.toStringAsFixed(1)}x',
+                                style: TextStyle(
+                                    color: ShellTheme.accent,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        const Text(
+                          'Adjusts wheel detent and touchpad scroll step multiplier across all surfaces',
+                          style: TextStyle(
+                              color: ShellTheme.textMuted, fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  const Text('Slow',
+                      style:
+                          TextStyle(color: ShellTheme.textMuted, fontSize: 10)),
+                  Expanded(
+                    child: Slider(
+                      value: state.scrollMultiplier,
+                      min: 0.5,
+                      max: 6.0,
+                      divisions: 55,
+                      activeColor: ShellTheme.accent,
+                      inactiveColor: ShellTheme.border,
+                      onChanged: state.setScrollMultiplier,
+                    ),
+                  ),
+                  const Text('Fast',
+                      style:
+                          TextStyle(color: ShellTheme.textMuted, fontSize: 10)),
+                ],
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }

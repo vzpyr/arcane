@@ -15,172 +15,177 @@ class QuickSettingsPopup extends StatelessWidget {
       builder: (context, _) {
         final state = ShellState.instance;
 
-        return Container(
-          width: 340,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: ShellTheme.bgDark.withValues(alpha: 0.95),
-            borderRadius: ShellTheme.radiusLg,
-            border: Border.all(color: ShellTheme.borderLight, width: 1.2),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0xAA000000),
-                blurRadius: 24,
-                offset: Offset(0, 8),
-              ),
-              BoxShadow(
-                color: Color(0x2289B4FA),
-                blurRadius: 16,
-                offset: Offset(0, 0),
-              ),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.tune, size: 16, color: ShellTheme.accent),
-                  const SizedBox(width: 8),
-                  const Text(
-                    'Control Center',
-                    style: TextStyle(
-                      color: ShellTheme.textPrimary,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 16),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(),
-                    color: ShellTheme.textMuted,
-                    onPressed: onClose,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildToggleTile(
-                      icon: Icons.wifi,
-                      title: 'Wi-Fi',
-                      subtitle:
-                          state.isWifiEnabled ? state.wifiSsid : 'Disabled',
-                      isActive: state.isWifiEnabled,
-                      activeColor: ShellTheme.accent,
-                      onTap: state.toggleWifi,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _buildToggleTile(
-                      icon: Icons.bluetooth,
-                      title: 'Bluetooth',
-                      subtitle: state.isBluetoothEnabled
-                          ? state.bluetoothDevice
-                          : 'Off',
-                      isActive: state.isBluetoothEnabled,
-                      activeColor: ShellTheme.accentSecondary,
-                      onTap: state.toggleBluetooth,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildToggleTile(
-                      icon: Icons.do_not_disturb_on,
-                      title: 'Do Not Disturb',
-                      subtitle: state.isDndEnabled ? 'Active' : 'Off',
-                      isActive: state.isDndEnabled,
-                      activeColor: ShellTheme.accentPeach,
-                      onTap: state.toggleDnd,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _buildToggleTile(
-                      icon: Icons.nightlight_round,
-                      title: 'Night Light',
-                      subtitle: state.isNightLightEnabled
-                          ? '${state.nightLightWarmth.toInt()}%'
-                          : 'Off',
-                      isActive: state.isNightLightEnabled,
-                      activeColor: ShellTheme.accentYellow,
-                      onTap: state.toggleNightLight,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              _buildSliderRow(
-                icon: Icons.brightness_6,
-                label: 'Display',
-                value: state.brightness,
-                onChanged: state.setBrightness,
-                color: ShellTheme.accentYellow,
-              ),
-              const SizedBox(height: 12),
-              _buildSliderRow(
-                icon: state.volume > 0 ? Icons.volume_up : Icons.volume_off,
-                label: 'Volume',
-                value: state.volume,
-                onChanged: state.setVolume,
-                color: ShellTheme.accent,
-              ),
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: ShellTheme.bgSurface,
-                  borderRadius: ShellTheme.radiusMd,
-                  border: Border.all(color: ShellTheme.border, width: 0.8),
+        return Material(
+          type: MaterialType.transparency,
+          child: Container(
+            width: 340,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: ShellTheme.bgDark.withValues(alpha: 0.95),
+              borderRadius: ShellTheme.radiusLg,
+              border: Border.all(color: ShellTheme.borderLight, width: 1.2),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0xAA000000),
+                  blurRadius: 24,
+                  offset: Offset(0, 8),
                 ),
-                child: Row(
-                  children: [
-                    _buildProfilePill(
-                      label: 'Power Saver',
-                      icon: Icons.eco,
-                      isSelected: state.powerProfile == 'Power Saver',
-                      color: ShellTheme.accentMint,
-                      onTap: () => state.setPowerProfile('Power Saver'),
-                    ),
-                    _buildProfilePill(
-                      label: 'Balanced',
-                      icon: Icons.balance,
-                      isSelected: state.powerProfile == 'Balanced',
-                      color: ShellTheme.accent,
-                      onTap: () => state.setPowerProfile('Balanced'),
-                    ),
-                    _buildProfilePill(
-                      label: 'Performance',
-                      icon: Icons.bolt,
-                      isSelected: state.powerProfile == 'Performance',
-                      color: ShellTheme.accentPink,
-                      onTap: () => state.setPowerProfile('Performance'),
-                    ),
-                  ],
+                BoxShadow(
+                  color: Color(0x2289B4FA),
+                  blurRadius: 16,
+                  offset: Offset(0, 0),
                 ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              ],
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _buildPowerButton(Icons.lock_outline, 'Lock', () {}),
-                  _buildPowerButton(Icons.bedtime_outlined, 'Sleep', () {}),
-                  _buildPowerButton(Icons.restart_alt, 'Restart', () {}),
-                  _buildPowerButton(
-                      Icons.power_settings_new, 'Shut Down', () {},
-                      isDanger: true),
+                  Row(
+                    children: [
+                      Icon(Icons.tune, size: 16, color: ShellTheme.accent),
+                      const SizedBox(width: 8),
+                      const Text(
+                        'Control Center',
+                        style: TextStyle(
+                          color: ShellTheme.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.close, size: 16),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        color: ShellTheme.textMuted,
+                        onPressed: onClose,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _buildToggleTile(
+                          icon: Icons.wifi,
+                          title: 'Wi-Fi',
+                          subtitle:
+                              state.isWifiEnabled ? state.wifiSsid : 'Disabled',
+                          isActive: state.isWifiEnabled,
+                          activeColor: ShellTheme.accent,
+                          onTap: state.toggleWifi,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _buildToggleTile(
+                          icon: Icons.bluetooth,
+                          title: 'Bluetooth',
+                          subtitle: state.isBluetoothEnabled
+                              ? state.bluetoothDevice
+                              : 'Off',
+                          isActive: state.isBluetoothEnabled,
+                          activeColor: ShellTheme.accentSecondary,
+                          onTap: state.toggleBluetooth,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _buildToggleTile(
+                          icon: Icons.do_not_disturb_on,
+                          title: 'Do Not Disturb',
+                          subtitle: state.isDndEnabled ? 'Active' : 'Off',
+                          isActive: state.isDndEnabled,
+                          activeColor: ShellTheme.accentPeach,
+                          onTap: state.toggleDnd,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _buildToggleTile(
+                          icon: Icons.nightlight_round,
+                          title: 'Night Light',
+                          subtitle: state.isNightLightEnabled
+                              ? '${state.nightLightWarmth.toInt()}%'
+                              : 'Off',
+                          isActive: state.isNightLightEnabled,
+                          activeColor: ShellTheme.accentYellow,
+                          onTap: state.toggleNightLight,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  _buildSliderRow(
+                    icon: Icons.brightness_6,
+                    label: 'Display',
+                    value: state.brightness,
+                    onChanged: state.setBrightness,
+                    color: ShellTheme.accentYellow,
+                  ),
+                  const SizedBox(height: 12),
+                  _buildSliderRow(
+                    icon: state.volume > 0 ? Icons.volume_up : Icons.volume_off,
+                    label: 'Volume',
+                    value: state.volume,
+                    onChanged: state.setVolume,
+                    color: ShellTheme.accent,
+                  ),
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: ShellTheme.bgSurface,
+                      borderRadius: ShellTheme.radiusMd,
+                      border: Border.all(color: ShellTheme.border, width: 0.8),
+                    ),
+                    child: Row(
+                      children: [
+                        _buildProfilePill(
+                          label: 'Power Saver',
+                          icon: Icons.eco,
+                          isSelected: state.powerProfile == 'Power Saver',
+                          color: ShellTheme.accentMint,
+                          onTap: () => state.setPowerProfile('Power Saver'),
+                        ),
+                        _buildProfilePill(
+                          label: 'Balanced',
+                          icon: Icons.balance,
+                          isSelected: state.powerProfile == 'Balanced',
+                          color: ShellTheme.accent,
+                          onTap: () => state.setPowerProfile('Balanced'),
+                        ),
+                        _buildProfilePill(
+                          label: 'Performance',
+                          icon: Icons.bolt,
+                          isSelected: state.powerProfile == 'Performance',
+                          color: ShellTheme.accentPink,
+                          onTap: () => state.setPowerProfile('Performance'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      _buildPowerButton(Icons.lock_outline, 'Lock', () {}),
+                      _buildPowerButton(Icons.bedtime_outlined, 'Sleep', () {}),
+                      _buildPowerButton(Icons.restart_alt, 'Restart', () {}),
+                      _buildPowerButton(
+                          Icons.power_settings_new, 'Shut Down', () {},
+                          isDanger: true),
+                    ],
+                  ),
                 ],
               ),
-            ],
+            ),
           ),
         );
       },

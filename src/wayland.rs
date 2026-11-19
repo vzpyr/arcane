@@ -501,6 +501,9 @@ impl WaylandState {
             "foreignToplevelSetRectangle" => {
                 self.handle_foreign_toplevel_set_rectangle(call.args, response_handle)
             }
+            "setScrollSpeedMultiplier" | "setScrollMultiplier" => {
+                self.handle_set_scroll_speed_multiplier(call.args, response_handle)
+            }
             other => {
                 crate::logging::warn(
                     "Ignored unknown method on shellhost channel",
@@ -855,6 +858,27 @@ impl WaylandState {
             .unwrap_or("default");
         let shape = cursor_shape_name_to_shape(shape_name);
         self.apply_cursor_shape(shape);
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
+    fn handle_set_scroll_speed_multiplier(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let mult = if let Some(v) = args.as_f64() {
+            v
+        } else {
+            args.get_map_value("multiplier")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(2.5)
+        };
+        self.input_state.scroll_multiplier = mult.clamp(0.1, 20.0);
         if let Some(engine) = &self.engine
             && !response_handle.is_null()
         {
@@ -3204,8 +3228,8 @@ impl PointerHandler for WaylandState {
                             self.input_state.pointer_y,
                             self.input_state.buttons,
                             FlutterPointerSignalKind_kFlutterPointerSignalKindScroll,
-                            -horizontal.absolute,
-                            -vertical.absolute,
+                            horizontal.absolute * self.input_state.scroll_multiplier,
+                            vertical.absolute * self.input_state.scroll_multiplier,
                         );
                         engine.send_pointer_event(&scroll_event);
                     }

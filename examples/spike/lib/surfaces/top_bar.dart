@@ -236,14 +236,17 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
               anchorKey: _mediaKey,
               gravity: PopupGravity.bottom,
               anchor: PopupAnchor.bottomLeft,
-              size: const Size(320, 260),
+              size: const Size(320, 280),
               offset: const Offset(0, 8),
               grab: true,
               onDismissed: state.closePopup,
               child: MaterialApp(
                 debugShowCheckedModeBanner: false,
                 theme: ShellTheme.createTheme(),
-                home: MediaPopup(onClose: state.closePopup),
+                home: Scaffold(
+                  backgroundColor: Colors.transparent,
+                  body: MediaPopup(onClose: state.closePopup),
+                ),
               ),
             )
           : null,
@@ -331,14 +334,17 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
               anchorKey: _calendarKey,
               gravity: PopupGravity.bottom,
               anchor: PopupAnchor.bottomLeft,
-              size: const Size(360, 420),
+              size: const Size(360, 490),
               offset: const Offset(0, 8),
               grab: true,
               onDismissed: state.closePopup,
               child: MaterialApp(
                 debugShowCheckedModeBanner: false,
                 theme: ShellTheme.createTheme(),
-                home: CalendarPopup(onClose: state.closePopup),
+                home: Scaffold(
+                  backgroundColor: Colors.transparent,
+                  body: CalendarPopup(onClose: state.closePopup),
+                ),
               ),
             )
           : null,
@@ -498,14 +504,17 @@ class _TopBarSurfaceState extends State<TopBarSurface> {
               anchorKey: _quickSettingsKey,
               gravity: PopupGravity.bottom,
               anchor: PopupAnchor.bottomLeft,
-              size: const Size(340, 360),
+              size: const Size(340, 430),
               offset: const Offset(-200, 8),
               grab: true,
               onDismissed: state.closePopup,
               child: MaterialApp(
                 debugShowCheckedModeBanner: false,
                 theme: ShellTheme.createTheme(),
-                home: QuickSettingsPopup(onClose: state.closePopup),
+                home: Scaffold(
+                  backgroundColor: Colors.transparent,
+                  body: QuickSettingsPopup(onClose: state.closePopup),
+                ),
               ),
             )
           : null,

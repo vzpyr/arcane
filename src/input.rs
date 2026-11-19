@@ -263,13 +263,26 @@ pub fn xkb_to_logical_key(keysym: u32) -> u64 {
     }
 }
 
-#[derive(Default)]
 pub struct InputState {
     pub current_view_id: Option<i64>,
     pub keyboard_focused_view_id: Option<i64>,
     pub pointer_x: f64,
     pub pointer_y: f64,
     pub buttons: i64,
+    pub scroll_multiplier: f64,
+}
+
+impl Default for InputState {
+    fn default() -> Self {
+        Self {
+            current_view_id: None,
+            keyboard_focused_view_id: None,
+            pointer_x: 0.0,
+            pointer_y: 0.0,
+            buttons: 0,
+            scroll_multiplier: 2.5,
+        }
+    }
 }
 
 impl InputState {
