@@ -348,8 +348,7 @@ fn run_command(command: Commands) -> Result<(), String> {
         }
 
         Commands::Reload(_) => {
-            let display =
-                crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            let display = crate::ipc::resolve_display(None);
             crate::ipc::client_reload(&display)
         }
 
@@ -957,14 +956,12 @@ fn run_command(command: Commands) -> Result<(), String> {
         }
 
         Commands::Send(args) => {
-            let display =
-                crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            let display = crate::ipc::resolve_display(None);
             crate::ipc::client_send(&display, &args.message, args.payload.as_deref())
         }
 
         Commands::Stop(_) => {
-            let display =
-                crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            let display = crate::ipc::resolve_display(None);
             crate::ipc::client_stop(&display)
         }
     }

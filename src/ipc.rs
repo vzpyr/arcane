@@ -56,6 +56,32 @@ pub fn socket_path(display: &str) -> Result<PathBuf, String> {
     Ok(runtime_dir.join(format!("{}.sock", display)))
 }
 
+pub fn resolve_display(requested: Option<&str>) -> String {
+    if let Some(d) = requested {
+        return d.to_string();
+    }
+    if let Some(d) = crate::env::get_wayland_display() {
+        return d;
+    }
+    if let Ok(dir) = get_runtime_dir()
+        && let Ok(entries) = std::fs::read_dir(&dir)
+    {
+        let mut socks = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("sock")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            {
+                socks.push(stem.to_string());
+            }
+        }
+        if socks.len() == 1 {
+            return socks.remove(0);
+        }
+    }
+    "wayland-0".to_string()
+}
+
 pub struct InstanceLock {
     _file: std::fs::File,
     pub display: String,

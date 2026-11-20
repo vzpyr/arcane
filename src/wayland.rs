@@ -1248,6 +1248,8 @@ impl WaylandState {
                         Some("view"),
                         Some(&format!("view_id: {}, error: {}", view_id, e)),
                     );
+                } else {
+                    engine.send_window_metrics(view_id, phys_w, phys_h, scale);
                 }
             }
 
@@ -1269,7 +1271,6 @@ impl WaylandState {
             }
         }
 
-        wl_surf.commit();
         let _ = self.conn.flush();
     }
 
