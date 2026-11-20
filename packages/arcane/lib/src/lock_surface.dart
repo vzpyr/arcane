@@ -4,12 +4,12 @@ import 'bridge.dart';
 import 'types.dart';
 
 class LockSurface extends StatefulWidget {
-  final WlOutput output;
+  final WlOutput? output;
   final Widget child;
 
   const LockSurface({
     super.key,
-    required this.output,
+    this.output,
     required this.child,
   });
 
@@ -37,7 +37,7 @@ class _LockSurfaceState extends State<LockSurface> with WidgetsBindingObserver {
 
   Future<void> _createSurface() async {
     final viewId =
-        await ShellBridge.instance.createLockSurface(widget.output.id);
+        await ShellBridge.instance.createLockSurface(widget.output?.id ?? 0);
     if (!mounted) {
       ShellBridge.instance.destroySurface(viewId);
       return;

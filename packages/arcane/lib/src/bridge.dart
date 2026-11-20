@@ -70,6 +70,11 @@ class ShellBridge {
 
   ShellBridge._() {
     _channel.setMethodCallHandler(_handleMethodCall);
+    getOutputs().then((list) {
+      if (list.isNotEmpty) {
+        _outputsController.add(list);
+      }
+    });
   }
 
   Future<dynamic> _handleMethodCall(MethodCall call) async {
@@ -220,6 +225,16 @@ class ShellBridge {
       'viewId': viewId,
       'token': token,
     });
+  }
+
+  Future<List<WlOutput>> getOutputs() async {
+    final result = await _channel.invokeMethod<List>('getOutputs');
+    if (result != null) {
+      final list = result.map((e) => WlOutput.fromMap(e as Map)).toList();
+      _currentOutputs = list;
+      return list;
+    }
+    return _currentOutputs;
   }
 
   Future<void> acquireSessionLock() async {

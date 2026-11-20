@@ -528,6 +528,7 @@ impl WaylandState {
                 self.handle_request_activation_token(call.args, response_handle)
             }
             "activateSurface" => self.handle_activate_surface(call.args, response_handle),
+            "getOutputs" => self.handle_get_outputs(response_handle),
             "acquireSessionLock" => self.handle_acquire_session_lock(response_handle),
             "createLockSurface" => self.handle_create_lock_surface(call.args, response_handle),
             "unlockSession" => self.handle_unlock_session(response_handle),
@@ -1107,11 +1108,13 @@ impl WaylandState {
             .and_then(|v| v.as_i64())
             .or_else(|| args.as_i64());
 
-        let target_output = output_id.and_then(|id| {
-            self.output_state
-                .outputs()
-                .find(|o| self.output_state.info(o).map(|i| i.id as i64) == Some(id))
-        });
+        let target_output = output_id
+            .and_then(|id| {
+                self.output_state
+                    .outputs()
+                    .find(|o| self.output_state.info(o).map(|i| i.id as i64) == Some(id))
+            })
+            .or_else(|| self.output_state.outputs().next());
 
         let Some(target_output) = target_output else {
             if let Some(engine) = &self.engine {
@@ -1316,11 +1319,13 @@ impl WaylandState {
             .and_then(|v| v.as_i64())
             .or_else(|| args.as_i64());
 
-        let target_output = output_id.and_then(|id| {
-            self.output_state
-                .outputs()
-                .find(|o| self.output_state.info(o).map(|i| i.id as i64) == Some(id))
-        });
+        let target_output = output_id
+            .and_then(|id| {
+                self.output_state
+                    .outputs()
+                    .find(|o| self.output_state.info(o).map(|i| i.id as i64) == Some(id))
+            })
+            .or_else(|| self.output_state.outputs().next());
 
         let Some(target_output) = target_output else {
             if let Some(engine) = &self.engine {
@@ -1627,6 +1632,16 @@ impl WaylandState {
             && !response_handle.is_null()
         {
             let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
+    fn handle_get_outputs(&self, response_handle: *const FlutterPlatformMessageResponseHandle) {
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let outputs = collect_outputs(&self.output_state);
+            let reply = StandardMethodCodec::encode_success_envelope(&outputs);
             engine.send_platform_message_response(response_handle, &reply);
         }
     }
