@@ -181,6 +181,7 @@ pub struct WaylandState {
     pub vsync_batons: Vec<isize>,
     pub vsync_paused: bool,
     pub pending_frame_callback: bool,
+    pub last_frame_callback_request: Option<std::time::Instant>,
     pub has_presented: bool,
     pub seat: Option<wl_seat::WlSeat>,
     pub pointer: Option<wl_pointer::WlPointer>,
@@ -261,6 +262,7 @@ impl WaylandState {
             vsync_batons: Vec::new(),
             vsync_paused: false,
             pending_frame_callback: false,
+            last_frame_callback_request: None,
             has_presented: false,
             seat: None,
             pointer: None,
@@ -365,7 +367,7 @@ impl WaylandState {
     }
 
     pub fn on_vsync_request(&mut self, baton: isize) {
-        let Some(engine) = &self.engine else {
+        let Some(engine_handle) = self.engine.as_ref().map(|e| e.handle) else {
             return;
         };
 
@@ -377,15 +379,22 @@ impl WaylandState {
         if !self.has_presented || self.surfaces.is_empty() {
             let now = unsafe { FlutterEngineGetCurrentTime() };
             unsafe {
-                FlutterEngineOnVsync(engine.handle, baton, now, now + 16_666_666);
+                FlutterEngineOnVsync(engine_handle, baton, now, now + 16_666_666);
             }
             return;
+        }
+
+        if self.pending_frame_callback
+            && let Some(req_time) = self.last_frame_callback_request
+            && req_time.elapsed() > std::time::Duration::from_millis(32)
+        {
+            self.flush_vsync();
         }
 
         if !self.pending_frame_callback {
             let now = unsafe { FlutterEngineGetCurrentTime() };
             unsafe {
-                FlutterEngineOnVsync(engine.handle, baton, now, now + 16_666_666);
+                FlutterEngineOnVsync(engine_handle, baton, now, now + 16_666_666);
             }
         } else {
             self.vsync_batons.push(baton);
@@ -394,6 +403,7 @@ impl WaylandState {
 
     pub fn flush_vsync(&mut self) {
         self.pending_frame_callback = false;
+        self.last_frame_callback_request = None;
         let now = unsafe { FlutterEngineGetCurrentTime() };
         let target = now + 16_666_666;
         if let Some(engine) = &self.engine {
@@ -436,12 +446,17 @@ impl WaylandState {
         }
 
         if let Some(surface) = self.surfaces.get(view_id) {
+            if self.active_lock.is_some() && !matches!(surface, ManagedSurface::Lock(_)) {
+                return true;
+            }
+
             let wl_surface = surface.wl_surface().clone();
             self.render_backend.present(view_id);
             self.has_presented = true;
 
             wl_surface.frame(&self.qh, FrameCallbackData(wl_surface.clone()));
             self.pending_frame_callback = true;
+            self.last_frame_callback_request = Some(std::time::Instant::now());
 
             wl_surface.commit();
             let _ = self.conn.flush();
@@ -1063,6 +1078,7 @@ impl WaylandState {
         let lock = manager.lock(&self.qh, ());
         self.active_lock = Some(lock);
         self.lock_session_reply_handle = Some(response_handle as usize);
+        self.flush_vsync();
         let _ = self.conn.flush();
     }
 
@@ -1271,6 +1287,7 @@ impl WaylandState {
             }
         }
 
+        self.flush_vsync();
         let _ = self.conn.flush();
     }
 
@@ -4214,6 +4231,7 @@ impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
                         StandardMethodCodec::encode_method_call("sessionLocked", &Value::Null);
                     engine.send_platform_message("arcane", &encoded);
                 }
+                state.flush_vsync();
             }
             ext_session_lock_v1::Event::Finished => {
                 crate::logging::warn("Session lock finished by compositor", Some("lock"), None);
