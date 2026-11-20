@@ -153,7 +153,6 @@ pub struct WaylandState {
     pub xdg_activation: Option<XdgActivationV1>,
     pub session_lock_manager: Option<ExtSessionLockManagerV1>,
     pub active_lock: Option<ExtSessionLockV1>,
-    pub lock_session_reply_handle: Option<usize>,
     pub screencopy_manager: Option<ZwlrScreencopyManagerV1>,
     pub active_screencopies: HashMap<u32, ScreencopyFrameState>,
     pub next_screencopy_id: u32,
@@ -236,7 +235,6 @@ impl WaylandState {
             xdg_activation,
             session_lock_manager,
             active_lock: None,
-            lock_session_reply_handle: None,
             screencopy_manager,
             active_screencopies: HashMap::new(),
             next_screencopy_id: 1,
@@ -1077,7 +1075,12 @@ impl WaylandState {
 
         let lock = manager.lock(&self.qh, ());
         self.active_lock = Some(lock);
-        self.lock_session_reply_handle = Some(response_handle as usize);
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
         self.flush_vsync();
         let _ = self.conn.flush();
     }
@@ -4217,15 +4220,6 @@ impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
                     Some("lock"),
                     None,
                 );
-                if let Some(handle) = state.lock_session_reply_handle.take()
-                    && let Some(engine) = &state.engine
-                {
-                    let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
-                    engine.send_platform_message_response(
-                        handle as *const FlutterPlatformMessageResponseHandle,
-                        &success,
-                    );
-                }
                 if let Some(engine) = &state.engine {
                     let encoded =
                         StandardMethodCodec::encode_method_call("sessionLocked", &Value::Null);
@@ -4235,19 +4229,6 @@ impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
             }
             ext_session_lock_v1::Event::Finished => {
                 crate::logging::warn("Session lock finished by compositor", Some("lock"), None);
-                if let Some(handle) = state.lock_session_reply_handle.take()
-                    && let Some(engine) = &state.engine
-                {
-                    let err = StandardMethodCodec::encode_error_envelope(
-                        "LOCK_FAILED",
-                        "Session lock was denied or finished by compositor",
-                        &Value::Null,
-                    );
-                    engine.send_platform_message_response(
-                        handle as *const FlutterPlatformMessageResponseHandle,
-                        &err,
-                    );
-                }
                 state.cleanup_lock_surfaces();
                 state.active_lock = None;
                 if let Some(engine) = &state.engine {
