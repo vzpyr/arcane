@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:arcane/arcane.dart';
@@ -90,6 +89,11 @@ class ShellState extends ChangeNotifier {
   ShellState._() {
     _initMetrics();
     _initIpcMessages();
+    ShellBridge.instance.onOutputsChanged.listen((_) {
+      if (isNightLightEnabled) {
+        _syncNightLight();
+      }
+    });
   }
 
   void _initIpcMessages() {
@@ -339,8 +343,7 @@ class ShellState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Process? _sunsetProcess;
-  Timer? _sunsetDebounce;
+  Timer? _nightLightDebounce;
 
   void toggleNightLight() {
     isNightLightEnabled = !isNightLightEnabled;
@@ -351,28 +354,37 @@ class ShellState extends ChangeNotifier {
   void setNightLightWarmth(double val) {
     nightLightWarmth = val;
     if (isNightLightEnabled) {
-      _sunsetDebounce?.cancel();
-      _sunsetDebounce =
+      _nightLightDebounce?.cancel();
+      _nightLightDebounce =
           Timer(const Duration(milliseconds: 60), _syncNightLight);
     }
     notifyListeners();
   }
 
   void _syncNightLight() {
-    if (_sunsetProcess != null) {
-      try {
-        _sunsetProcess!.kill();
-      } catch (_) {}
-      _sunsetProcess = null;
+    unawaited(_applyNightLight());
+  }
+
+  Future<void> _applyNightLight() async {
+    var outputs = ShellBridge.instance.outputs;
+    if (outputs.isEmpty) {
+      outputs = await ShellBridge.instance.getOutputs();
     }
 
-    if (isNightLightEnabled) {
-      final kelvin = (6500 - (nightLightWarmth / 100.0 * 3500)).round();
+    final kelvin = 6500.0 - (nightLightWarmth / 100.0 * 3500.0);
+    for (final output in outputs) {
       try {
-        Process.start('hyprsunset', ['-t', '$kelvin']).then((p) {
-          _sunsetProcess = p;
-        }).catchError((_) {});
-      } catch (_) {}
+        if (isNightLightEnabled) {
+          await GammaController.instance.setTemperature(
+            outputId: output.id,
+            kelvin: kelvin,
+          );
+        } else {
+          await GammaController.instance.reset(output.id);
+        }
+      } catch (e) {
+        debugPrint('Night light update failed: $e');
+      }
     }
   }
 
@@ -552,13 +564,7 @@ class ShellState extends ChangeNotifier {
   @override
   void dispose() {
     _ticker?.cancel();
-    _sunsetDebounce?.cancel();
-    if (_sunsetProcess != null) {
-      try {
-        _sunsetProcess!.kill();
-      } catch (_) {}
-      _sunsetProcess = null;
-    }
+    _nightLightDebounce?.cancel();
     super.dispose();
   }
 }

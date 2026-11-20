@@ -337,7 +337,7 @@ class _SettingsWindowSurfaceState extends State<SettingsWindowSurface> {
                         ),
                         const SizedBox(height: 2),
                         const Text(
-                          'Hardware color temperature (CTM gamma) via hyprsunset',
+                          'Hardware color temperature via wlr-gamma-control',
                           style: TextStyle(
                               color: ShellTheme.textMuted, fontSize: 11),
                         ),

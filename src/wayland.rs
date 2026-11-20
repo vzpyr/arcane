@@ -281,6 +281,7 @@ impl WaylandState {
         if let Some(engine) = self.engine.take() {
             drop(engine);
         }
+        self.gamma_manager.controls.clear();
     }
 
     pub fn handle_scale_changed(&mut self, view_id: i64, new_scale: f64) {
@@ -1520,6 +1521,117 @@ impl WaylandState {
         }
     }
 
+    fn output_proxy(&self, output_id: i64) -> Option<wl_output::WlOutput> {
+        self.output_state
+            .outputs()
+            .find(|o| self.output_state.info(o).map(|i| i.id as i64) == Some(output_id))
+    }
+
+    fn queue_gamma_size_waiter(
+        &mut self,
+        output_id: i64,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        if !response_handle.is_null() {
+            self.gamma_manager
+                .size_waiters
+                .entry(output_id)
+                .or_default()
+                .push(response_handle as usize);
+        }
+    }
+
+    fn queue_gamma_ramp_waiter(
+        &mut self,
+        output_id: i64,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        if !response_handle.is_null() {
+            self.gamma_manager
+                .ramp_waiters
+                .entry(output_id)
+                .or_default()
+                .push(response_handle as usize);
+        }
+    }
+
+    fn respond_gamma_size(&mut self, output_id: i64, result: Result<u32, &str>) {
+        let handles = self
+            .gamma_manager
+            .size_waiters
+            .remove(&output_id)
+            .unwrap_or_default();
+
+        if handles.is_empty() {
+            return;
+        }
+
+        let Some(engine) = &self.engine else {
+            return;
+        };
+
+        let reply = match result {
+            Ok(size) => StandardMethodCodec::encode_success_envelope(&Value::Int(size as i64)),
+            Err(message) => {
+                StandardMethodCodec::encode_error_envelope("GAMMA_ERROR", message, &Value::Null)
+            }
+        };
+
+        for handle in handles {
+            engine.send_platform_message_response(
+                handle as *const FlutterPlatformMessageResponseHandle,
+                &reply,
+            );
+        }
+    }
+
+    fn respond_gamma_ramps(&mut self, output_id: i64, error: Option<&str>) {
+        let handles = self
+            .gamma_manager
+            .ramp_waiters
+            .remove(&output_id)
+            .unwrap_or_default();
+
+        if handles.is_empty() {
+            return;
+        }
+
+        let Some(engine) = &self.engine else {
+            return;
+        };
+
+        let reply = match error {
+            Some(message) => {
+                StandardMethodCodec::encode_error_envelope("GAMMA_ERROR", message, &Value::Null)
+            }
+            None => StandardMethodCodec::encode_success_envelope(&Value::Null),
+        };
+
+        for handle in handles {
+            engine.send_platform_message_response(
+                handle as *const FlutterPlatformMessageResponseHandle,
+                &reply,
+            );
+        }
+    }
+
+    fn ensure_gamma_control(&mut self, output_id: i64, output: &wl_output::WlOutput) -> bool {
+        if self.gamma_manager.controls.contains_key(&output_id)
+            || self.gamma_manager.pending.contains(&output_id)
+        {
+            return true;
+        }
+
+        let Some(manager) = self.gamma_manager.manager.clone() else {
+            return false;
+        };
+
+        self.gamma_manager.pending.insert(output_id);
+        manager.get_gamma_control(output, &self.qh, GammaControlData { output_id });
+        let _ = self.conn.flush();
+        true
+    }
+
     fn handle_gamma_get_size(
         &mut self,
         args: Value,
@@ -1529,17 +1641,27 @@ impl WaylandState {
             .get_map_value("outputId")
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
-        let size = self
-            .gamma_manager
-            .controls
-            .get(&output_id)
-            .map(|c| c.ramp_size as i64)
-            .unwrap_or(0);
-        if let Some(engine) = &self.engine
-            && !response_handle.is_null()
-        {
-            let reply = StandardMethodCodec::encode_success_envelope(&Value::Int(size));
-            engine.send_platform_message_response(response_handle, &reply);
+
+        self.queue_gamma_size_waiter(output_id, response_handle);
+
+        if let Some(control_state) = self.gamma_manager.controls.get(&output_id) {
+            let size = control_state.ramp_size;
+            self.respond_gamma_size(output_id, Ok(size));
+            return;
+        }
+
+        if !self.gamma_manager.supported() {
+            self.respond_gamma_size(output_id, Err("Gamma control unavailable"));
+            return;
+        }
+
+        let Some(output) = self.output_proxy(output_id) else {
+            self.respond_gamma_size(output_id, Err("Unknown output"));
+            return;
+        };
+
+        if !self.ensure_gamma_control(output_id, &output) {
+            self.respond_gamma_size(output_id, Err("Gamma control unavailable"));
         }
     }
 
@@ -1552,47 +1674,56 @@ impl WaylandState {
             .get_map_value("outputId")
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
-        let ramps_val = args.get_map_value("ramps");
+        let ramps = match args.get_map_value("ramps") {
+            Some(Value::Uint8List(bytes)) => Some(bytes.clone()),
+            Some(Value::List(list)) => Some(
+                list.iter()
+                    .map(|value| value.as_i64().unwrap_or(0) as u8)
+                    .collect(),
+            ),
+            _ => None,
+        };
 
-        let mut success = false;
-        if let Some(control_state) = self.gamma_manager.controls.get(&output_id) {
-            let bytes_opt: Option<Vec<u8>> = match ramps_val {
-                Some(Value::Uint8List(bytes)) => Some(bytes.clone()),
-                Some(Value::List(list)) => {
-                    let mut b = Vec::with_capacity(list.len());
-                    for v in list {
-                        b.push(v.as_i64().unwrap_or(0) as u8);
-                    }
-                    Some(b)
-                }
-                _ => None,
-            };
+        self.queue_gamma_ramp_waiter(output_id, response_handle);
 
-            if let Some(bytes) = bytes_opt
-                && let Ok(fd) = write_gamma_memfd(&bytes)
-            {
-                control_state
-                    .control
-                    .set_gamma(unsafe { BorrowedFd::borrow_raw(fd) });
-                unsafe { libc::close(fd) };
-                let _ = self.conn.flush();
-                success = true;
-            }
+        let Some(ramps) = ramps else {
+            self.respond_gamma_ramps(output_id, Some("Invalid gamma ramp payload"));
+            return;
+        };
+
+        if !self.gamma_manager.supported() {
+            self.respond_gamma_ramps(output_id, Some("Gamma control unavailable"));
+            return;
         }
 
-        if let Some(engine) = &self.engine
-            && !response_handle.is_null()
-        {
-            let reply = if success {
-                StandardMethodCodec::encode_success_envelope(&Value::Null)
-            } else {
-                StandardMethodCodec::encode_error_envelope(
-                    "GAMMA_ERROR",
-                    "Failed to set gamma ramps or output unsupported",
-                    &Value::Null,
-                )
-            };
-            engine.send_platform_message_response(response_handle, &reply);
+        let Some(output) = self.output_proxy(output_id) else {
+            self.respond_gamma_ramps(output_id, Some("Unknown output"));
+            return;
+        };
+
+        if let Some(control_state) = self.gamma_manager.controls.get(&output_id) {
+            if ramps.len() != control_state.ramp_size as usize * 6 {
+                self.respond_gamma_ramps(output_id, Some("Gamma ramp size mismatch"));
+                return;
+            }
+
+            let applied = apply_gamma_ramp(control_state, &ramps, &self.conn);
+            self.respond_gamma_ramps(
+                output_id,
+                if applied {
+                    None
+                } else {
+                    Some("Failed to apply gamma ramp")
+                },
+            );
+            return;
+        }
+
+        self.gamma_manager.pending_ramps.insert(output_id, ramps);
+
+        if !self.ensure_gamma_control(output_id, &output) {
+            self.gamma_manager.pending_ramps.remove(&output_id);
+            self.respond_gamma_ramps(output_id, Some("Gamma control unavailable"));
         }
     }
 
@@ -1605,25 +1736,16 @@ impl WaylandState {
             .get_map_value("outputId")
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
+
+        self.gamma_manager.pending_ramps.remove(&output_id);
         if let Some(control_state) = self.gamma_manager.controls.remove(&output_id) {
-            control_state.control.destroy();
+            drop(control_state);
             let _ = self.conn.flush();
-            if let Some(mgr) = &self.gamma_manager.manager {
-                mgr.get_gamma_control(
-                    &control_state.output,
-                    &self.qh,
-                    GammaControlData { output_id },
-                );
-                let _ = self.conn.flush();
-            }
         }
 
-        if let Some(engine) = &self.engine
-            && !response_handle.is_null()
-        {
-            let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
-            engine.send_platform_message_response(response_handle, &reply);
-        }
+        self.queue_gamma_ramp_waiter(output_id, response_handle);
+        self.respond_gamma_ramps(output_id, None);
+        self.respond_gamma_size(output_id, Err("Gamma control reset"));
     }
 
     fn handle_get_outputs(&self, response_handle: *const FlutterPlatformMessageResponseHandle) {
@@ -1633,18 +1755,6 @@ impl WaylandState {
             let outputs = collect_outputs(&self.output_state);
             let reply = StandardMethodCodec::encode_success_envelope(&outputs);
             engine.send_platform_message_response(response_handle, &reply);
-        }
-    }
-
-    pub fn bind_gamma_for_output(&mut self, output: &wl_output::WlOutput, qh: &QueueHandle<Self>) {
-        if let Some(info) = self.output_state.info(output) {
-            let output_id = info.id as i64;
-            if !self.gamma_manager.controls.contains_key(&output_id)
-                && let Some(mgr) = &self.gamma_manager.manager
-            {
-                mgr.get_gamma_control(output, qh, GammaControlData { output_id });
-                let _ = self.conn.flush();
-            }
         }
     }
 
@@ -2958,32 +3068,37 @@ impl OutputHandler for WaylandState {
     fn new_output(
         &mut self,
         _conn: &Connection,
-        qh: &QueueHandle<Self>,
-        output: wl_output::WlOutput,
+        _qh: &QueueHandle<Self>,
+        _output: wl_output::WlOutput,
     ) {
-        self.bind_gamma_for_output(&output, qh);
         self.notify_outputs_changed();
     }
 
     fn update_output(
         &mut self,
         _conn: &Connection,
-        qh: &QueueHandle<Self>,
-        output: wl_output::WlOutput,
+        _qh: &QueueHandle<Self>,
+        _output: wl_output::WlOutput,
     ) {
-        self.bind_gamma_for_output(&output, qh);
         self.notify_outputs_changed();
     }
 
     fn output_destroyed(
         &mut self,
-        _conn: &Connection,
+        conn: &Connection,
         _qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
         if let Some(info) = self.output_state.info(&output) {
             let output_id = info.id as i64;
-            self.gamma_manager.controls.remove(&output_id);
+            self.gamma_manager.pending_ramps.remove(&output_id);
+            self.gamma_manager.pending.remove(&output_id);
+            if let Some(control_state) = self.gamma_manager.controls.remove(&output_id) {
+                drop(control_state);
+                let _ = conn.flush();
+            }
+            self.respond_gamma_size(output_id, Err("Output disconnected"));
+            self.respond_gamma_ramps(output_id, Some("Output disconnected"));
         }
 
         let destroyed_views: Vec<i64> = self
@@ -4028,6 +4143,31 @@ impl wayland_client::Dispatch<ZwlrDataControlSourceV1, DataControlSourceData> fo
     }
 }
 
+fn apply_gamma_ramp(control_state: &OutputGammaState, ramps: &[u8], conn: &Connection) -> bool {
+    if control_state.ramp_size == 0 {
+        return false;
+    }
+
+    match write_gamma_memfd(ramps) {
+        Ok(fd) => {
+            control_state
+                .control
+                .set_gamma(unsafe { BorrowedFd::borrow_raw(fd) });
+            let _ = conn.flush();
+            unsafe { libc::close(fd) };
+            true
+        }
+        Err(error) => {
+            crate::logging::warn(
+                "Failed to create gamma ramp",
+                Some("gamma"),
+                Some(&error.to_string()),
+            );
+            false
+        }
+    }
+}
+
 impl wayland_client::Dispatch<ZwlrGammaControlV1, GammaControlData> for WaylandState {
     fn event(
         state: &mut Self,
@@ -4044,27 +4184,83 @@ impl wayland_client::Dispatch<ZwlrGammaControlV1, GammaControlData> for WaylandS
                     Some("gamma"),
                     Some(&format!("output_id: {}, size: {}", data.output_id, size)),
                 );
-                if let Some(output) = state.output_state.outputs().find(|o| {
-                    state.output_state.info(o).map(|i| i.id as i64) == Some(data.output_id)
-                }) {
-                    state.gamma_manager.controls.insert(
+                state.gamma_manager.pending.remove(&data.output_id);
+
+                let Some(output) = state.output_proxy(data.output_id) else {
+                    proxy.destroy();
+                    state.respond_gamma_size(data.output_id, Err("Unknown output"));
+                    state.respond_gamma_ramps(data.output_id, Some("Unknown output"));
+                    return;
+                };
+
+                let has_size_waiters = state
+                    .gamma_manager
+                    .size_waiters
+                    .contains_key(&data.output_id);
+                let pending_ramps = state.gamma_manager.pending_ramps.remove(&data.output_id);
+
+                if !has_size_waiters && pending_ramps.is_none() {
+                    drop(OutputGammaState {
+                        control: proxy.clone(),
+                        ramp_size: size,
+                        output,
+                    });
+                    let _ = state.conn.flush();
+                    return;
+                }
+
+                state.gamma_manager.controls.insert(
+                    data.output_id,
+                    OutputGammaState {
+                        control: proxy.clone(),
+                        ramp_size: size,
+                        output,
+                    },
+                );
+
+                state.respond_gamma_size(data.output_id, Ok(size));
+
+                if let Some(ramps) = pending_ramps {
+                    if ramps.len() != size as usize * 6 {
+                        state.respond_gamma_ramps(data.output_id, Some("Gamma ramp size mismatch"));
+                        return;
+                    }
+
+                    let applied = {
+                        let control_state =
+                            state.gamma_manager.controls.get(&data.output_id).unwrap();
+                        apply_gamma_ramp(control_state, &ramps, &state.conn)
+                    };
+
+                    state.respond_gamma_ramps(
                         data.output_id,
-                        OutputGammaState {
-                            control: proxy.clone(),
-                            ramp_size: size,
-                            output,
+                        if applied {
+                            None
+                        } else {
+                            Some("Failed to apply gamma ramp")
                         },
                     );
                 }
             }
             zwlr_gamma_control_v1::Event::Failed => {
                 crate::logging::warn(
-                    "Gamma control failed or revoked",
+                    "Gamma control unavailable or revoked",
                     Some("gamma"),
                     Some(&format!("output_id: {}", data.output_id)),
                 );
+                state.gamma_manager.pending.remove(&data.output_id);
+                state.gamma_manager.pending_ramps.remove(&data.output_id);
                 state.gamma_manager.controls.remove(&data.output_id);
+                let _ = state.conn.flush();
                 proxy.destroy();
+                state.respond_gamma_size(
+                    data.output_id,
+                    Err("Compositor rejected gamma control for this output"),
+                );
+                state.respond_gamma_ramps(
+                    data.output_id,
+                    Some("Compositor rejected gamma control for this output"),
+                );
             }
             _ => {}
         }
