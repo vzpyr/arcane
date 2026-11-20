@@ -35,7 +35,6 @@ arcane/
 ├── Cargo.toml / Cargo.lock   # Rust crate configuration (edition 2024)
 ├── build.rs                  # Downloads pinned Flutter engine and generates FFI bindings
 ├── engine.json               # Pinned Flutter engine commit hash, URLs, and checksums
-├── .engine/                  # Downloaded engine artifacts (libflutter_engine.so, headers)
 ├── src/
 │   ├── main.rs               # Entrypoint, CLI execution, signal handling, Calloop event loop
 │   ├── cli.rs                # CLI argument parser (clap)

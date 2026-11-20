@@ -19,6 +19,7 @@ wayland-client = "0.31"
 wayland-egl = "0.32"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 bindgen = "0.71"

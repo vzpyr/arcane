@@ -423,33 +423,40 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
     };
 
     let mut detected_mode = args.mode;
+    let mut is_standalone_bundle = false;
     if let Some(ref path) = canonical_path {
         let is_project = path.join("pubspec.yaml").exists();
-        let is_bundle = path.join("manifest.json").exists()
-            || path.join("app.so").exists()
-            || path.join("lib/libapp.so").exists();
+        let has_aot = path.join("app.so").exists() || path.join("lib/libapp.so").exists();
+        let has_kernel = path.join("kernel_blob.bin").exists()
+            || path.join("flutter_assets/kernel_blob.bin").exists()
+            || path.join("build/flutter_assets/kernel_blob.bin").exists();
+        let is_bundle =
+            path.join("manifest.json").exists() || has_aot || (has_kernel && !is_project);
 
         if let Some(explicit_mode) = args.mode {
             match explicit_mode {
                 Mode::Jit => {
-                    if !is_project {
+                    if !is_project && !has_kernel {
                         errors.push(ValidationError::usage(
                             "Usage error",
                             "mode",
                             format!(
-                                "{}: JIT mode requested but pubspec.yaml not found in directory",
+                                "{}: JIT mode requested but neither pubspec.yaml nor kernel_blob.bin found in directory",
                                 path.display()
                             ),
                         ));
                     }
+                    if !is_project && has_kernel {
+                        is_standalone_bundle = true;
+                    }
                 }
                 Mode::Aot => {
-                    if !is_bundle {
+                    if !has_aot {
                         errors.push(ValidationError::usage(
                             "Usage error",
                             "mode",
                             format!(
-                                "{}: AOT mode requested but neither manifest.json nor app.so found",
+                                "{}: AOT mode requested but app.so not found in directory",
                                 path.display()
                             ),
                         ));
@@ -457,25 +464,28 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
                 }
             }
         } else {
-            if is_project && is_bundle {
+            if is_project && has_aot {
                 errors.push(ValidationError::usage(
                     "Usage error",
                     "mode",
                     format!(
-                        "{}: directory contains both a Flutter project (pubspec.yaml) and an AOT bundle (manifest.json/app.so); --mode jit or --mode aot is required",
+                        "{}: directory contains both a Flutter project (pubspec.yaml) and an AOT bundle (app.so); --mode jit or --mode aot is required",
                         path.display()
                     ),
                 ));
             } else if is_project {
                 detected_mode = Some(Mode::Jit);
-            } else if is_bundle {
+            } else if has_aot {
                 detected_mode = Some(Mode::Aot);
+            } else if is_bundle {
+                detected_mode = Some(Mode::Jit);
+                is_standalone_bundle = true;
             } else {
                 errors.push(ValidationError::new(
                     "Validation failed",
                     "path",
                     format!(
-                        "{}: directory is neither a Flutter project (missing pubspec.yaml) nor an AOT bundle (missing app.so/manifest.json)",
+                        "{}: directory is neither a Flutter project (missing pubspec.yaml) nor a valid bundle",
                         path.display()
                     ),
                 ));
@@ -497,9 +507,9 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
 
     if detected_mode == Some(Mode::Aot) && !crate::env::is_aot_supported() {
         errors.push(ValidationError::new(
-            "AOT mode is not supported by the installed Flutter engine",
+            "AOT mode is not supported by the currently loaded Flutter engine",
             "engine",
-            "Flutter engine artifacts missing",
+            "AOT mode requires an AOT-capable release engine binary; the loaded engine is in debug/JIT mode",
         ));
         return Err(errors);
     }
@@ -532,8 +542,36 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
         }
     }
 
+    if detected_mode == Some(Mode::Jit)
+        && is_standalone_bundle
+        && let Some(ref path) = canonical_path
+    {
+        if path.join("manifest.json").exists()
+            && let Err(e) = crate::manifest::BundleManifest::read_and_validate(path)
+        {
+            errors.push(ValidationError::new(
+                "Manifest validation failed",
+                "manifest",
+                e,
+            ));
+        }
+        let has_assets = path.join("flutter_assets").exists()
+            || path.join("kernel_blob.bin").exists()
+            || path.join("build/flutter_assets").exists();
+        if !has_assets {
+            errors.push(ValidationError::new(
+                "Bundle validation failed",
+                "bundle",
+                format!(
+                    "{}: missing flutter_assets directory or kernel_blob.bin",
+                    path.display()
+                ),
+            ));
+        }
+    }
+
     let mut sdk_info = None;
-    if detected_mode == Some(Mode::Jit) {
+    if detected_mode == Some(Mode::Jit) && !is_standalone_bundle {
         match resolve_and_verify_sdk() {
             Ok(info) => {
                 sdk_info = Some(info);

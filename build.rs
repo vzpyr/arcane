@@ -59,7 +59,8 @@ fn main() {
     let config_data = fs::read_to_string(&config_path).expect("Could not read engine.json");
     let config: EngineConfig = serde_json::from_str(&config_data).expect("Invalid engine.json");
 
-    let engine_dir = manifest_dir.join(".engine");
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let engine_dir = out_dir.join("engine");
     fs::create_dir_all(&engine_dir).unwrap();
 
     for (name, file_info) in &config.files {
@@ -76,7 +77,6 @@ fn main() {
     let header_path = engine_dir.join("flutter_embedder.h");
     assert!(header_path.exists(), "flutter_embedder.h must exist");
 
-    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let bindings_path = out_dir.join("flutter_embedder_bindings.rs");
 
     let bindings = bindgen::Builder::default()
@@ -94,7 +94,6 @@ fn main() {
     bindings
         .write_to_file(&bindings_path)
         .expect("Couldn't write bindings!");
-    let _ = bindings.write_to_file(engine_dir.join("bindings.rs"));
 
     println!("cargo:rustc-link-search=native={}", engine_dir.display());
     println!("cargo:rustc-link-lib=dylib=flutter_engine");
@@ -118,6 +117,11 @@ fn main() {
             if deps_dir.is_dir() {
                 let _ = fs::copy(&src_icu, deps_dir.join("icudtl.dat"));
             }
+        }
+        let _ = fs::write(target_dir.join("engine.version"), &config.engine_hash);
+        let deps_dir = target_dir.join("deps");
+        if deps_dir.is_dir() {
+            let _ = fs::write(deps_dir.join("engine.version"), &config.engine_hash);
         }
     }
 }

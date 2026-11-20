@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnvVarDef {
@@ -8,12 +8,20 @@ pub struct EnvVarDef {
 
 pub static SANCTIONED_ENV_VARS: &[EnvVarDef] = &[
     EnvVarDef {
+        name: "HOME",
+        description: "user home directory",
+    },
+    EnvVarDef {
         name: "PATH",
         description: "directories to scan when resolving the 'flutter' executable",
     },
     EnvVarDef {
         name: "WAYLAND_DISPLAY",
         description: "name of the Wayland display socket to connect to",
+    },
+    EnvVarDef {
+        name: "XDG_CACHE_HOME",
+        description: "base directory for cache files",
     },
     EnvVarDef {
         name: "XDG_RUNTIME_DIR",
@@ -31,6 +39,10 @@ pub fn get_var(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+pub fn get_home() -> Option<String> {
+    get_var("HOME")
+}
+
 pub fn get_path() -> Option<String> {
     get_var("PATH")
 }
@@ -39,8 +51,22 @@ pub fn get_wayland_display() -> Option<String> {
     get_var("WAYLAND_DISPLAY")
 }
 
+pub fn get_xdg_cache_home() -> Option<String> {
+    get_var("XDG_CACHE_HOME")
+}
+
 pub fn get_xdg_runtime_dir() -> Option<String> {
     get_var("XDG_RUNTIME_DIR")
+}
+
+pub fn cache_dir() -> PathBuf {
+    if let Some(xdg) = get_xdg_cache_home() {
+        PathBuf::from(xdg).join("arcane")
+    } else if let Some(home) = get_home() {
+        PathBuf::from(home).join(".cache").join("arcane")
+    } else {
+        PathBuf::from("/tmp").join("arcane-cache")
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -57,6 +83,16 @@ pub fn pinned_engine_revision() -> &'static str {
     })
 }
 
+pub fn loaded_engine_revision() -> String {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+        && let Ok(v) = std::fs::read_to_string(parent.join("engine.version"))
+    {
+        return v.trim().to_string();
+    }
+    pinned_engine_revision().to_string()
+}
+
 pub fn find_engine_dir() -> Result<PathBuf, String> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
@@ -64,12 +100,6 @@ pub fn find_engine_dir() -> Result<PathBuf, String> {
         && parent.join("icudtl.dat").exists()
     {
         return Ok(parent.to_path_buf());
-    }
-    let local_engine = Path::new(".engine");
-    if local_engine.join("libflutter_engine.so").exists()
-        && local_engine.join("icudtl.dat").exists()
-    {
-        return Ok(local_engine.to_path_buf());
     }
     Err("Flutter engine artifacts (libflutter_engine.so, icudtl.dat) missing".to_string())
 }
@@ -79,7 +109,7 @@ pub fn verify_engine_artifacts() -> Result<PathBuf, String> {
 }
 
 pub fn is_aot_supported() -> bool {
-    verify_engine_artifacts().is_ok()
+    unsafe { flutter_sys::FlutterEngineRunsAOTCompiledDartCode() }
 }
 
 #[allow(non_upper_case_globals)]

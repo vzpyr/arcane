@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::env::{get_path, pinned_engine_revision};
+use crate::env::get_path;
 
 #[derive(Debug, Clone)]
 pub struct SdkInfo {
@@ -92,19 +92,105 @@ pub fn get_sdk_engine_revision(flutter_bin: &Path, sdk_root: &Path) -> Result<St
     Ok(rev.trim().to_string())
 }
 
+pub fn ensure_engine_for_revision(
+    engine_revision: &str,
+    sdk_root: &Path,
+) -> Result<PathBuf, String> {
+    let current_rev = crate::env::loaded_engine_revision();
+    if current_rev == engine_revision {
+        return crate::env::find_engine_dir();
+    }
+
+    let cache_dir = crate::env::cache_dir()
+        .join("engines")
+        .join(engine_revision);
+    let engine_path = cache_dir.join("libflutter_engine.so");
+    let icu_path = cache_dir.join("icudtl.dat");
+
+    if engine_path.exists() && icu_path.exists() {
+        return Ok(cache_dir);
+    }
+
+    std::fs::create_dir_all(&cache_dir).map_err(|e| {
+        format!(
+            "Failed to create engine cache directory {}: {}",
+            cache_dir.display(),
+            e
+        )
+    })?;
+
+    crate::logging::info(
+        "Fetching matching Flutter engine",
+        Some("engine"),
+        Some(&format!("revision: {}", engine_revision)),
+    );
+
+    let url = format!(
+        "https://storage.googleapis.com/flutter_infra_release/flutter/{}/linux-x64/linux-x64-embedder.zip",
+        engine_revision
+    );
+    let zip_dest = cache_dir.join("embedder.zip");
+    let response = ureq::get(&url).call().map_err(|e| {
+        format!(
+            "Failed to download Flutter engine for revision {}: {}",
+            engine_revision, e
+        )
+    })?;
+    let mut reader = response.into_reader();
+    let mut file = std::fs::File::create(&zip_dest)
+        .map_err(|e| format!("Failed to create temporary archive: {}", e))?;
+    std::io::copy(&mut reader, &mut file)
+        .map_err(|e| format!("Failed to write downloaded engine: {}", e))?;
+
+    let file = std::fs::File::open(&zip_dest)
+        .map_err(|e| format!("Failed to open engine archive: {}", e))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Failed to read engine archive: {}", e))?;
+    archive
+        .extract(&cache_dir)
+        .map_err(|e| format!("Failed to extract engine archive: {}", e))?;
+    let _ = std::fs::remove_file(&zip_dest);
+
+    let sdk_icu = sdk_root.join("bin/cache/artifacts/engine/linux-x64/icudtl.dat");
+    if sdk_icu.exists() {
+        let _ = std::fs::copy(&sdk_icu, &icu_path);
+    } else if let Ok(dir) = crate::env::find_engine_dir() {
+        let _ = std::fs::copy(dir.join("icudtl.dat"), &icu_path);
+    }
+
+    let _ = std::fs::write(cache_dir.join("engine.version"), engine_revision);
+
+    Ok(cache_dir)
+}
+
 pub fn resolve_and_verify_sdk() -> Result<SdkInfo, String> {
     let flutter_bin = find_flutter_binary()?;
     let sdk_root = derive_sdk_root(&flutter_bin)?;
     let engine_revision = get_sdk_engine_revision(&flutter_bin, &sdk_root)?;
 
-    let pinned = pinned_engine_revision();
-    if engine_revision != pinned {
-        return Err(format!(
-            "Flutter SDK engine revision mismatch: expected '{}', found '{}' at {}",
-            pinned,
-            engine_revision,
-            sdk_root.display()
-        ));
+    let loaded = crate::env::loaded_engine_revision();
+    if engine_revision != loaded {
+        let engine_dir = ensure_engine_for_revision(&engine_revision, &sdk_root)?;
+        if std::env::var("ARCANE_ENGINE_REEXEC").is_err() {
+            use std::os::unix::process::CommandExt;
+            let exe =
+                std::env::current_exe().map_err(|e| format!("Failed to get exe path: {}", e))?;
+            let mut cmd = std::process::Command::new(exe);
+            cmd.args(std::env::args_os().skip(1));
+            let cur_ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+            let new_ld = if cur_ld.is_empty() {
+                engine_dir.to_string_lossy().to_string()
+            } else {
+                format!("{}:{}", engine_dir.display(), cur_ld)
+            };
+            cmd.env("LD_LIBRARY_PATH", new_ld);
+            cmd.env("ARCANE_ENGINE_REEXEC", "1");
+            let err = cmd.exec();
+            return Err(format!(
+                "Failed to re-execute with matching engine: {}",
+                err
+            ));
+        }
     }
 
     Ok(SdkInfo {

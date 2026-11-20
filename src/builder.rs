@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::constants::FLUTTER_ASSEMBLE_BASE_ARGS;
+use crate::constants::{FLUTTER_ASSEMBLE_DEBUG_ARGS, FLUTTER_ASSEMBLE_RELEASE_ARGS};
 use crate::manifest::BundleManifest;
 use crate::validation::ValidatedBuildArgs;
 
@@ -138,8 +138,14 @@ pub fn execute_build(args: &ValidatedBuildArgs) -> Result<BuildSummary, String> 
         Some(&format!("output: {}", output_dir.display())),
     );
 
+    let build_args = if crate::env::is_aot_supported() {
+        FLUTTER_ASSEMBLE_RELEASE_ARGS
+    } else {
+        FLUTTER_ASSEMBLE_DEBUG_ARGS
+    };
+
     let mut cmd = std::process::Command::new(&args.sdk_info.flutter_bin);
-    for arg in FLUTTER_ASSEMBLE_BASE_ARGS {
+    for arg in build_args {
         cmd.arg(arg);
     }
     cmd.arg("-o").arg(temp_guard.path());

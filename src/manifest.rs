@@ -49,14 +49,37 @@ impl BundleManifest {
             ));
         }
 
-        let pinned = pinned_engine_revision();
-        if manifest.engine != pinned {
-            return Err(format!(
-                "Engine revision mismatch in {}: bundle built for {}, host requires {}",
-                path.display(),
-                manifest.engine,
-                pinned
-            ));
+        let loaded = crate::env::loaded_engine_revision();
+        if manifest.engine != loaded {
+            let cache_dir = crate::env::cache_dir()
+                .join("engines")
+                .join(&manifest.engine);
+            let has_cached = cache_dir.join("libflutter_engine.so").exists()
+                && cache_dir.join("icudtl.dat").exists();
+            if has_cached && std::env::var("ARCANE_ENGINE_REEXEC").is_err() {
+                use std::os::unix::process::CommandExt;
+                if let Ok(exe) = std::env::current_exe() {
+                    let mut cmd = std::process::Command::new(exe);
+                    cmd.args(std::env::args_os().skip(1));
+                    let cur_ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+                    let new_ld = if cur_ld.is_empty() {
+                        cache_dir.to_string_lossy().to_string()
+                    } else {
+                        format!("{}:{}", cache_dir.display(), cur_ld)
+                    };
+                    cmd.env("LD_LIBRARY_PATH", new_ld);
+                    cmd.env("ARCANE_ENGINE_REEXEC", "1");
+                    let _ = cmd.exec();
+                }
+            }
+            if manifest.engine != loaded {
+                return Err(format!(
+                    "Engine revision mismatch in {}: bundle built for {}, host requires {}",
+                    path.display(),
+                    manifest.engine,
+                    loaded
+                ));
+            }
         }
 
         Ok(manifest)

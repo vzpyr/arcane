@@ -14,10 +14,20 @@ pub const FLUTTER_BUILD_BUNDLE_ARGS: &[&str] = &[
     DART_ENTRY_POINT,
 ];
 
-pub const FLUTTER_ASSEMBLE_BASE_ARGS: &[&str] = &[
+pub const FLUTTER_ASSEMBLE_DEBUG_ARGS: &[&str] = &[
+    "assemble",
+    "-dTargetPlatform=linux-x64",
+    "-dBuildMode=debug",
+    "-dTargetFile=lib/main.dart",
+    "debug_bundle_linux-x64_assets",
+];
+
+pub const FLUTTER_ASSEMBLE_RELEASE_ARGS: &[&str] = &[
     "assemble",
     "-dTargetPlatform=linux-x64",
     "-dBuildMode=release",
     "-dTargetFile=lib/main.dart",
     "release_bundle_linux-x64_assets",
 ];
+
+pub const FLUTTER_ASSEMBLE_BASE_ARGS: &[&str] = FLUTTER_ASSEMBLE_RELEASE_ARGS;
