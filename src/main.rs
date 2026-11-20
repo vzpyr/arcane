@@ -292,7 +292,7 @@ fn main() {
                 let first_line = clean.lines().next().unwrap_or("syntax error").trim();
                 crate::logging::error("CLI parse error", Some("cli"), Some(first_line));
                 let subcmd = args.get(1).and_then(|s| s.to_str()).unwrap_or("");
-                if ["build", "reload", "run", "stop"].contains(&subcmd) {
+                if ["build", "reload", "run", "send", "stop"].contains(&subcmd) {
                     eprintln!("Run 'arcane {} --help' for usage", subcmd);
                 } else {
                     eprintln!("Run 'arcane --help' for usage");
@@ -762,8 +762,8 @@ fn run_command(command: Commands) -> Result<(), String> {
                 .insert_source(listener_source, move |_readiness, listener, state| {
                     while let Ok((stream, _)) = listener.accept() {
                         let reload_tx = ipc_reload_tx.clone();
-                        crate::ipc::handle_client_connection(stream, |action, client_stream| {
-                            match action {
+                        crate::ipc::handle_client_connection(stream, |req, client_stream| {
+                            match req.action.as_str() {
                                 "stop" => {
                                     state.shutdown();
                                     (crate::ipc::IpcActionOutcome::Done, Ok(()))
@@ -840,6 +840,20 @@ fn run_command(command: Commands) -> Result<(), String> {
                                             }
                                         }
                                     }
+                                }
+                                "send" => {
+                                    let message = match &req.message {
+                                        Some(m) if !m.is_empty() => m,
+                                        _ => {
+                                            return (
+                                                crate::ipc::IpcActionOutcome::Done,
+                                                Err("Missing message for send action".to_string()),
+                                            );
+                                        }
+                                    };
+                                    let res =
+                                        state.send_custom_message(message, req.payload.as_deref());
+                                    (crate::ipc::IpcActionOutcome::Done, res)
                                 }
                                 _ => (
                                     crate::ipc::IpcActionOutcome::Done,
@@ -940,6 +954,12 @@ fn run_command(command: Commands) -> Result<(), String> {
             drop(lock);
 
             Ok(())
+        }
+
+        Commands::Send(args) => {
+            let display =
+                crate::env::get_wayland_display().unwrap_or_else(|| "wayland-0".to_string());
+            crate::ipc::client_send(&display, &args.message, args.payload.as_deref())
         }
 
         Commands::Stop(_) => {

@@ -89,6 +89,32 @@ class ShellState extends ChangeNotifier {
 
   ShellState._() {
     _initMetrics();
+    _initIpcMessages();
+  }
+
+  void _initIpcMessages() {
+    ShellBridge.instance.onMessage.listen((msg) {
+      switch (msg.name) {
+        case 'toggle-launcher':
+        case 'launcher':
+          toggleLauncher();
+          break;
+        case 'toggle-settings':
+        case 'settings':
+          toggleSettings();
+          break;
+        case 'toggle-monitor':
+        case 'monitor':
+          toggleMonitor();
+          break;
+        case 'toggle-side-panel':
+        case 'side-panel':
+          toggleSidePanel();
+          break;
+        default:
+          break;
+      }
+    });
   }
 
   int activeWorkspace = 1;

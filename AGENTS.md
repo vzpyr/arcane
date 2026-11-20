@@ -39,7 +39,7 @@ arcane/
 │   ├── validation.rs         # Validation layer for paths, environment, SDK, and bundles
 │   ├── builder.rs            # AOT bundle builder (flutter assemble invocation, atomic swap)
 │   ├── manifest.rs           # AOT bundle manifest schema and verification
-│   ├── ipc.rs                # Single-instance lock and Unix domain socket IPC (reload/stop)
+│   ├── ipc.rs                # Single-instance lock and Unix domain socket IPC (reload/stop/send)
 │   ├── reload.rs             # JIT VM service hot reload and AOT engine reload
 │   ├── watcher.rs            # Inotify-based file watcher with debouncing for JIT auto-reload
 │   ├── engine.rs             # Flutter C Embedder API wrapper and TaskRunnerState

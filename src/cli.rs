@@ -36,7 +36,20 @@ pub enum Commands {
     Run(RunArgs),
 
     #[command(disable_help_flag = true)]
+    Send(SendArgs),
+
+    #[command(disable_help_flag = true)]
     Stop(EmptyArgs),
+}
+
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct SendArgs {
+    pub message: String,
+
+    pub payload: Option<String>,
+
+    #[arg(long, action = clap::ArgAction::Help, help = "print help")]
+    pub help: Option<bool>,
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq, Default)]

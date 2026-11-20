@@ -13,6 +13,10 @@ use crate::env::get_xdg_runtime_dir;
 pub struct IpcRequest {
     pub version: u32,
     pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -177,9 +181,9 @@ pub fn verify_peer_uid(stream: &UnixStream) -> bool {
     cred.uid == current_uid
 }
 
-pub fn send_ipc_request(
+pub fn send_ipc_payload(
     display: &str,
-    action: &str,
+    request: &IpcRequest,
     timeout: Duration,
 ) -> Result<IpcResponse, String> {
     let sock_path = socket_path(display)?;
@@ -202,12 +206,7 @@ pub fn send_ipc_request(
     stream.set_read_timeout(Some(timeout)).ok();
     stream.set_write_timeout(Some(timeout)).ok();
 
-    let request = IpcRequest {
-        version: 1,
-        action: action.to_string(),
-    };
-
-    let mut json = serde_json::to_string(&request)
+    let mut json = serde_json::to_string(request)
         .map_err(|e| format!("Failed to serialize IPC request: {}", e))?;
     json.push('\n');
 
@@ -232,6 +231,20 @@ pub fn send_ipc_request(
         .map_err(|e| format!("Invalid JSON response from Arcane instance: {}", e))?;
 
     Ok(response)
+}
+
+pub fn send_ipc_request(
+    display: &str,
+    action: &str,
+    timeout: Duration,
+) -> Result<IpcResponse, String> {
+    let request = IpcRequest {
+        version: 1,
+        action: action.to_string(),
+        message: None,
+        payload: None,
+    };
+    send_ipc_payload(display, &request, timeout)
 }
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -264,7 +277,7 @@ pub fn send_ipc_response(stream: &mut UnixStream, response: &IpcResponse) {
 
 pub fn handle_client_connection<F>(mut stream: UnixStream, mut on_action: F)
 where
-    F: FnMut(&str, &mut UnixStream) -> (IpcActionOutcome, Result<(), String>),
+    F: FnMut(&IpcRequest, &mut UnixStream) -> (IpcActionOutcome, Result<(), String>),
 {
     stream.set_nonblocking(false).ok();
     if !verify_peer_uid(&stream) {
@@ -300,7 +313,7 @@ where
                     send_ipc_response(&mut stream, &resp);
                 }
                 "stop" => {
-                    let (outcome, res) = on_action("stop", &mut stream);
+                    let (outcome, res) = on_action(&req, &mut stream);
                     if outcome == IpcActionOutcome::Done {
                         let resp = match res {
                             Ok(()) => IpcResponse {
@@ -329,7 +342,7 @@ where
                         };
                         send_ipc_response(&mut stream, &resp);
                     } else {
-                        let (outcome, res) = on_action("reload", &mut stream);
+                        let (outcome, res) = on_action(&req, &mut stream);
                         if outcome == IpcActionOutcome::Done {
                             mark_reload_finished();
                             let resp = match res {
@@ -346,6 +359,24 @@ where
                             };
                             send_ipc_response(&mut stream, &resp);
                         }
+                    }
+                }
+                "send" => {
+                    let (outcome, res) = on_action(&req, &mut stream);
+                    if outcome == IpcActionOutcome::Done {
+                        let resp = match res {
+                            Ok(()) => IpcResponse {
+                                version: 1,
+                                ok: true,
+                                error: None,
+                            },
+                            Err(e) => IpcResponse {
+                                version: 1,
+                                ok: false,
+                                error: Some(e),
+                            },
+                        };
+                        send_ipc_response(&mut stream, &resp);
                     }
                 }
                 other => {
@@ -374,6 +405,34 @@ where
             };
             send_ipc_response(&mut stream, &resp);
         }
+    }
+}
+
+pub fn client_send(display: &str, message: &str, payload: Option<&str>) -> Result<(), String> {
+    crate::logging::info(
+        "Send requested",
+        Some("ipc"),
+        Some(&format!(
+            "message: {}{}",
+            message,
+            payload
+                .map(|p| format!(", payload: {}", p))
+                .unwrap_or_default()
+        )),
+    );
+    let request = IpcRequest {
+        version: 1,
+        action: "send".to_string(),
+        message: Some(message.to_string()),
+        payload: payload.map(|s| s.to_string()),
+    };
+    let resp = send_ipc_payload(display, &request, Duration::from_secs(5))?;
+    if resp.ok {
+        crate::logging::info("Message sent", Some("ipc"), Some(message));
+        Ok(())
+    } else {
+        let err = resp.error.unwrap_or_else(|| "unknown error".to_string());
+        Err(format!("Send failed: {}", err))
     }
 }
 

@@ -3,6 +3,25 @@ import 'package:flutter/services.dart';
 import 'screencopy.dart';
 import 'types.dart';
 
+class ShellMessage {
+  final String name;
+  final String? payload;
+
+  const ShellMessage({
+    required this.name,
+    this.payload,
+  });
+
+  String get message => name;
+
+  factory ShellMessage.fromMap(Map<dynamic, dynamic> map) {
+    return ShellMessage(
+      name: (map['message'] ?? map['name']) as String,
+      payload: map['payload'] as String?,
+    );
+  }
+}
+
 class ShellBridge {
   static final ShellBridge instance = ShellBridge._();
 
@@ -28,6 +47,8 @@ class ShellBridge {
       StreamController<Map<dynamic, dynamic>>.broadcast();
   final StreamController<int> _foreignToplevelClosedController =
       StreamController<int>.broadcast();
+  final StreamController<ShellMessage> _messageController =
+      StreamController<ShellMessage>.broadcast();
 
   List<WlOutput> _currentOutputs = [];
 
@@ -43,6 +64,9 @@ class ShellBridge {
       _foreignToplevelUpdatedController.stream;
   Stream<int> get onForeignToplevelClosed =>
       _foreignToplevelClosedController.stream;
+  Stream<ShellMessage> get onMessage => _messageController.stream;
+  Stream<ShellMessage> onMessageNamed(String name) =>
+      onMessage.where((m) => m.name == name);
 
   ShellBridge._() {
     _channel.setMethodCallHandler(_handleMethodCall);
@@ -83,6 +107,11 @@ class ShellBridge {
         final map = call.arguments as Map<dynamic, dynamic>;
         final handleId = (map['handleId'] as num).toInt();
         _foreignToplevelClosedController.add(handleId);
+        break;
+      case 'customMessage':
+      case 'message':
+        final map = call.arguments as Map<dynamic, dynamic>;
+        _messageController.add(ShellMessage.fromMap(map));
         break;
       default:
         break;

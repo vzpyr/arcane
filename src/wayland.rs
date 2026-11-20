@@ -336,6 +336,34 @@ impl WaylandState {
         self.engine = Some(engine);
     }
 
+    pub fn send_custom_message(&self, message: &str, payload: Option<&str>) -> Result<(), String> {
+        if let Some(engine) = &self.engine {
+            let map = vec![
+                (
+                    Value::String("message".to_string()),
+                    Value::String(message.to_string()),
+                ),
+                (
+                    Value::String("name".to_string()),
+                    Value::String(message.to_string()),
+                ),
+                (
+                    Value::String("payload".to_string()),
+                    match payload {
+                        Some(p) => Value::String(p.to_string()),
+                        None => Value::Null,
+                    },
+                ),
+            ];
+            let encoded =
+                StandardMethodCodec::encode_method_call("customMessage", &Value::Map(map));
+            engine.send_platform_message("arcane", &encoded);
+            Ok(())
+        } else {
+            Err("Flutter engine is not running".to_string())
+        }
+    }
+
     pub fn on_vsync_request(&mut self, baton: isize) {
         let Some(engine) = &self.engine else {
             return;
