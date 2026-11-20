@@ -1,27 +1,39 @@
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(serde::Deserialize)]
-struct EngineConfigFile {
-    url: String,
-    sha256: String,
-}
+const DEFAULT_ENGINE_REVISION: &str = "89c39edfdfae2949f6806e4a315c0c08522238b7";
 
-#[derive(serde::Deserialize)]
-#[allow(dead_code)]
-struct EngineConfig {
-    engine_hash: String,
-    files: std::collections::HashMap<String, EngineConfigFile>,
-}
-
-fn verify_checksum(path: &Path, expected_hex: &str) -> bool {
-    let Ok(data) = fs::read(path) else {
-        return false;
-    };
-    let hash = Sha256::digest(&data);
-    let hex = hex::encode(hash);
-    hex.eq_ignore_ascii_case(expected_hex)
+fn resolve_engine_revision() -> (String, Option<PathBuf>) {
+    if let Ok(rev) = std::env::var("FLUTTER_ENGINE_REVISION") {
+        let rev = rev.trim().to_string();
+        if !rev.is_empty() {
+            return (rev, None);
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for entry in path_var.split(':') {
+            if entry.is_empty() {
+                continue;
+            }
+            let candidate = Path::new(entry).join("flutter");
+            if candidate.is_file()
+                && let Ok(canonical) = fs::canonicalize(&candidate)
+                && let Some(bin_dir) = canonical.parent()
+                && let Some(sdk_root) = bin_dir.parent()
+            {
+                let version_file = sdk_root.join("bin/internal/engine.version");
+                if version_file.is_file()
+                    && let Ok(content) = fs::read_to_string(&version_file)
+                {
+                    let rev = content.trim().to_string();
+                    if !rev.is_empty() {
+                        return (rev, Some(version_file));
+                    }
+                }
+            }
+        }
+    }
+    (DEFAULT_ENGINE_REVISION.to_string(), None)
 }
 
 fn extract_zip(zip_path: &Path, out_dir: &Path) {
@@ -54,24 +66,52 @@ fn download_file(url: &str, dest: &Path) {
 }
 
 fn main() {
-    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let config_path = manifest_dir.join("engine.json");
-    let config_data = fs::read_to_string(&config_path).expect("Could not read engine.json");
-    let config: EngineConfig = serde_json::from_str(&config_data).expect("Invalid engine.json");
+    let (engine_revision, version_file) = resolve_engine_revision();
+
+    println!("cargo:rerun-if-env-changed=FLUTTER_ENGINE_REVISION");
+    println!("cargo:rerun-if-env-changed=PATH");
+    if let Some(ref vf) = version_file {
+        println!("cargo:rerun-if-changed={}", vf.display());
+    }
+    println!(
+        "cargo:rustc-env=ARCANE_BUILD_ENGINE_REVISION={}",
+        engine_revision
+    );
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let engine_dir = out_dir.join("engine");
     fs::create_dir_all(&engine_dir).unwrap();
 
-    for (name, file_info) in &config.files {
-        let zip_path = engine_dir.join(format!("{}.zip", name));
-        if !zip_path.exists() || !verify_checksum(&zip_path, &file_info.sha256) {
-            download_file(&file_info.url, &zip_path);
-            if !verify_checksum(&zip_path, &file_info.sha256) {
-                panic!("Checksum verification failed for {}", zip_path.display());
-            }
-            extract_zip(&zip_path, &engine_dir);
-        }
+    let version_marker = engine_dir.join("engine.version");
+    let is_cached = version_marker.exists()
+        && fs::read_to_string(&version_marker)
+            .map(|v| v.trim() == engine_revision)
+            .unwrap_or(false)
+        && engine_dir.join("libflutter_engine.so").exists()
+        && engine_dir.join("flutter_embedder.h").exists()
+        && engine_dir.join("icudtl.dat").exists();
+
+    if !is_cached {
+        let embedder_url = format!(
+            "https://storage.googleapis.com/flutter_infra_release/flutter/{}/linux-x64/linux-x64-embedder.zip",
+            engine_revision
+        );
+        let embedder_zip = engine_dir.join("embedder.zip");
+        download_file(&embedder_url, &embedder_zip);
+        extract_zip(&embedder_zip, &engine_dir);
+        let _ = fs::remove_file(&embedder_zip);
+
+        let artifacts_url = format!(
+            "https://storage.googleapis.com/flutter_infra_release/flutter/{}/linux-x64/artifacts.zip",
+            engine_revision
+        );
+        let artifacts_zip = engine_dir.join("artifacts.zip");
+        download_file(&artifacts_url, &artifacts_zip);
+        extract_zip(&artifacts_zip, &engine_dir);
+        let _ = fs::remove_file(&artifacts_zip);
+
+        fs::write(&version_marker, &engine_revision)
+            .expect("Failed to write engine.version marker");
     }
 
     let header_path = engine_dir.join("flutter_embedder.h");
@@ -98,7 +138,6 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", engine_dir.display());
     println!("cargo:rustc-link-lib=dylib=flutter_engine");
     println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
-    println!("cargo:rerun-if-changed=engine.json");
     println!("cargo:rerun-if-changed={}", header_path.display());
 
     if let Some(target_dir) = out_dir.ancestors().nth(3) {
@@ -118,10 +157,10 @@ fn main() {
                 let _ = fs::copy(&src_icu, deps_dir.join("icudtl.dat"));
             }
         }
-        let _ = fs::write(target_dir.join("engine.version"), &config.engine_hash);
+        let _ = fs::write(target_dir.join("engine.version"), &engine_revision);
         let deps_dir = target_dir.join("deps");
         if deps_dir.is_dir() {
-            let _ = fs::write(deps_dir.join("engine.version"), &config.engine_hash);
+            let _ = fs::write(deps_dir.join("engine.version"), &engine_revision);
         }
     }
 }

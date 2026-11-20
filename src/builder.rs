@@ -168,7 +168,7 @@ pub fn execute_build(args: &ValidatedBuildArgs) -> Result<BuildSummary, String> 
             .map_err(|e| format!("Failed to copy icudtl.dat into bundle: {}", e))?;
     }
 
-    BundleManifest::for_pinned_engine().write_to_dir(temp_guard.path())?;
+    BundleManifest::new(&args.sdk_info.engine_revision).write_to_dir(temp_guard.path())?;
 
     let temp_path = temp_guard.path().to_path_buf();
     temp_guard.disarm();

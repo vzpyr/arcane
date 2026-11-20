@@ -33,8 +33,7 @@ Single source of truth for AI agents and human contributors working on `Arcane`.
 ```
 arcane/
 ├── Cargo.toml / Cargo.lock   # Rust crate configuration (edition 2024)
-├── build.rs                  # Downloads pinned Flutter engine and generates FFI bindings
-├── engine.json               # Pinned Flutter engine commit hash, URLs, and checksums
+├── build.rs                  # Resolves Flutter engine from SDK or default and generates FFI bindings
 ├── src/
 │   ├── main.rs               # Entrypoint, CLI execution, signal handling, Calloop event loop
 │   ├── cli.rs                # CLI argument parser (clap)

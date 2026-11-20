@@ -69,18 +69,10 @@ pub fn cache_dir() -> PathBuf {
     }
 }
 
-#[derive(serde::Deserialize)]
-struct EngineConfig {
-    engine_hash: String,
-}
+pub const BUILD_ENGINE_REVISION: &str = env!("ARCANE_BUILD_ENGINE_REVISION");
 
 pub fn pinned_engine_revision() -> &'static str {
-    static REVISION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    REVISION.get_or_init(|| {
-        let json_str = include_str!("../engine.json");
-        let config: EngineConfig = serde_json::from_str(json_str).expect("Invalid engine.json");
-        config.engine_hash
-    })
+    BUILD_ENGINE_REVISION
 }
 
 pub fn loaded_engine_revision() -> String {
