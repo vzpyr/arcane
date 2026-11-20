@@ -43,6 +43,7 @@ class _LayerSurfaceState extends State<LayerSurface>
   FlutterView? _view;
   InputRegionRegistry? _registry;
   BlurRegionRegistry? _blurRegistry;
+  int _generation = 0;
 
   Map<String, dynamic> _makeConfig() => {
         'output': widget.output?.id,
@@ -76,9 +77,10 @@ class _LayerSurfaceState extends State<LayerSurface>
   }
 
   Future<void> _createSurface() async {
+    final generation = ++_generation;
     final viewId = await ShellBridge.instance.createLayerSurface(_makeConfig());
     debugPrint('LayerSurface._createSurface viewId=$viewId');
-    if (!mounted) {
+    if (!mounted || generation != _generation) {
       ShellBridge.instance.destroySurface(viewId);
       return;
     }
@@ -90,6 +92,25 @@ class _LayerSurfaceState extends State<LayerSurface>
       ..backgroundBlur = widget.backgroundBlur;
 
     _resolveView();
+  }
+
+  void _destroySurface() {
+    _generation++;
+    final viewId = _viewId;
+    _viewId = null;
+    _view = null;
+    _registry?.dispose();
+    _registry = null;
+    _blurRegistry?.dispose();
+    _blurRegistry = null;
+    if (viewId != null) {
+      ShellBridge.instance.destroySurface(viewId);
+    }
+  }
+
+  void _recreateSurface() {
+    _destroySurface();
+    _createSurface();
   }
 
   void _resolveView() {
@@ -116,6 +137,15 @@ class _LayerSurfaceState extends State<LayerSurface>
   @override
   void didUpdateWidget(LayerSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
+
+    if (oldWidget.layer != widget.layer ||
+        oldWidget.namespace != widget.namespace ||
+        oldWidget.output != widget.output ||
+        oldWidget.keyboardInteractivity != widget.keyboardInteractivity) {
+      _recreateSurface();
+      return;
+    }
+
     if (_viewId != null) {
       if (oldWidget.captureAllInput != widget.captureAllInput) {
         _registry?.captureAllInput = widget.captureAllInput;
@@ -123,14 +153,10 @@ class _LayerSurfaceState extends State<LayerSurface>
       if (oldWidget.backgroundBlur != widget.backgroundBlur) {
         _blurRegistry?.backgroundBlur = widget.backgroundBlur;
       }
-      if (oldWidget.layer != widget.layer ||
-          oldWidget.namespace != widget.namespace ||
-          oldWidget.anchor != widget.anchor ||
+      if (oldWidget.anchor != widget.anchor ||
           oldWidget.size != widget.size ||
           oldWidget.exclusiveZone != widget.exclusiveZone ||
-          oldWidget.margin != widget.margin ||
-          oldWidget.keyboardInteractivity != widget.keyboardInteractivity ||
-          oldWidget.output != widget.output) {
+          oldWidget.margin != widget.margin) {
         ShellBridge.instance.updateLayerSurface(_viewId!, _makeConfig());
       }
     }
@@ -139,11 +165,7 @@ class _LayerSurfaceState extends State<LayerSurface>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    if (_viewId != null) {
-      ShellBridge.instance.destroySurface(_viewId!);
-    }
-    _registry?.dispose();
-    _blurRegistry?.dispose();
+    _destroySurface();
     super.dispose();
   }
 
