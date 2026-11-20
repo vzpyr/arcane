@@ -77,7 +77,7 @@ class _LockSurfaceState extends State<LockSurface> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     if (_view == null) {
-      return const SizedBox.shrink();
+      return const ViewCollection(views: []);
     }
     return View(
       view: _view!,
