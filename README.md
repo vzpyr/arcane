@@ -1,115 +1,123 @@
-# Arcane
+<div align="center">
+  <p><img src="assets/arcane-banner.png"></p>
+  <p>a zero-monolith flutter shell host for wayland.</p>
+  <p>
+    <a href="#features">features</a> |
+    <a href="#how-to-use">how to use</a> |
+    <a href="#how-to-build">how to build</a> |
+    <a href="#why">why</a> |
+  	<a href="#erm">erm</a> |
+    <a href="#license">license</a>
+  </p>
+</div>
 
-A zero-monolith Flutter shell host for Wayland written in Rust.
+# features
 
-## CLI Reference
+### architecture
+- zero monolith: rust knows nothing about your shell or services (all ui and logic are in flutter/dart)
+- single multi-view engine: one flutter engine and dart vm driving multiple native wayland surfaces simultaneously via flutter's multi-view embedder api
+- single-threaded event loop: orchestrated on a single thread using `calloop`, bridging engine task runners, wayland event dispatching, and rendering without locking or synchronization overhead
 
-```
-Zero-monolith Flutter shell host for Wayland
+### surface types
+- LayerSurface (`zwlr_layer_shell_v1`): for bars, docks, panels, and launchers with custom layers, anchors, margins, exclusive zones, and keyboard interactivity modes
+- WindowSurface (`xdg_shell`): for normal desktop windows and control centers with configurable min/max bounds, decorations, and interactive drag areas
+- PopupSurface (`xdg_popup`): for menus, applets, and dropdowns anchored to parent surfaces with grab support
+- LockSurface (`ext_session_lock_v1`): for multi-display lockscreens with secure session locking
 
-Usage: arcane [COMMAND]
+### compositor protocols
+- background blur (`ext_background_effect_v1`): `BlurRegion` widget for real-time compositor blur underneath transparent surfaces
+- input regions (`wl_surface.set_input_region`): `InputRegion` widget that allow clicks and touches to pass through transparent headroom to underlying windows
+- foreign toplevels (`zwlr_foreign_toplevel_manager_v1`): track and control running desktop windows
+- gamma controls (`zwlr_gamma_control_manager_v1`): hardware gamma adjustments and color temperature calculation (kelvin to rgb ramps)
+- system clipboard (`zwlr_data_control_manager_v1`/`wl_data_device_manager`): global clipboard read/write
+- screencopy (`zwlr_screencopy_manager_v1`): capture display frames
+- cursor shape (`wp_cursor_shape_device_v1`): compositor-driven cursor shapes
 
-Commands:
-  build   build an AOT bundle from a Flutter project directory
-  reload  reload the running instance (jit hot-reloads, aot restarts)
-  run     run a Flutter shell application
-  stop    stop the running Arcane instance
+### rendering & display
+- gpu/cpu: hardware-accelerated egl (`wayland-egl`) with automatic fallback (or optionally forced) to software (`wl_shm`)
+- fractional scaling: sharp rendering on mixed-dpi displays using `wp_fractional_scale_manager_v1`/`wp_viewporter` without double scaling
+- multi-monitor awareness: dynamic output hotplugging and per-display geometry tracking (`wl_output`)
 
-Options:
-      --help     print help
-      --version  print version
+### developer workflow
+- daemon ipc: control the running instance via the cli
+- jit mode: run/test raw projects with dart vm service integration and hot reloading/file watching (requires flutter sdk)
+- build: build production bundles with atomic swap and manifest verification (requires flutter sdk)
+- aot mode: run production bundles (does not require flutter sdk)
 
-Environment:
-  PATH             directories to scan when resolving the 'flutter' executable
-  WAYLAND_DISPLAY  name of the Wayland display socket to connect to
-  XDG_RUNTIME_DIR  base directory for runtime files, locks, and IPC sockets
+# how to use
 
-Exit codes:
-  0  success
-  1  runtime or validation failure (path, permission, environment, engine, build)
-  2  usage error (syntax, flags, arg count)
-```
+### development (jit)
 
-### Commands
-
-#### `arcane build <project-dir> <output-dir> [OPTIONS]`
-Build an AOT bundle from a Flutter project directory. The output directory must be missing, empty, or a previous Arcane bundle (which is replaced).
-
-```
-Arguments:
-  <PROJECT_DIR>  Flutter project directory
-  <OUTPUT_DIR>   the output directory must be missing, empty, or a previous Arcane bundle (which is replaced)
-
-Options:
-      --debug    enable debug logging (TRACE)
-      --help     print help
-      --verbose  enable verbose logging (DEBUG)
-```
-
-#### `arcane reload`
-Reload the running instance (jit hot-reloads, aot restarts).
-
-```
-Options:
-      --help  print help
-```
-
-#### `arcane run <path> [OPTIONS]`
-Run a Flutter shell application.
-
-```
-Arguments:
-  <PATH>  path to Flutter project directory or built bundle directory
-
-Options:
-      --debug                enable debug logging (TRACE)
-      --help                 print help
-      --mode <MODE>          execution mode: jit (dev) or aot (release) [possible values: jit, aot]
-      --renderer <RENDERER>  renderer backend: auto or software (default: auto) [default: auto] [possible values: auto, software]
-      --verbose              enable verbose logging (DEBUG)
-      --watch                reload automatically when Dart files change (jit only)
-```
-
-#### `arcane stop`
-Stop the running Arcane instance.
-
-```
-Options:
-      --help  print help
-```
-
----
-
-## Engine Runtime Modes & Limitations
-
-### JIT Mode (Development)
-- Default runtime mode when running a Flutter project directory (`arcane run <project>`).
-- Fully functional with Dart VM service, hot reload (`arcane reload`), and file watching (`--watch`).
-- Engine flags bind the VM service to loopback with authentication codes enabled.
-
-### AOT Mode (Release)
-- `arcane build <project> <output>` compiles self-contained AOT release bundles containing `manifest.json`, `app.so`, `flutter_assets`, and `icudtl.dat`.
-- **Runtime limitation:** Upstream Google prebuilt Flutter embedders (`linux-x64-embedder.zip` on Google Cloud Storage) are compiled exclusively in JIT / debug mode. Google's release CI for Linux desktop only publishes the GTK desktop runner (`linux-x64-flutter-gtk.zip`), not the standalone release embedder.
-- Because the pinned engine downloaded by `build.rs` is JIT-only, running an AOT bundle (`arcane run <bundle>` or `arcane run <bundle> --mode aot`) will fail before starting the engine with:
-  ```
-  [ERROR] AOT mode is not supported by the installed Flutter engine (engine): expected release engine at <repo>/.engine/release/libflutter_engine.so
-  ```
-- To execute AOT bundles, an AOT-capable (release-mode) `libflutter_engine.so` must be placed at `.engine/release/libflutter_engine.so`.
-
----
-
-## Verification & Testing
+run a flutter project directly. changes can be watched and hot-reloaded automatically:
 
 ```bash
-# Rust linter (zero warnings enforced)
-cargo clippy -- -D warnings
-
-# Rust unit and integration tests
-cargo test
-
-# Dart package unit tests
-cd packages/arcane && flutter test && cd ../..
-
-# Flutter analyzer
-flutter analyze packages/arcane examples/spike
+# run with file watcher
+arcane run ./examples/spike --watch
 ```
+
+### production (aot)
+
+build a self-contained release bundle and run it without requiring the flutter sdk afterwards:
+
+```bash
+# compile a bundle
+arcane build ./examples/spike ./dist/spike
+
+# run the bundle
+arcane run ./dist/spike
+```
+
+### daemon control
+
+arcane enforces a single running instance per session and can be controlled remotely over unix sockets:
+
+```bash
+# reload the running shell (jit = hot-reload, aot = restart)
+arcane reload
+
+# stop the running instance
+arcane stop
+```
+
+### software rendering
+
+force software rasterization via `wl_shm` if wanting to run without gpu acceleration:
+
+```bash
+arcane run ./examples/spike --renderer software
+```
+
+# how to build
+
+you need a modern rust toolchain (rust 1.85+/2024) and these packages:
+
+- arch: `sudo pacman -S clang git libxkbcommon pkgconf wayland`
+- debian/ubuntu: `sudo apt install build-essential git libclang-dev libwayland-dev libxkbcommon-dev pkg-config`
+- fedora: `sudo dnf install clang-devel gcc git libxkbcommon-devel pkgconf-pkg-config wayland-devel`
+
+once you have all requirements:
+
+```bash
+git clone https://github.com/user/arcane.git
+cd arcane
+cargo build --release
+```
+
+the binary (and the required libflutter_engine.so/icudtl.dat) will land in `target/release/`.
+
+# why
+
+arcane brings flutter's declarative ui ecosystem to native wayland surfaces.
+
+- dart over qml/js: a soundly typed language with async/await, streams, and pub.dev packages (no custom c++ plugins required)
+- zero-monolith design: the host strictly handles wayland protocols and surface lifecycles, while widgets and services stay in user space
+- graphics & shaders: smoothly run rich animations, custom canvas painting, gesture recognition, and custom glsl shaders
+- stateful hot reload: update ui and logic instantly on save without restarting the shell or losing state
+
+# erm
+
+yes, ai is involved.
+
+# license
+
+[gpl-3.0](LICENSE)
