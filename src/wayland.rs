@@ -843,24 +843,14 @@ impl WaylandState {
 
     pub fn on_key_repeat(&mut self, event: KeyEvent) {
         if let Some(engine) = &self.engine {
-            let c_char = event
-                .utf8
-                .as_ref()
-                .and_then(|s| std::ffi::CString::new(s.as_str()).ok());
-            let char_ptr = c_char.as_ref().map(|c| c.as_ptr());
             let key_event = InputState::make_key_event(
                 FlutterKeyEventType_kFlutterKeyEventTypeRepeat,
                 event.raw_code,
                 event.keysym.raw(),
-                char_ptr,
+                None,
             );
             engine.send_key_event(&key_event);
-            self.send_raw_key_event(
-                "keydown",
-                event.raw_code,
-                event.keysym.raw(),
-                event.utf8.as_ref(),
-            );
+            self.send_raw_key_event("keydown", event.raw_code, event.keysym.raw(), None);
         }
         self.handle_text_input_key(event.keysym.raw(), event.utf8.as_ref());
     }
@@ -3380,24 +3370,14 @@ impl KeyboardHandler for WaylandState {
             )),
         );
         if let Some(engine) = &self.engine {
-            let c_char = event
-                .utf8
-                .as_ref()
-                .and_then(|s| std::ffi::CString::new(s.as_str()).ok());
-            let char_ptr = c_char.as_ref().map(|c| c.as_ptr());
             let key_event = InputState::make_key_event(
                 FlutterKeyEventType_kFlutterKeyEventTypeDown,
                 event.raw_code,
                 event.keysym.raw(),
-                char_ptr,
+                None,
             );
             engine.send_key_event(&key_event);
-            self.send_raw_key_event(
-                "keydown",
-                event.raw_code,
-                event.keysym.raw(),
-                event.utf8.as_ref(),
-            );
+            self.send_raw_key_event("keydown", event.raw_code, event.keysym.raw(), None);
         }
         self.handle_text_input_key(event.keysym.raw(), event.utf8.as_ref());
     }
