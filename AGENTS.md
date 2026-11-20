@@ -20,7 +20,7 @@ Single source of truth for AI agents and human contributors working on `Arcane`.
 ## 2. Non-Negotiable Development Guidelines
 
 - **Never write comments:** Code in this repository must not contain comments (no line, block, doc, or inner comments). Code must be self-explanatory.
-- **Always format:** Run `cargo fmt --all` for Rust and `dart format packages/ examples/` for Dart before completing any task.
+- **Always format:** Run `cargo fmt --all` for Rust and `dart format packages/` for Dart before completing any task.
 - **Commit style:** All commits must use a concise, single-line, fully lowercase message following conventional commits format: `type(scope): description`.
 - **Test policy:** Tests may only be created temporarily during local debugging or verification. Never commit tests into the repository.
 - **Dependencies:** Always use latest library versions unless they cause build or dependency conflicts. Sort dependencies alphabetically in `Cargo.toml` and `pubspec.yaml`.
@@ -56,28 +56,26 @@ arcane/
 │       ├── mod.rs            # RenderBackend trait and backend selection
 │       ├── egl.rs            # EGL / GLES backend (wayland-egl)
 │       └── shm.rs            # Software fallback backend (wl_shm)
-├── packages/
-│   └── arcane/               # Flutter package exposed to shell applications
-│       └── lib/
-│           ├── arcane.dart           # Public exports
-│           └── src/
-│               ├── bridge.dart        # ShellBridge MethodChannel communication
-│               ├── types.dart         # WlOutput, WlEdges, WlLayer, WlKeyboardInteractivity
-│               ├── layer_surface.dart # LayerSurface widget (zwlr_layer_shell_v1)
-│               ├── window_surface.dart# WindowSurface widget (xdg_toplevel)
-│               ├── popup_surface.dart # PopupSurface widget (xdg_popup via xdg_positioner)
-│               ├── lock_surface.dart  # LockSurface widget (ext_session_lock_v1)
-│               ├── input_region.dart  # InputRegion and hit-test boundary widgets
-│               ├── blur_region.dart   # BlurRegion background blur widget
-│               ├── clipboard.dart     # GlobalClipboard system clipboard stream
-│               ├── gamma.dart         # GammaController and color temperature
-│               ├── foreign_toplevel.dart # ForeignToplevelManager for taskbars and docks
-│               ├── drag_area.dart     # WindowDragArea interactive move handle
-│               ├── screencopy.dart    # Screencopy protocol bindings
-│               ├── headroom_helper.dart# Headroom margin and click-through helper
-│               └── shell_outputs.dart # Multi-display InheritedWidget
-└── examples/
-    └── spike/                # Reference shell showcase app
+└── packages/
+    └── arcane/               # Flutter package exposed to shell applications
+        └── lib/
+            ├── arcane.dart           # Public exports
+            └── src/
+                ├── bridge.dart        # ShellBridge MethodChannel communication
+                ├── types.dart         # WlOutput, WlEdges, WlLayer, WlKeyboardInteractivity
+                ├── layer_surface.dart # LayerSurface widget (zwlr_layer_shell_v1)
+                ├── window_surface.dart# WindowSurface widget (xdg_toplevel)
+                ├── popup_surface.dart # PopupSurface widget (xdg_popup via xdg_positioner)
+                ├── lock_surface.dart  # LockSurface widget (ext_session_lock_v1)
+                ├── input_region.dart  # InputRegion and hit-test boundary widgets
+                ├── blur_region.dart   # BlurRegion background blur widget
+                ├── clipboard.dart     # GlobalClipboard system clipboard stream
+                ├── gamma.dart         # GammaController and color temperature
+                ├── foreign_toplevel.dart # ForeignToplevelManager for taskbars and docks
+                ├── drag_area.dart     # WindowDragArea interactive move handle
+                ├── screencopy.dart    # Screencopy protocol bindings
+                ├── headroom_helper.dart# Headroom margin and click-through helper
+                └── shell_outputs.dart # Multi-display InheritedWidget
 ```
 
 ---
@@ -105,23 +103,23 @@ cargo clippy -- -D warnings
 cargo check
 
 # 3. Flutter analysis
-flutter analyze packages/arcane examples/spike
+flutter analyze packages/arcane <project_dir>
 
 # 4. Format checks
 cargo fmt --all -- --check
-dart format --output=none --set-exit-if-changed packages/ examples/
+dart format --output=none --set-exit-if-changed packages/
 ```
 
-### Running the Example Showcase
+### Running a Shell Project
 ```bash
 # Run in JIT mode with hot-reload
-cargo run -- run examples/spike --watch
+cargo run -- run <project_dir> --watch
 
 # Run forcing software renderer fallback
-cargo run -- run examples/spike --renderer software
+cargo run -- run <project_dir> --renderer software
 
 # Build standalone AOT release bundle
-cargo run -- build examples/spike <output_dir>
+cargo run -- build <project_dir> <output_dir>
 
 # Run compiled AOT bundle
 cargo run -- run <output_dir>

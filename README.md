@@ -52,7 +52,7 @@ run a flutter project directly. changes can be watched and hot-reloaded automati
 
 ```bash
 # run with file watcher
-arcane run ./examples/spike --watch
+arcane run ./path/to/shell --watch
 ```
 
 ### production (aot)
@@ -61,10 +61,10 @@ build a self-contained release bundle and run it without requiring the flutter s
 
 ```bash
 # compile a bundle
-arcane build ./examples/spike ./dist/spike
+arcane build ./path/to/shell ./dist/shell
 
 # run the bundle
-arcane run ./dist/spike
+arcane run ./dist/shell
 ```
 
 ### daemon control
@@ -93,7 +93,7 @@ bind = $mainMod, SPACE, exec, arcane send toggle-launcher
 force software rasterization via `wl_shm` if wanting to run without gpu acceleration:
 
 ```bash
-arcane run ./examples/spike --renderer software
+arcane run ./path/to/shell --renderer software
 ```
 
 # how to build
