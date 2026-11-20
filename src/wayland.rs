@@ -179,6 +179,7 @@ pub struct WaylandState {
     pub loop_handle: Option<calloop::LoopHandle<'static, WaylandState>>,
 
     pub vsync_batons: Vec<isize>,
+    pub vsync_paused: bool,
     pub pending_frame_callback: bool,
     pub has_presented: bool,
     pub seat: Option<wl_seat::WlSeat>,
@@ -258,6 +259,7 @@ impl WaylandState {
             current_modifiers: Modifiers::default(),
             loop_handle: None,
             vsync_batons: Vec::new(),
+            vsync_paused: false,
             pending_frame_callback: false,
             has_presented: false,
             seat: None,
@@ -339,6 +341,11 @@ impl WaylandState {
             return;
         };
 
+        if self.vsync_paused {
+            self.vsync_batons.push(baton);
+            return;
+        }
+
         if !self.has_presented || self.surfaces.is_empty() {
             let now = unsafe { FlutterEngineGetCurrentTime() };
             unsafe {
@@ -368,6 +375,15 @@ impl WaylandState {
                 }
             }
         }
+    }
+
+    pub fn pause_vsync(&mut self) {
+        self.vsync_paused = true;
+    }
+
+    pub fn resume_vsync(&mut self) {
+        self.vsync_paused = false;
+        self.flush_vsync();
     }
 
     pub fn create_backing_store(

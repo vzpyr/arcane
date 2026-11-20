@@ -58,6 +58,11 @@ impl TaskRunnerState {
         }
     }
 
+    pub fn clear_tasks(&self) {
+        let mut tasks = self.tasks.lock().unwrap();
+        tasks.clear();
+    }
+
     pub fn post_task(&self, task: FlutterTask, target_time: u64) {
         {
             let mut tasks = self.tasks.lock().unwrap();
