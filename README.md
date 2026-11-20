@@ -91,9 +91,9 @@ arcane run ./examples/spike --renderer software
 
 you need a modern rust toolchain (rust 1.85+/2024) and these packages:
 
-- arch: `sudo pacman -S clang git libxkbcommon pkgconf wayland`
-- debian/ubuntu: `sudo apt install build-essential git libclang-dev libwayland-dev libxkbcommon-dev pkg-config`
-- fedora: `sudo dnf install clang-devel gcc git libxkbcommon-devel pkgconf-pkg-config wayland-devel`
+- arch: `sudo pacman -S git libxkbcommon pkgconf wayland`
+- debian/ubuntu: `sudo apt install build-essential git libwayland-dev libxkbcommon-dev pkg-config`
+- fedora: `sudo dnf install gcc git libxkbcommon-devel pkgconf-pkg-config wayland-devel`
 
 once you have all requirements:
 
@@ -103,7 +103,7 @@ cd arcane
 cargo build --release
 ```
 
-the binary (and the required libflutter_engine.so/icudtl.dat) will land in `target/release/`.
+the standalone binary will land in `target/release/arcane`. required flutter engine artifacts are fetched automatically to `~/.cache/arcane/` on demand at runtime.
 
 # why
 
