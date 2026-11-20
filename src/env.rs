@@ -69,45 +69,10 @@ pub fn cache_dir() -> PathBuf {
     }
 }
 
-pub const BUILD_ENGINE_REVISION: &str = env!("ARCANE_BUILD_ENGINE_REVISION");
-
-pub fn pinned_engine_revision() -> &'static str {
-    BUILD_ENGINE_REVISION
-}
-
-pub fn loaded_engine_revision() -> String {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
-        && let Ok(v) = std::fs::read_to_string(parent.join("engine.version"))
-    {
-        return v.trim().to_string();
-    }
-    pinned_engine_revision().to_string()
-}
-
-pub fn find_engine_dir() -> Result<PathBuf, String> {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
-        && parent.join("libflutter_engine.so").exists()
-        && parent.join("icudtl.dat").exists()
-    {
-        return Ok(parent.to_path_buf());
-    }
-    Err("Flutter engine artifacts (libflutter_engine.so, icudtl.dat) missing".to_string())
-}
-
-pub fn verify_engine_artifacts() -> Result<PathBuf, String> {
-    find_engine_dir()
-}
-
 pub fn is_aot_supported() -> bool {
-    unsafe { flutter_sys::FlutterEngineRunsAOTCompiledDartCode() }
-}
-
-#[allow(non_upper_case_globals)]
-#[allow(non_camel_case_types)]
-#[allow(non_snake_case)]
-#[allow(unused)]
-pub mod flutter_sys {
-    include!(concat!(env!("OUT_DIR"), "/flutter_embedder_bindings.rs"));
+    if crate::flutter_sys::is_loaded() {
+        unsafe { crate::flutter_sys::FlutterEngineRunsAOTCompiledDartCode() }
+    } else {
+        false
+    }
 }

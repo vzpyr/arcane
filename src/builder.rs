@@ -138,6 +138,12 @@ pub fn execute_build(args: &ValidatedBuildArgs) -> Result<BuildSummary, String> 
         Some(&format!("output: {}", output_dir.display())),
     );
 
+    let engine_dir = crate::sdk::ensure_engine_for_revision(
+        &args.sdk_info.engine_revision,
+        Some(&args.sdk_info.sdk_root),
+    )?;
+    let _ = crate::flutter_sys::load(&engine_dir.join("libflutter_engine.so"));
+
     let build_args = if crate::env::is_aot_supported() {
         FLUTTER_ASSEMBLE_RELEASE_ARGS
     } else {
@@ -161,7 +167,6 @@ pub fn execute_build(args: &ValidatedBuildArgs) -> Result<BuildSummary, String> 
             .map_err(|e| format!("Failed to copy libapp.so to app.so: {}", e))?;
     }
 
-    let engine_dir = crate::env::verify_engine_artifacts()?;
     let icu_src = engine_dir.join("icudtl.dat");
     if icu_src.exists() {
         std::fs::copy(&icu_src, temp_guard.path().join("icudtl.dat"))

@@ -33,7 +33,6 @@ Single source of truth for AI agents and human contributors working on `Arcane`.
 ```
 arcane/
 ├── Cargo.toml / Cargo.lock   # Rust crate configuration (edition 2024)
-├── build.rs                  # Resolves Flutter engine from SDK or default and generates FFI bindings
 ├── src/
 │   ├── main.rs               # Entrypoint, CLI execution, signal handling, Calloop event loop
 │   ├── cli.rs                # CLI argument parser (clap)
@@ -44,6 +43,7 @@ arcane/
 │   ├── reload.rs             # JIT VM service hot reload and AOT engine reload
 │   ├── watcher.rs            # Inotify-based file watcher with debouncing for JIT auto-reload
 │   ├── engine.rs             # Flutter C Embedder API wrapper and TaskRunnerState
+│   ├── flutter_sys.rs        # Dynamic Flutter embedder FFI bindings (dlopen)
 │   ├── wayland.rs            # SCTK state handlers, Wayland dispatching, MethodChannel bridge
 │   ├── surfaces.rs           # SurfaceManager: LayerSurface, WindowSurface, PopupSurface, LockSurface
 │   ├── input.rs              # Keyboard (HID translation), pointer events, text input sync

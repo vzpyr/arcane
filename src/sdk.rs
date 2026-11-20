@@ -94,13 +94,8 @@ pub fn get_sdk_engine_revision(flutter_bin: &Path, sdk_root: &Path) -> Result<St
 
 pub fn ensure_engine_for_revision(
     engine_revision: &str,
-    sdk_root: &Path,
+    sdk_root: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    let current_rev = crate::env::loaded_engine_revision();
-    if current_rev == engine_revision {
-        return crate::env::find_engine_dir();
-    }
-
     let cache_dir = crate::env::cache_dir()
         .join("engines")
         .join(engine_revision);
@@ -119,43 +114,84 @@ pub fn ensure_engine_for_revision(
         )
     })?;
 
-    crate::logging::info(
-        "Fetching matching Flutter engine",
-        Some("engine"),
-        Some(&format!("revision: {}", engine_revision)),
-    );
+    if !engine_path.exists() {
+        crate::logging::info(
+            "Fetching matching Flutter engine",
+            Some("engine"),
+            Some(&format!("revision: {}", engine_revision)),
+        );
 
-    let url = format!(
-        "https://storage.googleapis.com/flutter_infra_release/flutter/{}/linux-x64/linux-x64-embedder.zip",
-        engine_revision
-    );
-    let zip_dest = cache_dir.join("embedder.zip");
-    let response = ureq::get(&url).call().map_err(|e| {
-        format!(
-            "Failed to download Flutter engine for revision {}: {}",
-            engine_revision, e
-        )
-    })?;
-    let mut reader = response.into_reader();
-    let mut file = std::fs::File::create(&zip_dest)
-        .map_err(|e| format!("Failed to create temporary archive: {}", e))?;
-    std::io::copy(&mut reader, &mut file)
-        .map_err(|e| format!("Failed to write downloaded engine: {}", e))?;
+        let url = format!(
+            "https://storage.googleapis.com/flutter_infra_release/flutter/{}/linux-x64/linux-x64-embedder.zip",
+            engine_revision
+        );
+        let zip_dest = cache_dir.join("embedder.zip");
+        let response = ureq::get(&url).call().map_err(|e| {
+            format!(
+                "Failed to download Flutter engine for revision {}: {}",
+                engine_revision, e
+            )
+        })?;
+        let mut reader = response.into_reader();
+        let mut file = std::fs::File::create(&zip_dest)
+            .map_err(|e| format!("Failed to create temporary archive: {}", e))?;
+        std::io::copy(&mut reader, &mut file)
+            .map_err(|e| format!("Failed to write downloaded engine: {}", e))?;
 
-    let file = std::fs::File::open(&zip_dest)
-        .map_err(|e| format!("Failed to open engine archive: {}", e))?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("Failed to read engine archive: {}", e))?;
-    archive
-        .extract(&cache_dir)
-        .map_err(|e| format!("Failed to extract engine archive: {}", e))?;
-    let _ = std::fs::remove_file(&zip_dest);
+        let file = std::fs::File::open(&zip_dest)
+            .map_err(|e| format!("Failed to open engine archive: {}", e))?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|e| format!("Failed to read engine archive: {}", e))?;
+        archive
+            .extract(&cache_dir)
+            .map_err(|e| format!("Failed to extract engine archive: {}", e))?;
+        let _ = std::fs::remove_file(&zip_dest);
+    }
 
-    let sdk_icu = sdk_root.join("bin/cache/artifacts/engine/linux-x64/icudtl.dat");
-    if sdk_icu.exists() {
-        let _ = std::fs::copy(&sdk_icu, &icu_path);
-    } else if let Ok(dir) = crate::env::find_engine_dir() {
-        let _ = std::fs::copy(dir.join("icudtl.dat"), &icu_path);
+    if !icu_path.exists() {
+        let copied = if let Some(root) = sdk_root {
+            let sdk_icu = root.join("bin/cache/artifacts/engine/linux-x64/icudtl.dat");
+            if sdk_icu.exists() {
+                std::fs::copy(&sdk_icu, &icu_path).is_ok()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if !copied {
+            let artifacts_url = format!(
+                "https://storage.googleapis.com/flutter_infra_release/flutter/{}/linux-x64/artifacts.zip",
+                engine_revision
+            );
+            let zip_dest = cache_dir.join("artifacts.zip");
+            let response = ureq::get(&artifacts_url).call().map_err(|e| {
+                format!(
+                    "Failed to download Flutter artifacts for revision {}: {}",
+                    engine_revision, e
+                )
+            })?;
+            let mut reader = response.into_reader();
+            let mut file = std::fs::File::create(&zip_dest)
+                .map_err(|e| format!("Failed to create temporary artifacts archive: {}", e))?;
+            std::io::copy(&mut reader, &mut file)
+                .map_err(|e| format!("Failed to write downloaded artifacts: {}", e))?;
+
+            let file = std::fs::File::open(&zip_dest)
+                .map_err(|e| format!("Failed to open artifacts archive: {}", e))?;
+            let mut archive = zip::ZipArchive::new(file)
+                .map_err(|e| format!("Failed to read artifacts archive: {}", e))?;
+            for i in 0..archive.len() {
+                let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+                if entry.name() == "icudtl.dat" {
+                    let mut out = std::fs::File::create(&icu_path).map_err(|e| e.to_string())?;
+                    std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+                    break;
+                }
+            }
+            let _ = std::fs::remove_file(&zip_dest);
+        }
     }
 
     let _ = std::fs::write(cache_dir.join("engine.version"), engine_revision);
@@ -167,31 +203,6 @@ pub fn resolve_and_verify_sdk() -> Result<SdkInfo, String> {
     let flutter_bin = find_flutter_binary()?;
     let sdk_root = derive_sdk_root(&flutter_bin)?;
     let engine_revision = get_sdk_engine_revision(&flutter_bin, &sdk_root)?;
-
-    let loaded = crate::env::loaded_engine_revision();
-    if engine_revision != loaded {
-        let engine_dir = ensure_engine_for_revision(&engine_revision, &sdk_root)?;
-        if std::env::var("ARCANE_ENGINE_REEXEC").is_err() {
-            use std::os::unix::process::CommandExt;
-            let exe =
-                std::env::current_exe().map_err(|e| format!("Failed to get exe path: {}", e))?;
-            let mut cmd = std::process::Command::new(exe);
-            cmd.args(std::env::args_os().skip(1));
-            let cur_ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
-            let new_ld = if cur_ld.is_empty() {
-                engine_dir.to_string_lossy().to_string()
-            } else {
-                format!("{}:{}", engine_dir.display(), cur_ld)
-            };
-            cmd.env("LD_LIBRARY_PATH", new_ld);
-            cmd.env("ARCANE_ENGINE_REEXEC", "1");
-            let err = cmd.exec();
-            return Err(format!(
-                "Failed to re-execute with matching engine: {}",
-                err
-            ));
-        }
-    }
 
     Ok(SdkInfo {
         flutter_bin,

@@ -407,6 +407,7 @@ pub struct ValidatedRunArgs {
     pub watch: bool,
     pub renderer: crate::render::RendererType,
     pub sdk_info: Option<SdkInfo>,
+    pub engine_dir: PathBuf,
 }
 
 pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationError>> {
@@ -505,15 +506,6 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
         return Err(errors);
     }
 
-    if detected_mode == Some(Mode::Aot) && !crate::env::is_aot_supported() {
-        errors.push(ValidationError::new(
-            "AOT mode is not supported by the currently loaded Flutter engine",
-            "engine",
-            "AOT mode requires an AOT-capable release engine binary; the loaded engine is in debug/JIT mode",
-        ));
-        return Err(errors);
-    }
-
     if detected_mode == Some(Mode::Aot)
         && let Some(ref path) = canonical_path
     {
@@ -586,15 +578,56 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
         }
     }
 
-    if let Err(e) = crate::env::verify_engine_artifacts() {
-        errors.push(ValidationError::new(
-            "Engine verification failed",
-            "engine",
-            e,
-        ));
+    if !errors.is_empty() {
+        return Err(errors);
     }
 
-    if !errors.is_empty() {
+    let canonical_path_ref = canonical_path.as_ref().unwrap();
+    let engine_revision = if let Some(ref sdk) = sdk_info {
+        Some(sdk.engine_revision.clone())
+    } else if let Ok(manifest) =
+        crate::manifest::BundleManifest::read_and_validate(canonical_path_ref)
+    {
+        Some(manifest.engine)
+    } else {
+        match resolve_and_verify_sdk() {
+            Ok(sdk) => Some(sdk.engine_revision),
+            Err(_) => None,
+        }
+    };
+
+    let engine_rev = match engine_revision {
+        Some(r) => r,
+        None => {
+            errors.push(ValidationError::new(
+                "Engine resolution failed",
+                "engine",
+                "Cannot determine required Flutter engine revision",
+            ));
+            return Err(errors);
+        }
+    };
+
+    let sdk_root_ref = sdk_info.as_ref().map(|s| s.sdk_root.as_path());
+    let engine_dir = match crate::sdk::ensure_engine_for_revision(&engine_rev, sdk_root_ref) {
+        Ok(dir) => dir,
+        Err(e) => {
+            errors.push(ValidationError::new("Engine fetch failed", "engine", e));
+            return Err(errors);
+        }
+    };
+
+    if let Err(e) = crate::flutter_sys::load(&engine_dir.join("libflutter_engine.so")) {
+        errors.push(ValidationError::new("Engine load failed", "engine", e));
+        return Err(errors);
+    }
+
+    if detected_mode == Some(Mode::Aot) && !crate::env::is_aot_supported() {
+        errors.push(ValidationError::new(
+            "AOT mode is not supported by the currently loaded Flutter engine",
+            "engine",
+            "AOT mode requires an AOT-capable release engine binary; the loaded engine is in debug/JIT mode",
+        ));
         return Err(errors);
     }
 
@@ -604,6 +637,7 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
         watch: args.watch,
         renderer: args.renderer,
         sdk_info,
+        engine_dir,
     })
 }
 
@@ -664,14 +698,6 @@ pub fn validate_build(args: &BuildArgs) -> Result<ValidatedBuildArgs, Vec<Valida
                 e,
             ));
         }
-    }
-
-    if let Err(e) = crate::env::verify_engine_artifacts() {
-        errors.push(ValidationError::new(
-            "Engine verification failed",
-            "engine",
-            e,
-        ));
     }
 
     if !errors.is_empty() {

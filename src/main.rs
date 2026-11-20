@@ -20,7 +20,7 @@ pub mod validation;
 pub mod watcher;
 pub mod wayland;
 
-pub use crate::env::flutter_sys;
+pub mod flutter_sys;
 
 use std::ffi::CStr;
 use std::os::raw::c_void;
@@ -434,8 +434,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                 }
             };
 
-            let engine_path = crate::env::verify_engine_artifacts()
-                .map_err(|e| format!("Engine verification failed: {}", e))?;
+            let engine_path = &validated.engine_dir;
             let icu_data_path = if path.join("icudtl.dat").exists() {
                 path.join("icudtl.dat")
             } else {
