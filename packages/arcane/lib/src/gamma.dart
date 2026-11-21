@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
 import 'bridge.dart';
@@ -6,6 +7,12 @@ class GammaController {
   static final GammaController instance = GammaController._();
 
   GammaController._();
+
+  Future<int> getSize(int outputId) =>
+      ShellBridge.instance.gammaGetSize(outputId);
+
+  Future<void> setRamps(int outputId, Uint8List ramps) =>
+      ShellBridge.instance.gammaSetRamps(outputId, ramps);
 
   Future<void> setTemperature({
     required int outputId,
@@ -25,6 +32,15 @@ class GammaController {
   Future<void> reset(int outputId) {
     return ShellBridge.instance.gammaReset(outputId);
   }
+
+  Future<void> destroy(int outputId) {
+    return ShellBridge.instance.gammaDestroy(outputId);
+  }
+
+  Stream<int> get onFailed =>
+      ShellBridge.instance.onEventNamed('gamma.failed').map((event) {
+        return (event.data?['outputId'] as num?)?.toInt() ?? 0;
+      });
 
   Uint8List _buildRamps(int size, double kelvin, double gamma) {
     final (red, green, blue) = _kelvinRgb(kelvin);

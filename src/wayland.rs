@@ -1,25 +1,19 @@
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::os::fd::BorrowedFd;
 use std::os::raw::c_void;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use smithay_client_toolkit::{
     background_effect::{BackgroundEffectHandler, BackgroundEffectState},
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
-    data_device_manager::{
-        DataDeviceManagerState, WritePipe,
-        data_device::{DataDevice, DataDeviceData, DataDeviceHandler},
-        data_offer::{DataOfferHandler, DragOffer},
-        data_source::{CopyPasteSource, DataSourceHandler},
-    },
+    data_device_manager::DataDeviceManagerState,
     delegate_registry,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Modifiers, RawModifiers},
+        keyboard::{KeyEvent, KeyboardHandler, Modifiers, RawModifiers, RepeatInfo},
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
     },
     shell::{
@@ -29,7 +23,7 @@ use smithay_client_toolkit::{
             LayerSurfaceConfigure,
         },
         xdg::{
-            XdgPositioner, XdgShell, XdgSurface,
+            XdgPositioner, XdgShell, XdgSurface as SctkXdgSurface,
             popup::{Popup, PopupConfigure, PopupHandler},
             window::{DecorationMode, Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
@@ -39,30 +33,47 @@ use smithay_client_toolkit::{
 use wayland_client::{
     Connection, Proxy, QueueHandle,
     protocol::{
-        wl_data_device::WlDataDevice,
-        wl_data_device_manager::DndAction,
-        wl_data_source::WlDataSource,
+        wl_data_device::{self, WlDataDevice},
+        wl_data_device_manager::{DndAction, WlDataDeviceManager},
+        wl_data_offer::{self, WlDataOffer},
+        wl_data_source::{self, WlDataSource},
         wl_keyboard, wl_output, wl_pointer, wl_seat,
-        wl_surface::{self, WlSurface},
+        wl_surface::{self},
     },
 };
 
 use crate::bridge::{StandardMethodCodec, Value};
 use crate::clipboard::{
-    DataControlOfferData, DataControlSourceData, create_pipe, read_pipe_string,
+    DataControlOfferData, DataControlOfferState, DataControlSourceData, DataControlSourceState,
+    DataDeviceData, DataOfferData, DataOfferState, DataSourceData, DataSourceState, MimeData,
+    create_pipe, pick_text_mime, read_pipe_bytes, text_mime_types, write_mime_data,
 };
 use crate::engine::{FlutterEngineWrapper, TaskRunnerState};
+use crate::ext_foreign_toplevel::ExtForeignToplevelListState;
 use crate::flutter_sys::*;
 use crate::foreign_toplevel::{ForeignToplevelManager, ToplevelHandleData, ToplevelSnapshot};
 use crate::gamma::{GammaControlData, GammaManager, OutputGammaState, write_gamma_memfd};
+use crate::idle::IdleState;
+use crate::image_capture::ImageCaptureState;
 use crate::input::{InputState, TextInputState, byte_to_utf16_offset, utf16_to_byte_offset};
-use crate::outputs::collect_outputs;
+use crate::outputs::{
+    collect_outputs, output_info_value, output_value, transform_name, transform_value,
+};
 use crate::render::RenderBackend;
 use crate::surfaces::{
     LayerSurfaceState, LockSurfaceState, ManagedSurface, PopupSurfaceState, SurfaceManager,
     WindowSurfaceState, WlEdges, validate_layer_config,
 };
+use crate::text_input_v3::TextInputV3State;
 use smithay_client_toolkit::shm::raw::RawPool;
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
+use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
+use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
+use wayland_protocols::ext::image_capture_source::v1::client::{
+    ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
+    ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+};
+use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
@@ -76,6 +87,8 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
 };
+use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
@@ -84,6 +97,7 @@ use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_v1::XdgActivationV1,
 };
 use wayland_protocols::xdg::shell::client::xdg_positioner;
+use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_device_v1::{self, ZwlrDataControlDeviceV1},
     zwlr_data_control_manager_v1::ZwlrDataControlManagerV1,
@@ -110,6 +124,7 @@ pub struct FractionalScaleData {
 
 #[derive(Debug, Clone)]
 pub struct ActivationTokenData {
+    pub token_id: Option<u64>,
     pub response_handle: usize,
 }
 
@@ -123,6 +138,11 @@ pub struct ScreencopyFrameData {
     pub id: u32,
 }
 
+pub struct SurfaceBackgroundEffect {
+    pub effect: ExtBackgroundEffectSurfaceV1,
+    pub view_id: i64,
+}
+
 pub struct ScreencopyFrameState {
     pub frame: ZwlrScreencopyFrameV1,
     pub pool: Option<RawPool>,
@@ -131,7 +151,15 @@ pub struct ScreencopyFrameState {
     pub height: u32,
     pub stride: u32,
     pub format: wayland_client::protocol::wl_shm::Format,
+    pub format_value: u32,
     pub response_handle: usize,
+    pub auto_copy: bool,
+    pub auto_destroy: bool,
+    pub copy_started: bool,
+    pub flags: u32,
+    pub damage: Vec<(u32, u32, u32, u32)>,
+    pub linux_dmabuf: Option<(u32, u32, u32)>,
+    pub buffer_done: bool,
 }
 
 pub struct WaylandState {
@@ -148,24 +176,46 @@ pub struct WaylandState {
     pub viewporter: Option<WpViewporter>,
     pub cursor_shape_manager: Option<WpCursorShapeManagerV1>,
     pub cursor_shape_device: Option<WpCursorShapeDeviceV1>,
+    pub cursor_shape_devices: HashMap<u64, WpCursorShapeDeviceV1>,
+    pub next_cursor_shape_device_id: u64,
     pub current_cursor_shape: Option<Shape>,
     pub last_pointer_enter_serial: Option<u32>,
     pub xdg_activation: Option<XdgActivationV1>,
+    pub activation_tokens: HashMap<u64, XdgActivationTokenV1>,
+    pub next_activation_token_id: u64,
     pub session_lock_manager: Option<ExtSessionLockManagerV1>,
     pub active_lock: Option<ExtSessionLockV1>,
+    pub active_lock_id: Option<u64>,
+    pub next_lock_id: u64,
     pub screencopy_manager: Option<ZwlrScreencopyManagerV1>,
     pub active_screencopies: HashMap<u32, ScreencopyFrameState>,
     pub next_screencopy_id: u32,
     pub background_effect_state: BackgroundEffectState,
+    pub background_effects: HashMap<u64, SurfaceBackgroundEffect>,
+    pub next_background_effect_id: u64,
     pub data_device_manager_state: Option<DataDeviceManagerState>,
-    pub data_device: Option<DataDevice>,
-    pub current_copy_source: Option<CopyPasteSource>,
+    pub data_device_manager: Option<WlDataDeviceManager>,
+    pub data_device: Option<WlDataDevice>,
+    pub data_sources: HashMap<u64, DataSourceState>,
+    pub data_offers: HashMap<u64, DataOfferState>,
+    pub next_data_object_id: u64,
+    pub current_selection_offer_id: Option<u64>,
     pub data_control_manager: Option<ZwlrDataControlManagerV1>,
     pub data_control_device: Option<ZwlrDataControlDeviceV1>,
+    pub data_control_offers: HashMap<u64, DataControlOfferState>,
+    pub data_control_sources: HashMap<u64, DataControlSourceState>,
+    pub next_data_control_object_id: u64,
     pub current_data_control_offer: Option<ZwlrDataControlOfferV1>,
+    pub current_data_control_offer_id: Option<u64>,
+    pub primary_data_control_offer: Option<ZwlrDataControlOfferV1>,
+    pub primary_data_control_offer_id: Option<u64>,
     pub current_data_control_source: Option<ZwlrDataControlSourceV1>,
     pub gamma_manager: GammaManager,
     pub foreign_toplevel_manager: ForeignToplevelManager,
+    pub idle: IdleState,
+    pub ext_foreign_toplevel: ExtForeignToplevelListState,
+    pub image_capture: ImageCaptureState,
+    pub text_input_v3: TextInputV3State,
 
     pub surfaces: SurfaceManager,
     pub render_backend: Box<dyn RenderBackend>,
@@ -175,6 +225,10 @@ pub struct WaylandState {
     pub text_input: TextInputState,
     pub clipboard: String,
     pub current_modifiers: Modifiers,
+    pub current_raw_modifiers: RawModifiers,
+    pub current_keyboard_layout: u32,
+    pub keyboard_repeat_rate: u32,
+    pub keyboard_repeat_delay: u32,
     pub loop_handle: Option<calloop::LoopHandle<'static, WaylandState>>,
 
     pub vsync_batons: Vec<isize>,
@@ -213,6 +267,13 @@ impl WaylandState {
         data_control_manager: Option<ZwlrDataControlManagerV1>,
         gamma_control_manager: Option<ZwlrGammaControlManagerV1>,
         foreign_toplevel_manager: Option<ZwlrForeignToplevelManagerV1>,
+        idle_notifier: Option<ExtIdleNotifierV1>,
+        idle_inhibit_manager: Option<ZwpIdleInhibitManagerV1>,
+        ext_foreign_toplevel_list: Option<ExtForeignToplevelListV1>,
+        image_capture_manager: Option<ExtImageCopyCaptureManagerV1>,
+        output_source_manager: Option<ExtOutputImageCaptureSourceManagerV1>,
+        toplevel_source_manager: Option<ExtForeignToplevelImageCaptureSourceManagerV1>,
+        text_input_manager: Option<ZwpTextInputManagerV3>,
         render_backend: Box<dyn RenderBackend>,
         task_runner: Arc<TaskRunnerState>,
     ) -> Self {
@@ -230,24 +291,52 @@ impl WaylandState {
             viewporter,
             cursor_shape_manager,
             cursor_shape_device: None,
+            cursor_shape_devices: HashMap::new(),
+            next_cursor_shape_device_id: 1,
             current_cursor_shape: None,
             last_pointer_enter_serial: None,
             xdg_activation,
+            activation_tokens: HashMap::new(),
+            next_activation_token_id: 1,
             session_lock_manager,
             active_lock: None,
+            active_lock_id: None,
+            next_lock_id: 1,
             screencopy_manager,
             active_screencopies: HashMap::new(),
             next_screencopy_id: 1,
             background_effect_state,
+            background_effects: HashMap::new(),
+            next_background_effect_id: 1,
+            data_device_manager: data_device_manager_state
+                .as_ref()
+                .map(|state| state.data_device_manager().clone()),
             data_device_manager_state,
             data_device: None,
-            current_copy_source: None,
+            data_sources: HashMap::new(),
+            data_offers: HashMap::new(),
+            next_data_object_id: 1,
+            current_selection_offer_id: None,
             data_control_manager,
             data_control_device: None,
+            data_control_offers: HashMap::new(),
+            data_control_sources: HashMap::new(),
+            next_data_control_object_id: 1,
             current_data_control_offer: None,
+            current_data_control_offer_id: None,
+            primary_data_control_offer: None,
+            primary_data_control_offer_id: None,
             current_data_control_source: None,
             gamma_manager: GammaManager::new(gamma_control_manager),
             foreign_toplevel_manager: ForeignToplevelManager::new(foreign_toplevel_manager),
+            idle: IdleState::new(idle_notifier, idle_inhibit_manager),
+            ext_foreign_toplevel: ExtForeignToplevelListState::new(ext_foreign_toplevel_list),
+            image_capture: ImageCaptureState::new(
+                image_capture_manager,
+                output_source_manager,
+                toplevel_source_manager,
+            ),
+            text_input_v3: TextInputV3State::new(text_input_manager),
             surfaces: SurfaceManager::new(),
             render_backend,
             engine: None,
@@ -256,6 +345,10 @@ impl WaylandState {
             text_input: TextInputState::new(),
             clipboard: String::new(),
             current_modifiers: Modifiers::default(),
+            current_raw_modifiers: RawModifiers::default(),
+            current_keyboard_layout: 0,
+            keyboard_repeat_rate: 0,
+            keyboard_repeat_delay: 0,
             loop_handle: None,
             vsync_batons: Vec::new(),
             vsync_paused: false,
@@ -329,6 +422,14 @@ impl WaylandState {
                 if let Some(engine) = &self.engine {
                     engine.send_window_metrics(view_id, phys_w, phys_h, new_scale);
                 }
+
+                self.emit(
+                    "surfaceScaleChanged",
+                    Value::Map(vec![
+                        (Value::String("viewId".into()), Value::Int(view_id)),
+                        (Value::String("scale".into()), Value::Float(new_scale)),
+                    ]),
+                );
             }
         }
     }
@@ -363,6 +464,82 @@ impl WaylandState {
         } else {
             Err("Flutter engine is not running".to_string())
         }
+    }
+
+    pub fn emit_seat_info(&self, seat: &wl_seat::WlSeat) {
+        let Some(info) = self.seat_state.info(seat) else {
+            return;
+        };
+        let mut capabilities = 0i64;
+        if info.has_pointer {
+            capabilities |= 1;
+        }
+        if info.has_keyboard {
+            capabilities |= 2;
+        }
+        if info.has_touch {
+            capabilities |= 4;
+        }
+        self.emit(
+            "seat.info",
+            Value::Map(vec![
+                (
+                    Value::String("name".into()),
+                    info.name.clone().map(Value::String).unwrap_or(Value::Null),
+                ),
+                (
+                    Value::String("capabilities".into()),
+                    Value::Int(capabilities),
+                ),
+                (
+                    Value::String("pointer".into()),
+                    Value::Bool(info.has_pointer),
+                ),
+                (
+                    Value::String("keyboard".into()),
+                    Value::Bool(info.has_keyboard),
+                ),
+                (Value::String("touch".into()), Value::Bool(info.has_touch)),
+            ]),
+        );
+    }
+
+    pub fn emit(&self, name: &str, payload: Value) {
+        if let Some(engine) = &self.engine {
+            let encoded = StandardMethodCodec::encode_method_call(name, &payload);
+            engine.send_platform_message("arcane", &encoded);
+        }
+    }
+
+    pub(crate) fn respond(
+        &self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+        value: Value,
+    ) {
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let reply = StandardMethodCodec::encode_success_envelope(&value);
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
+    pub(crate) fn respond_error(
+        &self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+        code: &str,
+        message: &str,
+    ) {
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let reply = StandardMethodCodec::encode_error_envelope(code, message, &Value::Null);
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
+    pub(crate) fn respond_ok(&self, response_handle: *const FlutterPlatformMessageResponseHandle) {
+        self.respond(response_handle, Value::Null);
     }
 
     pub fn on_vsync_request(&mut self, baton: isize) {
@@ -518,29 +695,154 @@ impl WaylandState {
             "updateLayerSurface" => self.handle_update_layer_surface(call.args, response_handle),
             "createWindow" => self.handle_create_window(call.args, response_handle),
             "updateWindow" => self.handle_update_window(call.args, response_handle),
+            "windowSetParent" => self.handle_window_set_parent(call.args, response_handle),
+            "windowShowWindowMenu" => {
+                self.handle_window_show_window_menu(call.args, response_handle)
+            }
+            "windowMove" => self.handle_window_move(call.args, response_handle),
+            "windowResize" => self.handle_window_resize(call.args, response_handle),
+            "windowSetMaximized" => self.handle_window_set_maximized(call.args, response_handle),
+            "windowUnsetMaximized" => {
+                self.handle_window_unset_maximized(call.args, response_handle)
+            }
+            "windowSetMinimized" => self.handle_window_set_minimized(call.args, response_handle),
+            "windowSetFullscreen" => self.handle_window_set_fullscreen(call.args, response_handle),
+            "windowUnsetFullscreen" => {
+                self.handle_window_unset_fullscreen(call.args, response_handle)
+            }
+            "windowSetGeometry" => self.handle_window_set_geometry(call.args, response_handle),
+            "windowRequestDecorationMode" => {
+                self.handle_window_request_decoration_mode(call.args, response_handle)
+            }
+            "layerSetLayer" => self.handle_layer_set_layer(call.args, response_handle),
+            "layerSetExclusiveZone" => {
+                self.handle_layer_set_exclusive_zone(call.args, response_handle)
+            }
+            "layerSetAnchor" => self.handle_layer_set_anchor(call.args, response_handle),
+            "layerSetMargin" => self.handle_layer_set_margin(call.args, response_handle),
+            "layerSetKeyboardInteractivity" => {
+                self.handle_layer_set_keyboard_interactivity(call.args, response_handle)
+            }
+            "layerSetSize" => self.handle_layer_set_size(call.args, response_handle),
             "createPopup" => self.handle_create_popup(call.args, response_handle),
             "updatePopup" => self.handle_update_popup(call.args, response_handle),
+            "popupGrab" => self.handle_popup_grab(call.args, response_handle),
+            "popupReposition" => self.handle_popup_reposition(call.args, response_handle),
             "destroySurface" => self.handle_destroy_surface(call.args, response_handle),
             "setInputRegions" => self.handle_set_input_regions(call.args, response_handle),
             "setBlurRegions" => self.handle_set_blur_regions(call.args, response_handle),
+            "backgroundEffectGet" => self.handle_background_effect_get(call.args, response_handle),
+            "backgroundEffectSetBlurRegion" => {
+                self.handle_background_effect_set_blur_region(call.args, response_handle)
+            }
+            "backgroundEffectDestroy" => {
+                self.handle_background_effect_destroy(call.args, response_handle)
+            }
             "startWindowDrag" => self.handle_start_window_drag(call.args, response_handle),
             "setCursorShape" => self.handle_set_cursor_shape(call.args, response_handle),
+            "cursorShapeGetPointerDevice" => {
+                self.handle_cursor_shape_get_pointer_device(response_handle)
+            }
+            "cursorShapeDeviceSetShape" => {
+                self.handle_cursor_shape_device_set_shape(call.args, response_handle)
+            }
+            "cursorShapeDeviceDestroy" => {
+                self.handle_cursor_shape_device_destroy(call.args, response_handle)
+            }
             "requestActivationToken" => {
                 self.handle_request_activation_token(call.args, response_handle)
             }
+            "createActivationToken" => self.handle_create_activation_token(response_handle),
+            "activationTokenSetSerial" => {
+                self.handle_activation_token_set_serial(call.args, response_handle)
+            }
+            "activationTokenSetAppId" => {
+                self.handle_activation_token_set_app_id(call.args, response_handle)
+            }
+            "activationTokenSetSurface" => {
+                self.handle_activation_token_set_surface(call.args, response_handle)
+            }
+            "activationTokenCommit" => {
+                self.handle_activation_token_commit(call.args, response_handle)
+            }
+            "activationTokenDestroy" => {
+                self.handle_activation_token_destroy(call.args, response_handle)
+            }
             "activateSurface" => self.handle_activate_surface(call.args, response_handle),
             "getOutputs" => self.handle_get_outputs(response_handle),
+            "getOutput" => self.handle_get_output(call.args, response_handle),
             "acquireSessionLock" => self.handle_acquire_session_lock(response_handle),
+            "destroySessionLock" => self.handle_destroy_session_lock(response_handle),
             "createLockSurface" => self.handle_create_lock_surface(call.args, response_handle),
             "unlockSession" => self.handle_unlock_session(response_handle),
             "captureOutput" => self.handle_capture_output(call.args, response_handle),
+            "screencopyCaptureOutput" => self.handle_capture_output(call.args, response_handle),
+            "screencopyCaptureOutputRegion" => {
+                self.handle_capture_output(call.args, response_handle)
+            }
+            "screencopyCopy" => self.handle_screencopy_copy(call.args, response_handle),
+            "screencopyDestroy" => self.handle_screencopy_destroy(call.args, response_handle),
             "getGlobalClipboardText" => self.handle_get_global_clipboard_text(response_handle),
+            "getClipboardData" => self.handle_get_clipboard_data(call.args, response_handle),
+            "getClipboardMimeTypes" => self.handle_get_clipboard_mime_types(response_handle),
+            "getPrimaryClipboardData" => {
+                self.handle_get_primary_clipboard_data(call.args, response_handle)
+            }
+            "getPrimaryClipboardMimeTypes" => {
+                self.handle_get_primary_clipboard_mime_types(response_handle)
+            }
             "setGlobalClipboardText" => {
                 self.handle_set_global_clipboard_text(call.args, response_handle)
+            }
+            "setClipboardData" => self.handle_set_clipboard_data(call.args, response_handle),
+            "setClipboardMimeData" => {
+                self.handle_set_clipboard_mime_data(call.args, response_handle)
+            }
+            "dataSourceCreate" => self.handle_data_source_create(response_handle),
+            "dataSourceOffer" => self.handle_data_source_offer(call.args, response_handle),
+            "dataSourceSetData" => self.handle_data_source_set_data(call.args, response_handle),
+            "dataSourceSetActions" => {
+                self.handle_data_source_set_actions(call.args, response_handle)
+            }
+            "dataSourceDestroy" => self.handle_data_source_destroy(call.args, response_handle),
+            "dataDeviceGet" => self.handle_data_device_get(response_handle),
+            "dataDeviceStartDrag" => self.handle_data_device_start_drag(call.args, response_handle),
+            "dataDeviceSetSelection" => {
+                self.handle_data_device_set_selection(call.args, response_handle)
+            }
+            "dataDeviceRelease" => self.handle_data_device_release(call.args, response_handle),
+            "dataOfferAccept" => self.handle_data_offer_accept(call.args, response_handle),
+            "dataOfferReceive" => self.handle_data_offer_receive(call.args, response_handle),
+            "dataOfferDestroy" => self.handle_data_offer_destroy(call.args, response_handle),
+            "dataOfferFinish" => self.handle_data_offer_finish(call.args, response_handle),
+            "dataOfferSetActions" => self.handle_data_offer_set_actions(call.args, response_handle),
+            "dataControlCreateSource" => self.handle_data_control_create_source(response_handle),
+            "dataControlSourceOffer" => {
+                self.handle_data_control_source_offer(call.args, response_handle)
+            }
+            "dataControlSourceSetData" => {
+                self.handle_data_control_source_set_data(call.args, response_handle)
+            }
+            "dataControlSourceDestroy" => {
+                self.handle_data_control_source_destroy(call.args, response_handle)
+            }
+            "dataControlSetSelection" => {
+                self.handle_data_control_set_selection(call.args, response_handle)
+            }
+            "dataControlSetPrimarySelection" => {
+                self.handle_data_control_set_primary_selection(call.args, response_handle)
+            }
+            "dataControlDestroy" => self.handle_data_control_destroy(response_handle),
+            "dataControlOfferReceive" => {
+                self.handle_data_control_offer_receive(call.args, response_handle)
+            }
+            "dataControlOfferDestroy" => {
+                self.handle_data_control_offer_destroy(call.args, response_handle)
             }
             "gammaGetSize" => self.handle_gamma_get_size(call.args, response_handle),
             "gammaSetRamps" => self.handle_gamma_set_ramps(call.args, response_handle),
             "gammaReset" => self.handle_gamma_reset(call.args, response_handle),
+            "gammaDestroy" => self.handle_gamma_destroy(call.args, response_handle),
             "foreignToplevelGetList" => self.handle_foreign_toplevel_get_list(response_handle),
             "foreignToplevelActivate" => {
                 self.handle_foreign_toplevel_activate(call.args, response_handle)
@@ -548,11 +850,20 @@ impl WaylandState {
             "foreignToplevelSetMaximized" => {
                 self.handle_foreign_toplevel_set_maximized(call.args, response_handle)
             }
+            "foreignToplevelUnsetMaximized" => {
+                self.handle_foreign_toplevel_unset_maximized(call.args, response_handle)
+            }
             "foreignToplevelSetMinimized" => {
                 self.handle_foreign_toplevel_set_minimized(call.args, response_handle)
             }
+            "foreignToplevelUnsetMinimized" => {
+                self.handle_foreign_toplevel_unset_minimized(call.args, response_handle)
+            }
             "foreignToplevelSetFullscreen" => {
                 self.handle_foreign_toplevel_set_fullscreen(call.args, response_handle)
+            }
+            "foreignToplevelUnsetFullscreen" => {
+                self.handle_foreign_toplevel_unset_fullscreen(call.args, response_handle)
             }
             "foreignToplevelClose" => {
                 self.handle_foreign_toplevel_close(call.args, response_handle)
@@ -560,6 +871,117 @@ impl WaylandState {
             "foreignToplevelSetRectangle" => {
                 self.handle_foreign_toplevel_set_rectangle(call.args, response_handle)
             }
+            "foreignToplevelDestroy" => {
+                self.handle_foreign_toplevel_destroy(call.args, response_handle)
+            }
+            "foreignToplevelStop" => self.handle_foreign_toplevel_stop(response_handle),
+            "idleGetInfo" => self.handle_idle_get_info(response_handle),
+            "idleDestroyNotifier" => self.handle_idle_destroy_notifier(response_handle),
+            "idleDestroyInhibitManager" => {
+                self.handle_idle_destroy_inhibit_manager(response_handle)
+            }
+            "idleCreateNotification" => {
+                self.handle_idle_create_notification(call.args, response_handle)
+            }
+            "idleDestroyNotification" => {
+                self.handle_idle_destroy_notification(call.args, response_handle)
+            }
+            "idleCreateInhibitor" => self.handle_idle_create_inhibitor(call.args, response_handle),
+            "idleDestroyInhibitor" => {
+                self.handle_idle_destroy_inhibitor(call.args, response_handle)
+            }
+            "extForeignToplevelGetList" => {
+                self.handle_ext_foreign_toplevel_get_list(response_handle)
+            }
+            "extForeignToplevelStop" => self.handle_ext_foreign_toplevel_stop(response_handle),
+            "extForeignToplevelDestroyHandle" => {
+                self.handle_ext_foreign_toplevel_destroy_handle(call.args, response_handle)
+            }
+            "extForeignToplevelDestroyList" => {
+                self.handle_ext_foreign_toplevel_destroy_list(response_handle)
+            }
+            "imageCaptureGetInfo" => self.handle_image_capture_get_info(response_handle),
+            "imageCaptureCreateOutputSource" => {
+                self.handle_image_capture_create_output_source(call.args, response_handle)
+            }
+            "imageCaptureCreateToplevelSource" => {
+                self.handle_image_capture_create_toplevel_source(call.args, response_handle)
+            }
+            "imageCaptureDestroySource" => {
+                self.handle_image_capture_destroy_source(call.args, response_handle)
+            }
+            "imageCaptureCreateSession" => {
+                self.handle_image_capture_create_session(call.args, response_handle)
+            }
+            "imageCaptureCreatePointerCursorSession" => {
+                self.handle_image_capture_create_pointer_cursor_session(call.args, response_handle)
+            }
+            "imageCaptureCursorSessionGetSession" => {
+                self.handle_image_capture_cursor_session_get_session(call.args, response_handle)
+            }
+            "imageCaptureDestroyCursorSession" => {
+                self.handle_image_capture_destroy_cursor_session(call.args, response_handle)
+            }
+            "imageCaptureDestroyManager" => {
+                self.handle_image_capture_destroy_manager(response_handle)
+            }
+            "imageCaptureDestroyOutputSourceManager" => {
+                self.handle_image_capture_destroy_output_source_manager(response_handle)
+            }
+            "imageCaptureDestroyToplevelSourceManager" => {
+                self.handle_image_capture_destroy_toplevel_source_manager(response_handle)
+            }
+            "imageCaptureDestroySession" => {
+                self.handle_image_capture_destroy_session(call.args, response_handle)
+            }
+            "imageCaptureSessionGetInfo" => {
+                self.handle_image_capture_session_get_info(call.args, response_handle)
+            }
+            "imageCaptureFrameCreate" => {
+                self.handle_image_capture_frame_create(call.args, response_handle)
+            }
+            "imageCaptureFrameAttachBuffer" => {
+                self.handle_image_capture_frame_attach_buffer(call.args, response_handle)
+            }
+            "imageCaptureFrameDamageBuffer" => {
+                self.handle_image_capture_frame_damage_buffer(call.args, response_handle)
+            }
+            "imageCaptureFrameCapture" => {
+                self.handle_image_capture_frame_capture(call.args, response_handle)
+            }
+            "imageCaptureFrameDestroy" => {
+                self.handle_image_capture_frame_destroy(call.args, response_handle)
+            }
+            "textInputV3GetState" => self.handle_text_input_v3_get_state(response_handle),
+            "textInputV3Create" => self.handle_text_input_v3_create(response_handle),
+            "textInputV3DestroyManager" => {
+                self.handle_text_input_v3_destroy_manager(response_handle)
+            }
+            "textInputV3Enable" => self.handle_text_input_v3_enable(response_handle),
+            "textInputV3Disable" => self.handle_text_input_v3_disable(response_handle),
+            "textInputV3SetSurroundingText" => {
+                self.handle_text_input_v3_set_surrounding_text(call.args, response_handle)
+            }
+            "textInputV3SetTextChangeCause" => {
+                self.handle_text_input_v3_set_text_change_cause(call.args, response_handle)
+            }
+            "textInputV3SetContentType" => {
+                self.handle_text_input_v3_set_content_type(call.args, response_handle)
+            }
+            "textInputV3SetCursorRectangle" => {
+                self.handle_text_input_v3_set_cursor_rectangle(call.args, response_handle)
+            }
+            "textInputV3Commit" => self.handle_text_input_v3_commit(response_handle),
+            "textInputV3SetAvailableActions" => {
+                self.handle_text_input_v3_set_available_actions(call.args, response_handle)
+            }
+            "textInputV3ShowInputPanel" => {
+                self.handle_text_input_v3_show_input_panel(response_handle)
+            }
+            "textInputV3HideInputPanel" => {
+                self.handle_text_input_v3_hide_input_panel(response_handle)
+            }
+            "textInputV3Destroy" => self.handle_text_input_v3_destroy(response_handle),
             "setScrollSpeedMultiplier" | "setScrollMultiplier" => {
                 self.handle_set_scroll_speed_multiplier(call.args, response_handle)
             }
@@ -596,30 +1018,56 @@ impl WaylandState {
                         && let Some(id) = arr.first().and_then(|i| i.as_i64())
                     {
                         self.text_input.client_id = Some(id);
-                        if let Some(config) = arr.get(1)
-                            && let Some(action) = config.get("inputAction").and_then(|a| a.as_str())
-                        {
-                            self.text_input.input_action = action.to_string();
+                        if let Some(config) = arr.get(1) {
+                            if let Some(action) = config.get("inputAction").and_then(|a| a.as_str())
+                            {
+                                self.text_input.input_action = action.to_string();
+                            }
+                            let (hint, purpose) =
+                                crate::text_input_v3::content_type_from_flutter_config(config);
+                            self.text_input_v3_set_content_type(hint, purpose);
                         }
                     }
                 }
                 "TextInput.setEditingState" => {
                     if let Some(map) = args {
-                        if let Some(text) = map.get("text").and_then(|t| t.as_str()) {
-                            self.text_input.text = text.to_string();
-                        }
-                        if let Some(base) = map.get("selectionBase").and_then(|b| b.as_u64()) {
-                            self.text_input.selection_base = base as usize;
-                        }
-                        if let Some(extent) = map.get("selectionExtent").and_then(|e| e.as_u64()) {
-                            self.text_input.selection_extent = extent as usize;
+                        let incoming = map
+                            .get("text")
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let is_echo = self.text_input.preedit.is_some()
+                            && self.text_input.last_sent_display.as_deref()
+                                == Some(incoming.as_str());
+                        if !is_echo {
+                            self.text_input.preedit = None;
+                            self.text_input.text = incoming;
+                            if let Some(base) = map.get("selectionBase").and_then(|b| b.as_u64()) {
+                                self.text_input.selection_base = base as usize;
+                            }
+                            if let Some(extent) =
+                                map.get("selectionExtent").and_then(|e| e.as_u64())
+                            {
+                                self.text_input.selection_extent = extent as usize;
+                            }
+                            self.text_input_v3_sync_after_edit();
                         }
                     }
                 }
                 "TextInput.clearClient" => {
                     self.text_input.client_id = None;
+                    self.text_input.preedit = None;
+                    self.text_input_v3.wants_enabled = false;
+                    self.text_input_v3_disable();
                 }
-                "TextInput.show" | "TextInput.hide" => {}
+                "TextInput.show" => {
+                    self.text_input_v3.wants_enabled = true;
+                    self.text_input_v3_enable();
+                }
+                "TextInput.hide" => {
+                    self.text_input_v3.wants_enabled = false;
+                    self.text_input_v3_disable();
+                }
                 _ => {}
             }
         }
@@ -631,25 +1079,28 @@ impl WaylandState {
         }
     }
 
-    pub fn send_text_input_update(&self) {
+    pub fn send_text_input_update(&mut self) {
         let Some(client_id) = self.text_input.client_id else {
             return;
         };
         let Some(engine) = &self.engine else {
             return;
         };
+        let (text, selection_base, selection_extent, composing_base, composing_extent) =
+            self.text_input.display_state();
+        self.text_input.last_sent_display = Some(text.clone());
         let payload = serde_json::json!({
             "method": "TextInputClient.updateEditingState",
             "args": [
                 client_id,
                 {
-                    "text": self.text_input.text,
-                    "selectionBase": self.text_input.selection_base,
-                    "selectionExtent": self.text_input.selection_extent,
+                    "text": text,
+                    "selectionBase": selection_base,
+                    "selectionExtent": selection_extent,
                     "selectionAffinity": "TextAffinity.downstream",
                     "selectionIsDirectional": false,
-                    "composingBase": -1,
-                    "composingExtent": -1
+                    "composingBase": composing_base,
+                    "composingExtent": composing_extent
                 }
             ]
         });
@@ -726,16 +1177,28 @@ impl WaylandState {
         if self.text_input.client_id.is_none() {
             return;
         }
+        if self.text_input_v3.should_suppress_local_insert() {
+            return;
+        }
+        if matches!(
+            keysym,
+            0xff08 | 0xffff | 0xff0d | 0xff8d | 0xff51 | 0xff53 | 0xff50 | 0xff57
+        ) {
+            self.text_input_v3.pending_local_inserts.clear();
+        }
 
+        let mut edited = false;
         match keysym {
             0xff08 => {
                 if self.text_input.backspace() {
                     self.send_text_input_update();
+                    edited = true;
                 }
             }
             0xffff => {
                 if self.text_input.delete() {
                     self.send_text_input_update();
+                    edited = true;
                 }
             }
             0xff0d | 0xff8d => {
@@ -755,6 +1218,7 @@ impl WaylandState {
                     self.text_input.selection_base = new_utf16;
                     self.text_input.selection_extent = new_utf16;
                     self.send_text_input_update();
+                    edited = true;
                 }
             }
             0xff53 => {
@@ -767,6 +1231,7 @@ impl WaylandState {
                         self.text_input.selection_base = new_utf16;
                         self.text_input.selection_extent = new_utf16;
                         self.send_text_input_update();
+                        edited = true;
                     }
                 }
             }
@@ -774,22 +1239,29 @@ impl WaylandState {
                 self.text_input.selection_base = 0;
                 self.text_input.selection_extent = 0;
                 self.send_text_input_update();
+                edited = true;
             }
             0xff57 => {
                 let total_utf16 = self.text_input.text.encode_utf16().count();
                 self.text_input.selection_base = total_utf16;
                 self.text_input.selection_extent = total_utf16;
                 self.send_text_input_update();
+                edited = true;
             }
             _ => {
                 if let Some(s) = utf8
                     && !s.is_empty()
                     && s.chars().all(|c| !c.is_control() || c == '\t')
                 {
+                    self.text_input_v3.mark_local_insert(s);
                     self.text_input.insert_text(s);
                     self.send_text_input_update();
+                    edited = true;
                 }
             }
+        }
+        if edited {
+            self.text_input_v3_sync_after_edit();
         }
     }
 
@@ -915,6 +1387,104 @@ impl WaylandState {
         }
     }
 
+    fn handle_cursor_shape_get_pointer_device(
+        &mut self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let Some(csm) = &self.cursor_shape_manager else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "UNSUPPORTED",
+                    "wp_cursor_shape_manager_v1 is not supported by compositor",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+        let Some(pointer) = &self.pointer else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "NO_POINTER",
+                    "No pointer is available on the seat",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+        let device = csm.get_pointer(pointer, &self.qh, ());
+        let device_id = self.next_cursor_shape_device_id;
+        self.next_cursor_shape_device_id += 1;
+        self.cursor_shape_devices.insert(device_id, device);
+        let _ = self.conn.flush();
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success =
+                StandardMethodCodec::encode_success_envelope(&Value::Int(device_id as i64));
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
+    fn handle_cursor_shape_device_set_shape(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let device_id = args
+            .get_map_value("deviceId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let shape_name = args
+            .get_map_value("shape")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default");
+        let serial = args
+            .get_map_value("serial")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as u32)
+            .or_else(|| {
+                self.last_pointer_enter_serial
+                    .or(self.last_pointer_button_serial)
+            });
+        let shape = cursor_shape_name_to_shape(shape_name);
+        if let Some(device) = self.cursor_shape_devices.get(&device_id)
+            && let Some(serial) = serial
+            && let Some(shape) = shape
+        {
+            device.set_shape(serial, shape);
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
+    fn handle_cursor_shape_device_destroy(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let device_id = args
+            .get_map_value("deviceId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        if let Some(device) = self.cursor_shape_devices.remove(&device_id) {
+            device.destroy();
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
     fn handle_set_scroll_speed_multiplier(
         &mut self,
         args: Value,
@@ -956,6 +1526,7 @@ impl WaylandState {
         let token_proxy = activation.get_activation_token(
             &self.qh,
             ActivationTokenData {
+                token_id: None,
                 response_handle: response_handle as usize,
             },
         );
@@ -986,6 +1557,162 @@ impl WaylandState {
 
         token_proxy.commit();
         let _ = self.conn.flush();
+    }
+
+    fn handle_create_activation_token(
+        &mut self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let Some(activation) = &self.xdg_activation else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "UNSUPPORTED",
+                    "xdg_activation_v1 is not supported by compositor",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+        let token_id = self.next_activation_token_id;
+        self.next_activation_token_id += 1;
+        let token = activation.get_activation_token(
+            &self.qh,
+            ActivationTokenData {
+                token_id: Some(token_id),
+                response_handle: 0,
+            },
+        );
+        self.activation_tokens.insert(token_id, token);
+        let _ = self.conn.flush();
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success =
+                StandardMethodCodec::encode_success_envelope(&Value::Int(token_id as i64));
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
+    fn handle_activation_token_set_serial(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let token_id = args
+            .get_map_value("tokenId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let serial = args
+            .get_map_value("serial")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        if let Some(token) = self.activation_tokens.get(&token_id)
+            && let Some(seat) = &self.seat
+        {
+            token.set_serial(serial, seat);
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
+    fn handle_activation_token_set_app_id(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let token_id = args
+            .get_map_value("tokenId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let app_id = args
+            .get_map_value("appId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if let Some(token) = self.activation_tokens.get(&token_id) {
+            token.set_app_id(app_id.to_string());
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
+    fn handle_activation_token_set_surface(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let token_id = args
+            .get_map_value("tokenId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if let Some(token) = self.activation_tokens.get(&token_id)
+            && let Some(surface) = self.surfaces.get(view_id)
+        {
+            token.set_surface(surface.wl_surface());
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
+    fn handle_activation_token_commit(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let token_id = args
+            .get_map_value("tokenId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        if let Some(token) = self.activation_tokens.get(&token_id) {
+            token.commit();
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
+    fn handle_activation_token_destroy(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let token_id = args
+            .get_map_value("tokenId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        if let Some(token) = self.activation_tokens.remove(&token_id) {
+            token.destroy();
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
     }
 
     fn handle_activate_surface(
@@ -1066,15 +1793,36 @@ impl WaylandState {
         }
 
         let lock = manager.lock(&self.qh, ());
+        let lock_id = self.next_lock_id;
+        self.next_lock_id += 1;
         self.active_lock = Some(lock);
+        self.active_lock_id = Some(lock_id);
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Int(lock_id as i64));
+            engine.send_platform_message_response(response_handle, &success);
+        }
+        self.flush_vsync();
+        let _ = self.conn.flush();
+    }
+
+    fn handle_destroy_session_lock(
+        &mut self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        if let Some(lock) = self.active_lock.take() {
+            self.cleanup_lock_surfaces();
+            lock.destroy();
+            self.active_lock_id = None;
+            let _ = self.conn.flush();
+        }
         if let Some(engine) = &self.engine
             && !response_handle.is_null()
         {
             let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
             engine.send_platform_message_response(response_handle, &success);
         }
-        self.flush_vsync();
-        let _ = self.conn.flush();
     }
 
     fn handle_create_lock_surface(
@@ -1168,8 +1916,21 @@ impl WaylandState {
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
         if let Some(lock) = self.active_lock.take() {
+            let lock_id = self.active_lock_id.take().unwrap_or(0);
             self.cleanup_lock_surfaces();
             lock.unlock_and_destroy();
+            self.emit(
+                "sessionLock.unlocked",
+                Value::Map(vec![(
+                    Value::String("lockId".into()),
+                    Value::Int(lock_id as i64),
+                )]),
+            );
+            if let Some(engine) = &self.engine {
+                let encoded =
+                    StandardMethodCodec::encode_method_call("sessionLockFinished", &Value::Null);
+                engine.send_platform_message("arcane", &encoded);
+            }
             let _ = self.conn.flush();
         }
 
@@ -1210,6 +1971,15 @@ impl WaylandState {
         height: u32,
     ) {
         proxy.ack_configure(serial);
+        self.emit(
+            "sessionLock.surfaceConfigure",
+            Value::Map(vec![
+                (Value::String("viewId".into()), Value::Int(view_id)),
+                (Value::String("serial".into()), Value::Int(serial as i64)),
+                (Value::String("width".into()), Value::Int(width as i64)),
+                (Value::String("height".into()), Value::Int(height as i64)),
+            ]),
+        );
 
         let (is_initial, w, h, scale, pending_reply, wl_surf) = {
             let Some(ManagedSurface::Lock(state)) = self.surfaces.get_mut(view_id) else {
@@ -1374,6 +2144,14 @@ impl WaylandState {
             )
         };
 
+        let auto_copy = args
+            .get_map_value("autoCopy")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let auto_destroy = args
+            .get_map_value("autoDestroy")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         self.active_screencopies.insert(
             id,
             ScreencopyFrameState {
@@ -1384,11 +2162,99 @@ impl WaylandState {
                 height: 0,
                 stride: 0,
                 format: wayland_client::protocol::wl_shm::Format::Argb8888,
+                format_value: 0,
                 response_handle: response_handle as usize,
+                auto_copy,
+                auto_destroy,
+                copy_started: false,
+                flags: 0,
+                damage: Vec::new(),
+                linux_dmabuf: None,
+                buffer_done: false,
             },
         );
 
         let _ = self.conn.flush();
+    }
+
+    fn handle_screencopy_copy(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let frame_id = args
+            .get_map_value("frameId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        let with_damage = args
+            .get_map_value("withDamage")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.screencopy_copy_frame(frame_id, with_damage);
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
+    fn handle_screencopy_destroy(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let frame_id = args
+            .get_map_value("frameId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        if let Some(entry) = self.active_screencopies.remove(&frame_id) {
+            entry.frame.destroy();
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
+    fn screencopy_copy_frame(&mut self, frame_id: u32, with_damage: bool) {
+        let qh = self.qh.clone();
+        let Some(entry) = self.active_screencopies.get_mut(&frame_id) else {
+            return;
+        };
+        if entry.copy_started || entry.width == 0 || entry.height == 0 {
+            return;
+        }
+        if entry.buffer.is_none() {
+            let Some(mut pool) =
+                RawPool::new((entry.stride * entry.height) as usize, &self.shm).ok()
+            else {
+                return;
+            };
+            let buffer = pool.create_buffer(
+                0,
+                entry.width as i32,
+                entry.height as i32,
+                entry.stride as i32,
+                entry.format,
+                (),
+                &qh,
+            );
+            entry.pool = Some(pool);
+            entry.buffer = Some(buffer);
+        }
+        if let Some(buffer) = &entry.buffer {
+            if with_damage {
+                entry.frame.copy_with_damage(buffer);
+            } else {
+                entry.frame.copy(buffer);
+            }
+            entry.copy_started = true;
+            let _ = self.conn.flush();
+        }
     }
 
     pub fn notify_clipboard_changed(&self, mime_types: &[String]) {
@@ -1406,88 +2272,155 @@ impl WaylandState {
 
     pub fn set_clipboard_text(&mut self, text: String) {
         self.clipboard = text.clone();
+        let mut mime_data = HashMap::new();
+        for mime in text_mime_types() {
+            mime_data.insert(mime.to_string(), text.as_bytes().to_vec());
+        }
+        self.set_clipboard_mime_data(mime_data);
+    }
 
-        if let (Some(dcm), Some(dcd)) = (&self.data_control_manager, &self.data_control_device) {
-            let source_data = DataControlSourceData {
-                text: Arc::new(text.clone()),
-            };
-            let source = dcm.create_data_source(&self.qh, source_data);
-            source.offer("text/plain;charset=utf-8".to_string());
-            source.offer("text/plain".to_string());
-            source.offer("UTF8_STRING".to_string());
-            source.offer("STRING".to_string());
-            dcd.set_selection(Some(&source));
+    pub fn set_clipboard_data(&mut self, mime: String, bytes: Vec<u8>) {
+        let mut mime_data = HashMap::new();
+        mime_data.insert(mime, bytes);
+        self.set_clipboard_mime_data(mime_data);
+    }
+
+    pub fn set_clipboard_mime_data(&mut self, mime_data: HashMap<String, Vec<u8>>) {
+        let mime_data = Arc::new(Mutex::new(mime_data));
+
+        if let (Some(manager), Some(device)) =
+            (&self.data_control_manager, &self.data_control_device)
+        {
+            let id = self.next_data_control_object_id;
+            self.next_data_control_object_id += 1;
+            let source = manager.create_data_source(
+                &self.qh,
+                DataControlSourceData {
+                    id,
+                    mime_data: mime_data.clone(),
+                },
+            );
+            for mime in mime_data.lock().unwrap().keys() {
+                source.offer(mime.clone());
+            }
+            device.set_selection(Some(&source));
+            self.data_control_sources.insert(
+                id,
+                DataControlSourceState {
+                    source: source.clone(),
+                    mime_data: mime_data.clone(),
+                },
+            );
             self.current_data_control_source = Some(source);
         }
 
-        if let (Some(ddms), Some(dd)) = (&self.data_device_manager_state, &self.data_device) {
-            let source = ddms.create_copy_paste_source(
+        if let (Some(manager), Some(device)) = (&self.data_device_manager, &self.data_device) {
+            let id = self.next_data_object_id;
+            self.next_data_object_id += 1;
+            let source = manager.create_data_source(
                 &self.qh,
-                [
-                    "text/plain;charset=utf-8",
-                    "text/plain",
-                    "UTF8_STRING",
-                    "STRING",
-                ],
+                DataSourceData {
+                    id,
+                    mime_data: mime_data.clone(),
+                },
             );
+            for mime in mime_data.lock().unwrap().keys() {
+                source.offer(mime.clone());
+            }
             let serial = self
                 .last_pointer_button_serial
                 .or(self.last_keyboard_serial)
                 .or(self.last_pointer_enter_serial)
                 .unwrap_or(0);
-            source.set_selection(dd, serial);
-            self.current_copy_source = Some(source);
+            device.set_selection(Some(&source), serial);
+            self.data_sources
+                .insert(id, DataSourceState { source, mime_data });
         }
 
         let _ = self.conn.flush();
     }
 
-    pub fn get_clipboard_text(&mut self) -> String {
-        if let Some(offer) = &self.current_data_control_offer {
-            let mimes = offer
-                .data::<DataControlOfferData>()
-                .map(|d| d.mime_types.lock().unwrap().clone())
-                .unwrap_or_default();
-            let target_mime = mimes.iter().find(|m| {
-                m.starts_with("text/plain") || m.contains("UTF8") || m.starts_with("text/")
-            });
-            if let Some(mime) = target_mime
-                && let Some((read_fd, write_fd)) = create_pipe()
-            {
-                offer.receive(mime.clone(), unsafe { BorrowedFd::borrow_raw(write_fd) });
-                unsafe { libc::close(write_fd) };
-                let _ = self.conn.flush();
-                if let Some(s) = read_pipe_string(read_fd) {
-                    self.clipboard = s;
-                    return self.clipboard.clone();
-                }
-            }
-        }
-
-        if let Some(dd) = &self.data_device
-            && let Some(offer) = dd.data().selection_offer()
-            && let Ok(mut pipe) = offer.receive("text/plain;charset=utf-8".to_string())
+    pub fn get_clipboard_data(&mut self, mime: &str) -> Option<Vec<u8>> {
+        if let Some(offer) = &self.current_data_control_offer
+            && let Some((read_fd, write_fd)) = create_pipe()
         {
+            offer.receive(mime.to_string(), unsafe {
+                BorrowedFd::borrow_raw(write_fd)
+            });
+            unsafe { libc::close(write_fd) };
             let _ = self.conn.flush();
-            let mut s = String::new();
-            if pipe.read_to_string(&mut s).is_ok() {
-                self.clipboard = s;
-                return self.clipboard.clone();
-            }
+            return read_pipe_bytes(read_fd);
         }
 
+        if let Some(offer_id) = self.current_selection_offer_id
+            && let Some(state) = self.data_offers.get(&offer_id)
+            && let Some((read_fd, write_fd)) = create_pipe()
+        {
+            state.offer.receive(mime.to_string(), unsafe {
+                BorrowedFd::borrow_raw(write_fd)
+            });
+            unsafe { libc::close(write_fd) };
+            let _ = self.conn.flush();
+            return read_pipe_bytes(read_fd);
+        }
+
+        None
+    }
+
+    pub fn clipboard_mime_types(&self) -> Vec<String> {
+        if let Some(offer) = &self.current_data_control_offer {
+            return offer
+                .data::<DataControlOfferData>()
+                .map(|data| data.mime_types.lock().unwrap().clone())
+                .unwrap_or_default();
+        }
+        if let Some(offer_id) = self.current_selection_offer_id
+            && let Some(state) = self.data_offers.get(&offer_id)
+        {
+            return state.mime_types.lock().unwrap().clone();
+        }
+        Vec::new()
+    }
+
+    pub fn primary_clipboard_mime_types(&self) -> Vec<String> {
+        if let Some(offer) = &self.primary_data_control_offer {
+            return offer
+                .data::<DataControlOfferData>()
+                .map(|data| data.mime_types.lock().unwrap().clone())
+                .unwrap_or_default();
+        }
+        Vec::new()
+    }
+
+    pub fn get_primary_clipboard_data(&mut self, mime: &str) -> Option<Vec<u8>> {
+        if let Some(offer) = &self.primary_data_control_offer
+            && let Some((read_fd, write_fd)) = create_pipe()
+        {
+            offer.receive(mime.to_string(), unsafe {
+                BorrowedFd::borrow_raw(write_fd)
+            });
+            unsafe { libc::close(write_fd) };
+            let _ = self.conn.flush();
+            return read_pipe_bytes(read_fd);
+        }
+        None
+    }
+
+    pub fn get_clipboard_text(&mut self) -> String {
+        let mimes = self.clipboard_mime_types();
+        if let Some(mime) = pick_text_mime(&mimes)
+            && let Some(bytes) = self.get_clipboard_data(mime)
+            && let Ok(text) = String::from_utf8(bytes)
+        {
+            self.clipboard = text;
+        }
         self.clipboard.clone()
     }
 
     pub fn has_clipboard_strings(&self) -> bool {
-        if let Some(offer) = &self.current_data_control_offer {
-            let mimes = offer
-                .data::<DataControlOfferData>()
-                .map(|d| d.mime_types.lock().unwrap().clone())
-                .unwrap_or_default();
-            if mimes.iter().any(|m| m.starts_with("text/")) {
-                return true;
-            }
+        let mimes = self.clipboard_mime_types();
+        if !mimes.is_empty() {
+            return mimes.iter().any(|mime| mime.starts_with("text/"));
         }
         !self.clipboard.is_empty()
     }
@@ -1519,6 +2452,611 @@ impl WaylandState {
             let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
             engine.send_platform_message_response(response_handle, &reply);
         }
+    }
+
+    fn handle_get_clipboard_data(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let mime = args
+            .get_map_value("mimeType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("text/plain;charset=utf-8");
+        let result = self
+            .get_clipboard_data(mime)
+            .map(Value::Uint8List)
+            .unwrap_or(Value::Null);
+        self.respond(response_handle, result);
+    }
+
+    fn handle_get_clipboard_mime_types(
+        &self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let mimes = self.clipboard_mime_types();
+        self.respond(
+            response_handle,
+            Value::List(mimes.into_iter().map(Value::String).collect()),
+        );
+    }
+
+    fn handle_get_primary_clipboard_data(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let mime = args
+            .get_map_value("mimeType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("text/plain;charset=utf-8");
+        let result = self
+            .get_primary_clipboard_data(mime)
+            .map(Value::Uint8List)
+            .unwrap_or(Value::Null);
+        self.respond(response_handle, result);
+    }
+
+    fn handle_get_primary_clipboard_mime_types(
+        &self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let mimes = self.primary_clipboard_mime_types();
+        self.respond(
+            response_handle,
+            Value::List(mimes.into_iter().map(Value::String).collect()),
+        );
+    }
+
+    fn handle_set_clipboard_data(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let mime = args
+            .get_map_value("mimeType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("text/plain;charset=utf-8")
+            .to_string();
+        if let Some(Value::Uint8List(bytes)) = args.get_map_value("bytes") {
+            self.set_clipboard_data(mime, bytes.clone());
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_set_clipboard_mime_data(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let mut mime_data = HashMap::new();
+        if let Some(Value::Map(entries)) = args.get_map_value("mimeData") {
+            for (key, value) in entries {
+                if let (Value::String(mime), Value::Uint8List(bytes)) = (key, value) {
+                    mime_data.insert(mime.clone(), bytes.clone());
+                }
+            }
+        }
+        if !mime_data.is_empty() {
+            self.set_clipboard_mime_data(mime_data);
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_source_create(
+        &mut self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let Some(manager) = self.data_device_manager.clone() else {
+            self.respond_error(
+                response_handle,
+                "UNSUPPORTED",
+                "wl_data_device_manager is not supported",
+            );
+            return;
+        };
+        let id = self.next_data_object_id;
+        self.next_data_object_id += 1;
+        let mime_data: MimeData = Arc::new(Mutex::new(HashMap::new()));
+        let source = manager.create_data_source(
+            &self.qh,
+            DataSourceData {
+                id,
+                mime_data: mime_data.clone(),
+            },
+        );
+        self.data_sources
+            .insert(id, DataSourceState { source, mime_data });
+        self.respond(response_handle, Value::Int(id as i64));
+    }
+
+    fn handle_data_source_offer(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let source_id = args
+            .get_map_value("sourceId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let mime = args
+            .get_map_value("mimeType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if let Some(state) = self.data_sources.get(&source_id) {
+            state.source.offer(mime.to_string());
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_source_set_data(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let source_id = args
+            .get_map_value("sourceId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let mime = args
+            .get_map_value("mimeType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if let Some(Value::Uint8List(bytes)) = args.get_map_value("bytes")
+            && let Some(state) = self.data_sources.get(&source_id)
+        {
+            state.mime_data.lock().unwrap().insert(mime, bytes.clone());
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_source_set_actions(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let source_id = args
+            .get_map_value("sourceId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let actions = args
+            .get_map_value("actions")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        if let Some(state) = self.data_sources.get(&source_id) {
+            state
+                .source
+                .set_actions(DndAction::from_bits_truncate(actions));
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_source_destroy(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let source_id = args
+            .get_map_value("sourceId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        if let Some(state) = self.data_sources.remove(&source_id) {
+            state.source.destroy();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_device_get(
+        &mut self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        if let Some(device) = &self.data_device {
+            let id = device
+                .data::<DataDeviceData>()
+                .map(|data| data.id)
+                .unwrap_or(0);
+            self.respond(response_handle, Value::Int(id as i64));
+            return;
+        }
+        let Some(manager) = self.data_device_manager.clone() else {
+            self.respond_error(
+                response_handle,
+                "UNSUPPORTED",
+                "wl_data_device_manager is not supported",
+            );
+            return;
+        };
+        let Some(seat) = self.seat.clone() else {
+            self.respond_error(response_handle, "NO_SEAT", "No seat is available");
+            return;
+        };
+        let id = self.next_data_object_id;
+        self.next_data_object_id += 1;
+        let device = manager.get_data_device(&seat, &self.qh, DataDeviceData { id });
+        self.data_device = Some(device);
+        let _ = self.conn.flush();
+        self.respond(response_handle, Value::Int(id as i64));
+    }
+
+    fn handle_data_device_start_drag(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let source_id = args
+            .get_map_value("sourceId")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as u64);
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let icon_view_id = args.get_map_value("iconViewId").and_then(|v| v.as_i64());
+        let serial = args
+            .get_map_value("serial")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        let Some(device) = &self.data_device else {
+            self.respond_error(response_handle, "NO_DEVICE", "No data device is available");
+            return;
+        };
+        let Some(origin) = self.surfaces.get(view_id) else {
+            self.respond_error(response_handle, "NOT_FOUND", "Origin surface not found");
+            return;
+        };
+        let origin_surface = origin.wl_surface().clone();
+        let icon_surface = icon_view_id
+            .and_then(|id| self.surfaces.get(id))
+            .map(|surface| surface.wl_surface().clone());
+        let source = source_id
+            .and_then(|id| self.data_sources.get(&id))
+            .map(|state| state.source.clone());
+        device.start_drag(
+            source.as_ref(),
+            &origin_surface,
+            icon_surface.as_ref(),
+            serial,
+        );
+        let _ = self.conn.flush();
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_device_set_selection(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let source_id = args
+            .get_map_value("sourceId")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as u64);
+        let serial = args
+            .get_map_value("serial")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        let source = source_id
+            .and_then(|id| self.data_sources.get(&id))
+            .map(|state| state.source.clone());
+        if let Some(device) = &self.data_device {
+            device.set_selection(source.as_ref(), serial);
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_device_release(
+        &mut self,
+        _args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        if let Some(device) = self.data_device.take() {
+            device.release();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_offer_accept(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let offer_id = args
+            .get_map_value("offerId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let serial = args
+            .get_map_value("serial")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        let mime = args
+            .get_map_value("mimeType")
+            .and_then(|v| v.as_str())
+            .map(|value| value.to_string());
+        if let Some(state) = self.data_offers.get(&offer_id) {
+            state.offer.accept(serial, mime);
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_offer_receive(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let offer_id = args
+            .get_map_value("offerId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let mime = args
+            .get_map_value("mimeType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let Some(state) = self.data_offers.get(&offer_id) else {
+            self.respond_error(response_handle, "NOT_FOUND", "Data offer not found");
+            return;
+        };
+        let Some((read_fd, write_fd)) = create_pipe() else {
+            self.respond_error(response_handle, "PIPE_FAILED", "Failed to create pipe");
+            return;
+        };
+        state
+            .offer
+            .receive(mime, unsafe { BorrowedFd::borrow_raw(write_fd) });
+        unsafe { libc::close(write_fd) };
+        let _ = self.conn.flush();
+        let result = read_pipe_bytes(read_fd)
+            .map(Value::Uint8List)
+            .unwrap_or(Value::Null);
+        self.respond(response_handle, result);
+    }
+
+    fn handle_data_offer_destroy(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let offer_id = args
+            .get_map_value("offerId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        if let Some(state) = self.data_offers.remove(&offer_id) {
+            state.offer.destroy();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_offer_finish(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let offer_id = args
+            .get_map_value("offerId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        if let Some(state) = self.data_offers.get(&offer_id) {
+            state.offer.finish();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_offer_set_actions(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let offer_id = args
+            .get_map_value("offerId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let actions = args
+            .get_map_value("actions")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        let preferred = args
+            .get_map_value("preferredAction")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        if let Some(state) = self.data_offers.get(&offer_id) {
+            state.offer.set_actions(
+                DndAction::from_bits_truncate(actions),
+                DndAction::from_bits_truncate(preferred),
+            );
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_control_create_source(
+        &mut self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let Some(manager) = self.data_control_manager.clone() else {
+            self.respond_error(
+                response_handle,
+                "UNSUPPORTED",
+                "zwlr_data_control_manager_v1 is not supported",
+            );
+            return;
+        };
+        let id = self.next_data_control_object_id;
+        self.next_data_control_object_id += 1;
+        let mime_data: MimeData = Arc::new(Mutex::new(HashMap::new()));
+        let source = manager.create_data_source(
+            &self.qh,
+            DataControlSourceData {
+                id,
+                mime_data: mime_data.clone(),
+            },
+        );
+        self.data_control_sources
+            .insert(id, DataControlSourceState { source, mime_data });
+        self.respond(response_handle, Value::Int(id as i64));
+    }
+
+    fn handle_data_control_source_offer(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let source_id = args
+            .get_map_value("sourceId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let mime = args
+            .get_map_value("mimeType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if let Some(state) = self.data_control_sources.get(&source_id) {
+            state.source.offer(mime.to_string());
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_control_source_set_data(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let source_id = args
+            .get_map_value("sourceId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let mime = args
+            .get_map_value("mimeType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if let Some(Value::Uint8List(bytes)) = args.get_map_value("bytes")
+            && let Some(state) = self.data_control_sources.get(&source_id)
+        {
+            state.mime_data.lock().unwrap().insert(mime, bytes.clone());
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_control_source_destroy(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let source_id = args
+            .get_map_value("sourceId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        if let Some(state) = self.data_control_sources.remove(&source_id) {
+            state.source.destroy();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_control_set_selection(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let source_id = args
+            .get_map_value("sourceId")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as u64);
+        let source = source_id
+            .and_then(|id| self.data_control_sources.get(&id))
+            .map(|state| state.source.clone());
+        if let Some(device) = &self.data_control_device {
+            device.set_selection(source.as_ref());
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_control_set_primary_selection(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let source_id = args
+            .get_map_value("sourceId")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as u64);
+        let source = source_id
+            .and_then(|id| self.data_control_sources.get(&id))
+            .map(|state| state.source.clone());
+        if let Some(device) = &self.data_control_device {
+            device.set_primary_selection(source.as_ref());
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_control_destroy(
+        &mut self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        if let Some(device) = self.data_control_device.take() {
+            device.destroy();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_data_control_offer_receive(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let offer_id = args
+            .get_map_value("offerId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let mime = args
+            .get_map_value("mimeType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let Some(state) = self.data_control_offers.get(&offer_id) else {
+            self.respond_error(response_handle, "NOT_FOUND", "Data control offer not found");
+            return;
+        };
+        let Some((read_fd, write_fd)) = create_pipe() else {
+            self.respond_error(response_handle, "PIPE_FAILED", "Failed to create pipe");
+            return;
+        };
+        state
+            .offer
+            .receive(mime, unsafe { BorrowedFd::borrow_raw(write_fd) });
+        unsafe { libc::close(write_fd) };
+        let _ = self.conn.flush();
+        let result = read_pipe_bytes(read_fd)
+            .map(Value::Uint8List)
+            .unwrap_or(Value::Null);
+        self.respond(response_handle, result);
+    }
+
+    fn handle_data_control_offer_destroy(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let offer_id = args
+            .get_map_value("offerId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        if let Some(state) = self.data_control_offers.remove(&offer_id) {
+            state.offer.destroy();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
     }
 
     fn output_proxy(&self, output_id: i64) -> Option<wl_output::WlOutput> {
@@ -1748,12 +3286,55 @@ impl WaylandState {
         self.respond_gamma_size(output_id, Err("Gamma control reset"));
     }
 
+    fn handle_gamma_destroy(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let output_id = args
+            .get_map_value("outputId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        self.gamma_manager.pending_ramps.remove(&output_id);
+        self.gamma_manager.pending.remove(&output_id);
+        if let Some(control_state) = self.gamma_manager.controls.remove(&output_id) {
+            control_state.control.destroy();
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
     fn handle_get_outputs(&self, response_handle: *const FlutterPlatformMessageResponseHandle) {
         if let Some(engine) = &self.engine
             && !response_handle.is_null()
         {
             let outputs = collect_outputs(&self.output_state);
             let reply = StandardMethodCodec::encode_success_envelope(&outputs);
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
+    fn handle_get_output(
+        &self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let output_id = args
+            .get_map_value("outputId")
+            .and_then(|v| v.as_i64())
+            .or_else(|| args.as_i64());
+        let result = output_id
+            .and_then(|id| output_value(&self.output_state, id))
+            .unwrap_or(Value::Null);
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let reply = StandardMethodCodec::encode_success_envelope(&result);
             engine.send_platform_message_response(response_handle, &reply);
         }
     }
@@ -1916,6 +3497,63 @@ impl WaylandState {
         }
     }
 
+    fn handle_foreign_toplevel_unset_maximized(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let handle_id = args
+            .get_map_value("handleId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        self.foreign_toplevel_manager.unset_maximized(handle_id);
+        let _ = self.conn.flush();
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
+    fn handle_foreign_toplevel_unset_minimized(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let handle_id = args
+            .get_map_value("handleId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        self.foreign_toplevel_manager.unset_minimized(handle_id);
+        let _ = self.conn.flush();
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
+    fn handle_foreign_toplevel_unset_fullscreen(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let handle_id = args
+            .get_map_value("handleId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        self.foreign_toplevel_manager.unset_fullscreen(handle_id);
+        let _ = self.conn.flush();
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
     fn handle_foreign_toplevel_close(
         &mut self,
         args: Value,
@@ -1982,6 +3620,39 @@ impl WaylandState {
             }
         }
 
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
+    fn handle_foreign_toplevel_destroy(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let handle_id = args
+            .get_map_value("handleId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        self.foreign_toplevel_manager.destroy(handle_id);
+        let _ = self.conn.flush();
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
+    fn handle_foreign_toplevel_stop(
+        &mut self,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        self.foreign_toplevel_manager.stop();
+        let _ = self.conn.flush();
         if let Some(engine) = &self.engine
             && !response_handle.is_null()
         {
@@ -2429,6 +4100,154 @@ impl WaylandState {
         }
     }
 
+    fn handle_background_effect_get(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let Some(surface) = self.surfaces.get(view_id) else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "NOT_FOUND",
+                    "Surface not found",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+        let wl_surface = surface.wl_surface().clone();
+        let effect = match self
+            .background_effect_state
+            .get_background_effect(&wl_surface, &self.qh)
+        {
+            Ok(effect) => effect,
+            Err(error) => {
+                if let Some(engine) = &self.engine {
+                    let err = StandardMethodCodec::encode_error_envelope(
+                        "UNSUPPORTED",
+                        &format!("Background effect unavailable: {error:?}"),
+                        &Value::Null,
+                    );
+                    engine.send_platform_message_response(response_handle, &err);
+                }
+                return;
+            }
+        };
+        let effect_id = self.next_background_effect_id;
+        self.next_background_effect_id += 1;
+        self.background_effects
+            .insert(effect_id, SurfaceBackgroundEffect { effect, view_id });
+        let _ = self.conn.flush();
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success =
+                StandardMethodCodec::encode_success_envelope(&Value::Int(effect_id as i64));
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
+    fn handle_background_effect_set_blur_region(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let effect_id = args
+            .get_map_value("effectId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        let Some(entry) = self.background_effects.get(&effect_id) else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "NOT_FOUND",
+                    "Background effect not found",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+        let effect = entry.effect.clone();
+        let view_id = entry.view_id;
+        let scale = self
+            .surfaces
+            .get(view_id)
+            .map(|surface| surface.scale())
+            .unwrap_or(1.0);
+        let wl_surface = self
+            .surfaces
+            .get(view_id)
+            .map(|surface| surface.wl_surface().clone());
+
+        match args.get_map_value("regions") {
+            Some(Value::List(list)) => {
+                if let Ok(region) = Region::new(&self.compositor_state) {
+                    for r in list {
+                        let x = r.get_map_value("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let y = r.get_map_value("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let w = r
+                            .get_map_value("width")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
+                        let h = r
+                            .get_map_value("height")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
+                        region.add(
+                            (x * scale).round() as i32,
+                            (y * scale).round() as i32,
+                            (w * scale).round() as i32,
+                            (h * scale).round() as i32,
+                        );
+                    }
+                    effect.set_blur_region(Some(region.wl_region()));
+                    if let Some(wl_surface) = wl_surface {
+                        wl_surface.commit();
+                    }
+                }
+            }
+            _ => {
+                effect.set_blur_region(None);
+                if let Some(wl_surface) = wl_surface {
+                    wl_surface.commit();
+                }
+            }
+        }
+        let _ = self.conn.flush();
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
+    fn handle_background_effect_destroy(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let effect_id = args
+            .get_map_value("effectId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u64;
+        if let Some(entry) = self.background_effects.remove(&effect_id) {
+            entry.effect.destroy();
+            let _ = self.conn.flush();
+        }
+        if let Some(engine) = &self.engine
+            && !response_handle.is_null()
+        {
+            let success = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &success);
+        }
+    }
+
     fn handle_create_window(
         &mut self,
         args: Value,
@@ -2645,6 +4464,446 @@ impl WaylandState {
                 engine.send_platform_message_response(response_handle, &reply);
             }
         }
+    }
+
+    fn handle_window_set_parent(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let parent_view_id = args.get_map_value("parentViewId").and_then(|v| v.as_i64());
+        let parent = parent_view_id.and_then(|id| match self.surfaces.get(id) {
+            Some(ManagedSurface::Window(state)) => Some(state.window.clone()),
+            _ => None,
+        });
+        if let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) {
+            state.window.set_parent(parent.as_ref());
+            state.window.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_window_show_window_menu(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let serial = args
+            .get_map_value("serial")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        let x = args
+            .get_map_value("x")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let y = args
+            .get_map_value("y")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        if let (Some(seat), Some(ManagedSurface::Window(state))) =
+            (self.seat.as_ref(), self.surfaces.get(view_id))
+        {
+            state.window.show_window_menu(seat, serial, (x, y));
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_window_move(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let serial = args
+            .get_map_value("serial")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        if let (Some(seat), Some(ManagedSurface::Window(state))) =
+            (self.seat.as_ref(), self.surfaces.get(view_id))
+        {
+            state.window.move_(seat, serial);
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_window_resize(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let serial = args
+            .get_map_value("serial")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        let edge = match args
+            .get_map_value("edge")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+        {
+            1 => ResizeEdge::Top,
+            2 => ResizeEdge::Bottom,
+            3 => ResizeEdge::Left,
+            4 => ResizeEdge::TopLeft,
+            5 => ResizeEdge::BottomLeft,
+            6 => ResizeEdge::Right,
+            7 => ResizeEdge::TopRight,
+            8 => ResizeEdge::BottomRight,
+            _ => ResizeEdge::None,
+        };
+        if let (Some(seat), Some(ManagedSurface::Window(state))) =
+            (self.seat.as_ref(), self.surfaces.get(view_id))
+        {
+            state.window.resize(seat, serial, edge);
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_window_set_maximized(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) {
+            state.window.set_maximized();
+            state.window.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_window_unset_maximized(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) {
+            state.window.unset_maximized();
+            state.window.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_window_set_minimized(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) {
+            state.window.set_minimized();
+            state.window.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_window_set_fullscreen(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let output_id = args.get_map_value("outputId").and_then(|v| v.as_i64());
+        let output = output_id.and_then(|id| self.output_proxy(id));
+        if let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) {
+            state.window.set_fullscreen(output.as_ref());
+            state.window.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_window_unset_fullscreen(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) {
+            state.window.unset_fullscreen();
+            state.window.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_window_set_geometry(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let x = args
+            .get_map_value("x")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let y = args
+            .get_map_value("y")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let width = args
+            .get_map_value("width")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let height = args
+            .get_map_value("height")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        if let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) {
+            state
+                .window
+                .xdg_surface()
+                .set_window_geometry(x, y, width, height);
+            state.window.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_window_request_decoration_mode(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let mode = match args
+            .get_map_value("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("none")
+        {
+            "client" => Some(DecorationMode::Client),
+            "server" => Some(DecorationMode::Server),
+            _ => None,
+        };
+        if let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) {
+            state.window.request_decoration_mode(mode);
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_layer_set_layer(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let layer = match args
+            .get_map_value("layer")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(2)
+        {
+            0 => Layer::Background,
+            1 => Layer::Bottom,
+            3 => Layer::Overlay,
+            _ => Layer::Top,
+        };
+        if let Some(ManagedSurface::Layer(state)) = self.surfaces.get(view_id) {
+            state.layer_surface.set_layer(layer);
+            state.layer_surface.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_layer_set_exclusive_zone(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let zone = args
+            .get_map_value("exclusiveZone")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        if let Some(ManagedSurface::Layer(state)) = self.surfaces.get(view_id) {
+            state.layer_surface.set_exclusive_zone(zone);
+            state.layer_surface.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_layer_set_anchor(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if let Some(ManagedSurface::Layer(state)) = self.surfaces.get_mut(view_id) {
+            if let Some(anchor) = args.get_map_value("anchor") {
+                state.anchor = WlEdges {
+                    top: anchor
+                        .get_map_value("top")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    bottom: anchor
+                        .get_map_value("bottom")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    left: anchor
+                        .get_map_value("left")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    right: anchor
+                        .get_map_value("right")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                };
+            }
+            state
+                .layer_surface
+                .set_anchor(state.anchor.to_sctk_anchor());
+            state.layer_surface.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_layer_set_margin(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let top = args
+            .get_map_value("top")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let right = args
+            .get_map_value("right")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let bottom = args
+            .get_map_value("bottom")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let left = args
+            .get_map_value("left")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        if let Some(ManagedSurface::Layer(state)) = self.surfaces.get(view_id) {
+            state.layer_surface.set_margin(top, right, bottom, left);
+            state.layer_surface.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_layer_set_keyboard_interactivity(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let interactivity = match args
+            .get_map_value("keyboardInteractivity")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+        {
+            1 => KeyboardInteractivity::Exclusive,
+            2 => KeyboardInteractivity::OnDemand,
+            _ => KeyboardInteractivity::None,
+        };
+        if let Some(ManagedSurface::Layer(state)) = self.surfaces.get(view_id) {
+            state
+                .layer_surface
+                .set_keyboard_interactivity(interactivity);
+            state.layer_surface.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_layer_set_size(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let width = args
+            .get_map_value("width")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        let height = args
+            .get_map_value("height")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        if let Some(ManagedSurface::Layer(state)) = self.surfaces.get_mut(view_id) {
+            state.width = width;
+            state.height = height;
+            state.layer_surface.set_size(width, height);
+            if let Some(viewport) = &state.viewport
+                && width > 0
+                && height > 0
+            {
+                viewport.set_destination(width as i32, height as i32);
+            }
+            state.layer_surface.commit();
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
     }
 
     fn handle_create_popup(
@@ -2954,6 +5213,175 @@ impl WaylandState {
         }
     }
 
+    fn handle_popup_grab(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let serial = args
+            .get_map_value("serial")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        if let (Some(seat), Some(ManagedSurface::Popup(state))) =
+            (self.seat.as_ref(), self.surfaces.get(view_id))
+        {
+            state.popup.xdg_popup().grab(seat, serial);
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
+    fn handle_popup_reposition(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let token = args
+            .get_map_value("token")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        let Some(xdg_shell) = &self.xdg_shell else {
+            self.respond_error(response_handle, "UNSUPPORTED", "xdg_shell is not supported");
+            return;
+        };
+        let positioner = match XdgPositioner::new(xdg_shell) {
+            Ok(positioner) => positioner,
+            Err(error) => {
+                self.respond_error(
+                    response_handle,
+                    "POSITIONER_ERROR",
+                    &format!("Failed to create positioner: {error:?}"),
+                );
+                return;
+            }
+        };
+
+        let width = args
+            .get_map_value("width")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(1)
+            .max(1) as i32;
+        let height = args
+            .get_map_value("height")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(1)
+            .max(1) as i32;
+        positioner.set_size(width, height);
+
+        let anchor_x = args
+            .get_map_value("anchorX")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let anchor_y = args
+            .get_map_value("anchorY")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let anchor_width = args
+            .get_map_value("anchorWidth")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(1)
+            .max(1) as i32;
+        let anchor_height = args
+            .get_map_value("anchorHeight")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(1)
+            .max(1) as i32;
+        positioner.set_anchor_rect(anchor_x, anchor_y, anchor_width, anchor_height);
+
+        let anchor = match args
+            .get_map_value("anchor")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(6)
+        {
+            1 => xdg_positioner::Anchor::Top,
+            2 => xdg_positioner::Anchor::Bottom,
+            3 => xdg_positioner::Anchor::Left,
+            4 => xdg_positioner::Anchor::Right,
+            5 => xdg_positioner::Anchor::TopLeft,
+            6 => xdg_positioner::Anchor::BottomLeft,
+            7 => xdg_positioner::Anchor::TopRight,
+            8 => xdg_positioner::Anchor::BottomRight,
+            _ => xdg_positioner::Anchor::None,
+        };
+        positioner.set_anchor(anchor);
+
+        let gravity = match args
+            .get_map_value("gravity")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(2)
+        {
+            1 => xdg_positioner::Gravity::Top,
+            2 => xdg_positioner::Gravity::Bottom,
+            3 => xdg_positioner::Gravity::Left,
+            4 => xdg_positioner::Gravity::Right,
+            5 => xdg_positioner::Gravity::TopLeft,
+            6 => xdg_positioner::Gravity::BottomLeft,
+            7 => xdg_positioner::Gravity::TopRight,
+            8 => xdg_positioner::Gravity::BottomRight,
+            _ => xdg_positioner::Gravity::None,
+        };
+        positioner.set_gravity(gravity);
+
+        let offset_x = args
+            .get_map_value("offsetX")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let offset_y = args
+            .get_map_value("offsetY")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        positioner.set_offset(offset_x, offset_y);
+
+        let constraint_adjustment = args
+            .get_map_value("constraintAdjustment")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        positioner.set_constraint_adjustment(
+            xdg_positioner::ConstraintAdjustment::from_bits_truncate(constraint_adjustment),
+        );
+
+        if args
+            .get_map_value("reactive")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            positioner.set_reactive();
+        }
+
+        if let (Some(parent_width), Some(parent_height)) = (
+            args.get_map_value("parentWidth")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32),
+            args.get_map_value("parentHeight")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32),
+        ) {
+            positioner.set_parent_size(parent_width, parent_height);
+        }
+
+        if let Some(parent_configure) = args
+            .get_map_value("parentConfigure")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as u32)
+        {
+            positioner.set_parent_configure(parent_configure);
+        }
+
+        if let Some(ManagedSurface::Popup(state)) = self.surfaces.get(view_id) {
+            state.popup.reposition(&positioner, token);
+            let _ = self.conn.flush();
+        }
+        self.respond_ok(response_handle);
+    }
+
     fn handle_start_window_drag(
         &mut self,
         args: Value,
@@ -3021,9 +5449,25 @@ impl CompositorHandler for WaylandState {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
-        _new_transform: wayland_client::protocol::wl_output::Transform,
+        surface: &wl_surface::WlSurface,
+        new_transform: wayland_client::protocol::wl_output::Transform,
     ) {
+        if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(surface) {
+            self.emit(
+                "surface.transform",
+                Value::Map(vec![
+                    (Value::String("viewId".into()), Value::Int(view_id)),
+                    (
+                        Value::String("transform".into()),
+                        Value::Int(transform_value(new_transform)),
+                    ),
+                    (
+                        Value::String("transformName".into()),
+                        Value::String(transform_name(new_transform).to_string()),
+                    ),
+                ]),
+            );
+        }
     }
 
     fn frame(
@@ -3045,18 +5489,40 @@ impl CompositorHandler for WaylandState {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
-        _output: &wl_output::WlOutput,
+        surface: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(surface)
+            && let Some(info) = self.output_state.info(output)
+        {
+            self.emit(
+                "surface.enter",
+                Value::Map(vec![
+                    (Value::String("viewId".into()), Value::Int(view_id)),
+                    (Value::String("outputId".into()), Value::Int(info.id as i64)),
+                ]),
+            );
+        }
     }
 
     fn surface_leave(
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
-        _output: &wl_output::WlOutput,
+        surface: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(surface)
+            && let Some(info) = self.output_state.info(output)
+        {
+            self.emit(
+                "surface.leave",
+                Value::Map(vec![
+                    (Value::String("viewId".into()), Value::Int(view_id)),
+                    (Value::String("outputId".into()), Value::Int(info.id as i64)),
+                ]),
+            );
+        }
     }
 }
 
@@ -3069,8 +5535,11 @@ impl OutputHandler for WaylandState {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        output: wl_output::WlOutput,
     ) {
+        if let Some(info) = self.output_state.info(&output) {
+            self.emit("outputAdded", output_info_value(&info));
+        }
         self.notify_outputs_changed();
     }
 
@@ -3078,8 +5547,11 @@ impl OutputHandler for WaylandState {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        output: wl_output::WlOutput,
     ) {
+        if let Some(info) = self.output_state.info(&output) {
+            self.emit("outputUpdated", output_info_value(&info));
+        }
         self.notify_outputs_changed();
     }
 
@@ -3091,6 +5563,10 @@ impl OutputHandler for WaylandState {
     ) {
         if let Some(info) = self.output_state.info(&output) {
             let output_id = info.id as i64;
+            self.emit(
+                "outputRemoved",
+                Value::Map(vec![(Value::String("id".into()), Value::Int(output_id))]),
+            );
             self.gamma_manager.pending_ramps.remove(&output_id);
             self.gamma_manager.pending.remove(&output_id);
             if let Some(control_state) = self.gamma_manager.controls.remove(&output_id) {
@@ -3142,16 +5618,20 @@ impl SeatHandler for WaylandState {
 
     fn new_seat(&mut self, _conn: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
         if self.data_device.is_none()
-            && let Some(ddms) = &self.data_device_manager_state
+            && let Some(manager) = &self.data_device_manager
         {
-            self.data_device = Some(ddms.get_data_device(qh, &seat));
+            let id = self.next_data_object_id;
+            self.next_data_object_id += 1;
+            self.data_device = Some(manager.get_data_device(&seat, qh, DataDeviceData { id }));
         }
         if self.data_control_device.is_none()
             && let Some(dcm) = &self.data_control_manager
         {
             self.data_control_device = Some(dcm.get_data_device(&seat, qh, ()));
         }
-        self.seat = Some(seat);
+        self.seat = Some(seat.clone());
+        self.create_text_input_v3(qh, &seat);
+        self.emit_seat_info(&seat);
     }
 
     fn new_capability(
@@ -3168,7 +5648,11 @@ impl SeatHandler for WaylandState {
                 .get_pointer(qh, &seat)
                 .expect("Failed to create pointer");
             if let Some(csm) = &self.cursor_shape_manager {
-                self.cursor_shape_device = Some(csm.get_pointer(&pointer, qh, ()));
+                let device = csm.get_pointer(&pointer, qh, ());
+                let device_id = self.next_cursor_shape_device_id;
+                self.next_cursor_shape_device_id += 1;
+                self.cursor_shape_devices.insert(device_id, device.clone());
+                self.cursor_shape_device = Some(device);
             }
             self.pointer = Some(pointer);
         }
@@ -3198,30 +5682,43 @@ impl SeatHandler for WaylandState {
             };
             self.keyboard = keyboard;
         }
+        self.emit_seat_info(&seat);
     }
 
     fn remove_capability(
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _seat: wl_seat::WlSeat,
+        seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
         if capability == Capability::Pointer {
             if let Some(dev) = self.cursor_shape_device.take() {
                 dev.destroy();
             }
+            self.cursor_shape_devices.clear();
             self.pointer = None;
         }
         if capability == Capability::Keyboard {
             self.keyboard = None;
         }
+        self.emit_seat_info(&seat);
     }
 
     fn remove_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
         if self.seat.as_ref() == Some(&seat) {
             self.seat = None;
+            if let Some(text_input) = self.text_input_v3.text_input.take() {
+                text_input.destroy();
+            }
+            self.text_input_v3.enabled = false;
+            self.text_input_v3.wants_enabled = false;
+            self.text_input_v3.entered_surface = None;
+            self.text_input_v3.entered_view_id = None;
+            self.text_input_v3.preedit = None;
+            self.text_input.preedit = None;
         }
+        self.emit("seat.removed", Value::Null);
     }
 }
 
@@ -3431,9 +5928,9 @@ impl KeyboardHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         surface: &wl_surface::WlSurface,
-        _serial: u32,
-        _raw: &[u32],
-        _keysyms: &[smithay_client_toolkit::seat::keyboard::Keysym],
+        serial: u32,
+        raw: &[u32],
+        keysyms: &[smithay_client_toolkit::seat::keyboard::Keysym],
     ) {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(surface) {
             self.input_state.keyboard_focused_view_id = Some(view_id);
@@ -3441,6 +5938,28 @@ impl KeyboardHandler for WaylandState {
                 "Keyboard focus enter",
                 Some("input"),
                 Some(&format!("view_id: {}", view_id)),
+            );
+            self.emit(
+                "keyboard.enter",
+                Value::Map(vec![
+                    (Value::String("viewId".into()), Value::Int(view_id)),
+                    (Value::String("serial".into()), Value::Int(serial as i64)),
+                    (
+                        Value::String("rawKeys".into()),
+                        Value::List(raw.iter().map(|&k| Value::Int(k as i64)).collect()),
+                    ),
+                    (
+                        Value::String("keysyms".into()),
+                        Value::List(keysyms.iter().map(|k| Value::Int(k.raw() as i64)).collect()),
+                    ),
+                ]),
+            );
+            self.emit(
+                "keyboardFocusChanged",
+                Value::Map(vec![
+                    (Value::String("viewId".into()), Value::Int(view_id)),
+                    (Value::String("serial".into()), Value::Int(serial as i64)),
+                ]),
             );
         }
     }
@@ -3451,7 +5970,7 @@ impl KeyboardHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         surface: &wl_surface::WlSurface,
-        _serial: u32,
+        serial: u32,
     ) {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(surface)
             && self.input_state.keyboard_focused_view_id == Some(view_id)
@@ -3461,6 +5980,20 @@ impl KeyboardHandler for WaylandState {
                 "Keyboard focus leave",
                 Some("input"),
                 Some(&format!("view_id: {}", view_id)),
+            );
+            self.emit(
+                "keyboard.leave",
+                Value::Map(vec![
+                    (Value::String("viewId".into()), Value::Int(view_id)),
+                    (Value::String("serial".into()), Value::Int(serial as i64)),
+                ]),
+            );
+            self.emit(
+                "keyboardFocusChanged",
+                Value::Map(vec![
+                    (Value::String("viewId".into()), Value::Null),
+                    (Value::String("serial".into()), Value::Int(serial as i64)),
+                ]),
             );
         }
     }
@@ -3484,6 +6017,33 @@ impl KeyboardHandler for WaylandState {
                 event.utf8
             )),
         );
+        self.emit(
+            "keyboard.key",
+            Value::Map(vec![
+                (Value::String("serial".into()), Value::Int(serial as i64)),
+                (Value::String("time".into()), Value::Int(event.time as i64)),
+                (
+                    Value::String("key".into()),
+                    Value::Int(event.raw_code as i64),
+                ),
+                (
+                    Value::String("keysym".into()),
+                    Value::Int(event.keysym.raw() as i64),
+                ),
+                (
+                    Value::String("state".into()),
+                    Value::String("pressed".into()),
+                ),
+                (
+                    Value::String("utf8".into()),
+                    event
+                        .utf8
+                        .as_ref()
+                        .map(|s| Value::String(s.clone()))
+                        .unwrap_or(Value::Null),
+                ),
+            ]),
+        );
         if let Some(engine) = &self.engine {
             let key_event = InputState::make_key_event(
                 FlutterKeyEventType_kFlutterKeyEventTypeDown,
@@ -3502,9 +6062,36 @@ impl KeyboardHandler for WaylandState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
-        _serial: u32,
+        serial: u32,
         event: KeyEvent,
     ) {
+        self.emit(
+            "keyboard.key",
+            Value::Map(vec![
+                (Value::String("serial".into()), Value::Int(serial as i64)),
+                (Value::String("time".into()), Value::Int(event.time as i64)),
+                (
+                    Value::String("key".into()),
+                    Value::Int(event.raw_code as i64),
+                ),
+                (
+                    Value::String("keysym".into()),
+                    Value::Int(event.keysym.raw() as i64),
+                ),
+                (
+                    Value::String("state".into()),
+                    Value::String("repeated".into()),
+                ),
+                (
+                    Value::String("utf8".into()),
+                    event
+                        .utf8
+                        .as_ref()
+                        .map(|s| Value::String(s.clone()))
+                        .unwrap_or(Value::Null),
+                ),
+            ]),
+        );
         self.on_key_repeat(event);
     }
 
@@ -3513,9 +6100,29 @@ impl KeyboardHandler for WaylandState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
-        _serial: u32,
+        serial: u32,
         event: KeyEvent,
     ) {
+        self.emit(
+            "keyboard.key",
+            Value::Map(vec![
+                (Value::String("serial".into()), Value::Int(serial as i64)),
+                (Value::String("time".into()), Value::Int(event.time as i64)),
+                (
+                    Value::String("key".into()),
+                    Value::Int(event.raw_code as i64),
+                ),
+                (
+                    Value::String("keysym".into()),
+                    Value::Int(event.keysym.raw() as i64),
+                ),
+                (
+                    Value::String("state".into()),
+                    Value::String("released".into()),
+                ),
+                (Value::String("utf8".into()), Value::Null),
+            ]),
+        );
         if let Some(engine) = &self.engine {
             let key_event = InputState::make_key_event(
                 FlutterKeyEventType_kFlutterKeyEventTypeUp,
@@ -3533,12 +6140,88 @@ impl KeyboardHandler for WaylandState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
-        _serial: u32,
+        serial: u32,
         modifiers: Modifiers,
-        _raw_modifiers: RawModifiers,
-        _layout: u32,
+        raw_modifiers: RawModifiers,
+        layout: u32,
     ) {
         self.current_modifiers = modifiers;
+        self.current_raw_modifiers = raw_modifiers;
+        self.current_keyboard_layout = layout;
+        self.emit(
+            "keyboard.modifiers",
+            Value::Map(vec![
+                (Value::String("serial".into()), Value::Int(serial as i64)),
+                (
+                    Value::String("depressed".into()),
+                    Value::Int(raw_modifiers.depressed as i64),
+                ),
+                (
+                    Value::String("latched".into()),
+                    Value::Int(raw_modifiers.latched as i64),
+                ),
+                (
+                    Value::String("locked".into()),
+                    Value::Int(raw_modifiers.locked as i64),
+                ),
+                (Value::String("group".into()), Value::Int(layout as i64)),
+                (Value::String("ctrl".into()), Value::Bool(modifiers.ctrl)),
+                (Value::String("alt".into()), Value::Bool(modifiers.alt)),
+                (Value::String("shift".into()), Value::Bool(modifiers.shift)),
+                (
+                    Value::String("capsLock".into()),
+                    Value::Bool(modifiers.caps_lock),
+                ),
+                (Value::String("logo".into()), Value::Bool(modifiers.logo)),
+                (
+                    Value::String("numLock".into()),
+                    Value::Bool(modifiers.num_lock),
+                ),
+            ]),
+        );
+    }
+
+    fn update_repeat_info(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        info: RepeatInfo,
+    ) {
+        let (rate, delay) = match info {
+            RepeatInfo::Repeat { rate, delay } => (rate.get(), delay),
+            RepeatInfo::Disable => (0, 0),
+        };
+        self.keyboard_repeat_rate = rate;
+        self.keyboard_repeat_delay = delay;
+        self.emit(
+            "keyboard.repeatInfo",
+            Value::Map(vec![
+                (Value::String("rate".into()), Value::Int(rate as i64)),
+                (Value::String("delay".into()), Value::Int(delay as i64)),
+            ]),
+        );
+    }
+
+    fn update_keymap(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        keymap: smithay_client_toolkit::seat::keyboard::Keymap<'_>,
+    ) {
+        let text = keymap.as_string();
+        self.emit(
+            "keyboard.keymap",
+            Value::Map(vec![
+                (
+                    Value::String("format".into()),
+                    Value::String("xkb-v1".into()),
+                ),
+                (Value::String("size".into()), Value::Int(text.len() as i64)),
+                (Value::String("keymap".into()), Value::String(text)),
+            ]),
+        );
     }
 }
 
@@ -3584,6 +6267,46 @@ impl LayerShellHandler for WaylandState {
                 "view_id: {}, new_size: {:?}, is_initial: {}",
                 view_id, configure.new_size, is_initial
             )),
+        );
+
+        self.emit(
+            "layer.configure",
+            Value::Map(vec![
+                (Value::String("viewId".into()), Value::Int(view_id)),
+                (Value::String("serial".into()), Value::Int(_serial as i64)),
+                (
+                    Value::String("newWidth".into()),
+                    Value::Int(configure.new_size.0 as i64),
+                ),
+                (
+                    Value::String("newHeight".into()),
+                    Value::Int(configure.new_size.1 as i64),
+                ),
+                (
+                    Value::String("width".into()),
+                    Value::Int(
+                        self.surfaces
+                            .get(view_id)
+                            .map(|surface| match surface {
+                                ManagedSurface::Layer(state) => state.width as i64,
+                                _ => 0,
+                            })
+                            .unwrap_or(0),
+                    ),
+                ),
+                (
+                    Value::String("height".into()),
+                    Value::Int(
+                        self.surfaces
+                            .get(view_id)
+                            .map(|surface| match surface {
+                                ManagedSurface::Layer(state) => state.height as i64,
+                                _ => 0,
+                            })
+                            .unwrap_or(0),
+                    ),
+                ),
+            ]),
         );
 
         let Some(ManagedSurface::Layer(state)) = self.surfaces.get(view_id) else {
@@ -3649,6 +6372,10 @@ impl LayerShellHandler for WaylandState {
 
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(layer.wl_surface()) {
+            self.emit(
+                "layer.closed",
+                Value::Map(vec![(Value::String("viewId".into()), Value::Int(view_id))]),
+            );
             crate::logging::debug(
                 "Layer surface closed",
                 Some("surface"),
@@ -3721,6 +6448,100 @@ impl WindowHandler for WaylandState {
                 "view_id: {}, new_size: {:?}, is_initial: {}",
                 view_id, configure.new_size, is_initial
             )),
+        );
+
+        self.emit(
+            "window.configure",
+            Value::Map(vec![
+                (Value::String("viewId".into()), Value::Int(view_id)),
+                (Value::String("serial".into()), Value::Int(_serial as i64)),
+                (
+                    Value::String("newWidth".into()),
+                    configure
+                        .new_size
+                        .0
+                        .map(|value| Value::Int(value.get() as i64))
+                        .unwrap_or(Value::Null),
+                ),
+                (
+                    Value::String("newHeight".into()),
+                    configure
+                        .new_size
+                        .1
+                        .map(|value| Value::Int(value.get() as i64))
+                        .unwrap_or(Value::Null),
+                ),
+                (
+                    Value::String("suggestedBounds".into()),
+                    configure
+                        .suggested_bounds
+                        .map(|(width, height)| {
+                            Value::Map(vec![
+                                (Value::String("width".into()), Value::Int(width as i64)),
+                                (Value::String("height".into()), Value::Int(height as i64)),
+                            ])
+                        })
+                        .unwrap_or(Value::Null),
+                ),
+                (
+                    Value::String("decorationMode".into()),
+                    Value::String(
+                        match configure.decoration_mode {
+                            smithay_client_toolkit::shell::xdg::window::DecorationMode::Client => {
+                                "client"
+                            }
+                            smithay_client_toolkit::shell::xdg::window::DecorationMode::Server => {
+                                "server"
+                            }
+                        }
+                        .to_string(),
+                    ),
+                ),
+                (
+                    Value::String("stateBits".into()),
+                    Value::Int(configure.state.bits() as i64),
+                ),
+                (
+                    Value::String("capabilitiesBits".into()),
+                    Value::Int(configure.capabilities.bits() as i64),
+                ),
+                (
+                    Value::String("maximized".into()),
+                    Value::Bool(configure.is_maximized()),
+                ),
+                (
+                    Value::String("fullscreen".into()),
+                    Value::Bool(configure.is_fullscreen()),
+                ),
+                (
+                    Value::String("resizing".into()),
+                    Value::Bool(configure.is_resizing()),
+                ),
+                (
+                    Value::String("tiled".into()),
+                    Value::Bool(configure.is_tiled()),
+                ),
+                (
+                    Value::String("activated".into()),
+                    Value::Bool(configure.is_activated()),
+                ),
+                (
+                    Value::String("tiledLeft".into()),
+                    Value::Bool(configure.is_tiled_left()),
+                ),
+                (
+                    Value::String("tiledRight".into()),
+                    Value::Bool(configure.is_tiled_right()),
+                ),
+                (
+                    Value::String("tiledTop".into()),
+                    Value::Bool(configure.is_tiled_top()),
+                ),
+                (
+                    Value::String("tiledBottom".into()),
+                    Value::Bool(configure.is_tiled_bottom()),
+                ),
+            ]),
         );
 
         let Some(ManagedSurface::Window(state)) = self.surfaces.get(view_id) else {
@@ -3828,6 +6649,48 @@ impl PopupHandler for WaylandState {
             )),
         );
 
+        self.emit(
+            "popup.configure",
+            Value::Map(vec![
+                (Value::String("viewId".into()), Value::Int(view_id)),
+                (
+                    Value::String("serial".into()),
+                    Value::Int(config.serial as i64),
+                ),
+                (
+                    Value::String("x".into()),
+                    Value::Int(config.position.0 as i64),
+                ),
+                (
+                    Value::String("y".into()),
+                    Value::Int(config.position.1 as i64),
+                ),
+                (
+                    Value::String("width".into()),
+                    Value::Int(config.width as i64),
+                ),
+                (
+                    Value::String("height".into()),
+                    Value::Int(config.height as i64),
+                ),
+                (
+                    Value::String("kind".into()),
+                    Value::String(match config.kind {
+                        smithay_client_toolkit::shell::xdg::popup::ConfigureKind::Initial => {
+                            "initial".to_string()
+                        }
+                        smithay_client_toolkit::shell::xdg::popup::ConfigureKind::Reactive => {
+                            "reactive".to_string()
+                        }
+                        smithay_client_toolkit::shell::xdg::popup::ConfigureKind::Reposition {
+                            token,
+                        } => format!("reposition:{token}"),
+                        _ => "unknown".to_string(),
+                    }),
+                ),
+            ]),
+        );
+
         let Some(ManagedSurface::Popup(state)) = self.surfaces.get(view_id) else {
             return;
         };
@@ -3891,6 +6754,10 @@ impl PopupHandler for WaylandState {
 
     fn done(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, popup: &Popup) {
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(popup.wl_surface()) {
+            self.emit(
+                "popup.done",
+                Value::Map(vec![(Value::String("viewId".into()), Value::Int(view_id))]),
+            );
             crate::logging::debug(
                 "Popup dismissed",
                 Some("surface"),
@@ -3920,124 +6787,278 @@ impl BackgroundEffectHandler for WaylandState {
 
     fn update_capabilities(&mut self) {
         crate::logging::debug("Background effect capabilities updated", Some("blur"), None);
+        let capabilities = self.background_effect_state.capabilities();
+        let flags = capabilities.map(|value| value.bits()).unwrap_or(0);
+        self.emit(
+            "backgroundEffect.capabilities",
+            Value::Map(vec![
+                (Value::String("flags".into()), Value::Int(flags as i64)),
+                (Value::String("blur".into()), Value::Bool(flags & 1 != 0)),
+            ]),
+        );
     }
 }
 
-impl DataDeviceHandler for WaylandState {
-    fn enter(
-        &mut self,
+impl wayland_client::Dispatch<WlDataDevice, DataDeviceData> for WaylandState {
+    wayland_client::event_created_child!(WaylandState, WlDataDevice, [
+        0 => (WlDataOffer, DataOfferData::default())
+    ]);
+
+    fn event(
+        state: &mut Self,
+        _proxy: &WlDataDevice,
+        event: wl_data_device::Event,
+        data: &DataDeviceData,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _data_device: &WlDataDevice,
-        _x: f64,
-        _y: f64,
-        _wl_surface: &WlSurface,
     ) {
-    }
-
-    fn leave(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _data_device: &WlDataDevice) {}
-
-    fn motion(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _data_device: &WlDataDevice,
-        _x: f64,
-        _y: f64,
-    ) {
-    }
-
-    fn selection(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        data_device: &WlDataDevice,
-    ) {
-        if self.data_control_manager.is_none()
-            && let Some(offer) = data_device
-                .data::<DataDeviceData>()
-                .unwrap()
-                .selection_offer()
-        {
-            let mimes: Vec<String> = offer.with_mime_types(|m| m.to_vec());
-            self.notify_clipboard_changed(&mimes);
+        match event {
+            wl_data_device::Event::DataOffer { id } => {
+                let offer_id = state.next_data_object_id;
+                state.next_data_object_id += 1;
+                let mime_types = if let Some(offer_data) = id.data::<DataOfferData>() {
+                    *offer_data.id.lock().unwrap() = offer_id;
+                    offer_data.mime_types.clone()
+                } else {
+                    Arc::new(Mutex::new(Vec::new()))
+                };
+                state.data_offers.insert(
+                    offer_id,
+                    DataOfferState {
+                        offer: id.clone(),
+                        mime_types,
+                    },
+                );
+                state.emit(
+                    "dataOffer",
+                    Value::Map(vec![
+                        (Value::String("offerId".into()), Value::Int(offer_id as i64)),
+                        (Value::String("deviceId".into()), Value::Int(data.id as i64)),
+                    ]),
+                );
+            }
+            wl_data_device::Event::Enter {
+                serial,
+                surface,
+                x,
+                y,
+                id,
+            } => {
+                let view_id = state
+                    .surfaces
+                    .find_by_wl_surface(&surface)
+                    .map(|(view_id, _)| view_id);
+                let offer_id = id.and_then(|offer| {
+                    offer
+                        .data::<DataOfferData>()
+                        .map(|offer_data| *offer_data.id.lock().unwrap())
+                });
+                state.emit(
+                    "dataDevice.enter",
+                    Value::Map(vec![
+                        (Value::String("deviceId".into()), Value::Int(data.id as i64)),
+                        (Value::String("serial".into()), Value::Int(serial as i64)),
+                        (
+                            Value::String("viewId".into()),
+                            view_id.map(Value::Int).unwrap_or(Value::Null),
+                        ),
+                        (Value::String("x".into()), Value::Float(x)),
+                        (Value::String("y".into()), Value::Float(y)),
+                        (
+                            Value::String("offerId".into()),
+                            offer_id
+                                .map(|id| Value::Int(id as i64))
+                                .unwrap_or(Value::Null),
+                        ),
+                    ]),
+                );
+            }
+            wl_data_device::Event::Leave => {
+                state.emit(
+                    "dataDevice.leave",
+                    Value::Map(vec![(
+                        Value::String("deviceId".into()),
+                        Value::Int(data.id as i64),
+                    )]),
+                );
+            }
+            wl_data_device::Event::Motion { time, x, y } => {
+                state.emit(
+                    "dataDevice.motion",
+                    Value::Map(vec![
+                        (Value::String("deviceId".into()), Value::Int(data.id as i64)),
+                        (Value::String("time".into()), Value::Int(time as i64)),
+                        (Value::String("x".into()), Value::Float(x)),
+                        (Value::String("y".into()), Value::Float(y)),
+                    ]),
+                );
+            }
+            wl_data_device::Event::Drop => {
+                state.emit(
+                    "dataDevice.drop",
+                    Value::Map(vec![(
+                        Value::String("deviceId".into()),
+                        Value::Int(data.id as i64),
+                    )]),
+                );
+            }
+            wl_data_device::Event::Selection { id } => {
+                let offer_id = id.and_then(|offer| {
+                    offer
+                        .data::<DataOfferData>()
+                        .map(|offer_data| *offer_data.id.lock().unwrap())
+                });
+                state.current_selection_offer_id = offer_id;
+                if state.data_control_manager.is_none() {
+                    let mimes = offer_id
+                        .and_then(|id| state.data_offers.get(&id))
+                        .map(|offer| offer.mime_types.lock().unwrap().clone())
+                        .unwrap_or_default();
+                    state.notify_clipboard_changed(&mimes);
+                }
+                state.emit(
+                    "dataDevice.selection",
+                    Value::Map(vec![
+                        (Value::String("deviceId".into()), Value::Int(data.id as i64)),
+                        (
+                            Value::String("offerId".into()),
+                            offer_id
+                                .map(|id| Value::Int(id as i64))
+                                .unwrap_or(Value::Null),
+                        ),
+                    ]),
+                );
+            }
+            _ => {}
         }
     }
-
-    fn drop_performed(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _data_device: &WlDataDevice,
-    ) {
-    }
 }
 
-impl DataOfferHandler for WaylandState {
-    fn source_actions(
-        &mut self,
+impl wayland_client::Dispatch<WlDataOffer, DataOfferData> for WaylandState {
+    fn event(
+        state: &mut Self,
+        _proxy: &WlDataOffer,
+        event: wl_data_offer::Event,
+        data: &DataOfferData,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _offer: &mut DragOffer,
-        _actions: DndAction,
     ) {
-    }
-
-    fn selected_action(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _offer: &mut DragOffer,
-        _actions: DndAction,
-    ) {
-    }
-}
-
-impl DataSourceHandler for WaylandState {
-    fn accept_mime(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _source: &WlDataSource,
-        _mime: Option<String>,
-    ) {
-    }
-
-    fn send_request(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _source: &WlDataSource,
-        mime: String,
-        mut fd: WritePipe,
-    ) {
-        if mime.starts_with("text/") || mime == "UTF8_STRING" || mime == "STRING" {
-            let _ = fd.write_all(self.clipboard.as_bytes());
+        let offer_id = *data.id.lock().unwrap();
+        match event {
+            wl_data_offer::Event::Offer { mime_type } => {
+                data.mime_types.lock().unwrap().push(mime_type.clone());
+                state.emit(
+                    "dataOffer.offer",
+                    Value::Map(vec![
+                        (Value::String("offerId".into()), Value::Int(offer_id as i64)),
+                        (Value::String("mimeType".into()), Value::String(mime_type)),
+                    ]),
+                );
+            }
+            wl_data_offer::Event::SourceActions { source_actions } => {
+                state.emit(
+                    "dataOffer.sourceActions",
+                    Value::Map(vec![
+                        (Value::String("offerId".into()), Value::Int(offer_id as i64)),
+                        (
+                            Value::String("actions".into()),
+                            Value::Int(dnd_action_bits(source_actions) as i64),
+                        ),
+                    ]),
+                );
+            }
+            wl_data_offer::Event::Action { dnd_action } => {
+                state.emit(
+                    "dataOffer.action",
+                    Value::Map(vec![
+                        (Value::String("offerId".into()), Value::Int(offer_id as i64)),
+                        (
+                            Value::String("action".into()),
+                            Value::Int(dnd_action_bits(dnd_action) as i64),
+                        ),
+                    ]),
+                );
+            }
+            _ => {}
         }
     }
+}
 
-    fn cancelled(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _source: &WlDataSource) {
-        self.current_copy_source = None;
-    }
-
-    fn dnd_dropped(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _source: &WlDataSource) {
-    }
-
-    fn dnd_finished(
-        &mut self,
+impl wayland_client::Dispatch<WlDataSource, DataSourceData> for WaylandState {
+    fn event(
+        state: &mut Self,
+        source: &WlDataSource,
+        event: wl_data_source::Event,
+        data: &DataSourceData,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _source: &WlDataSource,
     ) {
-    }
-
-    fn action(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _source: &WlDataSource,
-        _action: DndAction,
-    ) {
+        match event {
+            wl_data_source::Event::Target { mime_type } => {
+                state.emit(
+                    "dataSource.target",
+                    Value::Map(vec![
+                        (Value::String("sourceId".into()), Value::Int(data.id as i64)),
+                        (
+                            Value::String("mimeType".into()),
+                            mime_type.map(Value::String).unwrap_or(Value::Null),
+                        ),
+                    ]),
+                );
+            }
+            wl_data_source::Event::Send { mime_type, fd } => {
+                write_mime_data(&data.mime_data, &mime_type, fd);
+                state.emit(
+                    "dataSource.send",
+                    Value::Map(vec![
+                        (Value::String("sourceId".into()), Value::Int(data.id as i64)),
+                        (Value::String("mimeType".into()), Value::String(mime_type)),
+                    ]),
+                );
+            }
+            wl_data_source::Event::Cancelled => {
+                state.emit(
+                    "dataSource.cancelled",
+                    Value::Map(vec![(
+                        Value::String("sourceId".into()),
+                        Value::Int(data.id as i64),
+                    )]),
+                );
+                state.data_sources.remove(&data.id);
+            }
+            wl_data_source::Event::DndDropPerformed => {
+                state.emit(
+                    "dataSource.dndDropPerformed",
+                    Value::Map(vec![(
+                        Value::String("sourceId".into()),
+                        Value::Int(data.id as i64),
+                    )]),
+                );
+            }
+            wl_data_source::Event::DndFinished => {
+                state.emit(
+                    "dataSource.dndFinished",
+                    Value::Map(vec![(
+                        Value::String("sourceId".into()),
+                        Value::Int(data.id as i64),
+                    )]),
+                );
+            }
+            wl_data_source::Event::Action { dnd_action } => {
+                state.emit(
+                    "dataSource.action",
+                    Value::Map(vec![
+                        (Value::String("sourceId".into()), Value::Int(data.id as i64)),
+                        (
+                            Value::String("action".into()),
+                            Value::Int(dnd_action_bits(dnd_action) as i64),
+                        ),
+                    ]),
+                );
+            }
+            _ => {}
+        }
+        let _ = source.version();
     }
 }
 
@@ -4062,6 +7083,12 @@ wayland_client::delegate_noop!(WaylandState: ignore ExtSessionLockManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ZwlrScreencopyManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ZwlrDataControlManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ZwlrGammaControlManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore ExtIdleNotifierV1);
+wayland_client::delegate_noop!(WaylandState: ignore ZwpIdleInhibitManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore ExtImageCopyCaptureManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore ExtOutputImageCaptureSourceManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore ExtForeignToplevelImageCaptureSourceManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore ZwpTextInputManagerV3);
 wayland_client::delegate_noop!(WaylandState: ignore wayland_client::protocol::wl_buffer::WlBuffer);
 
 impl wayland_client::Dispatch<ZwlrDataControlDeviceV1, ()> for WaylandState {
@@ -4078,25 +7105,98 @@ impl wayland_client::Dispatch<ZwlrDataControlDeviceV1, ()> for WaylandState {
         _qh: &QueueHandle<Self>,
     ) {
         match event {
-            zwlr_data_control_device_v1::Event::DataOffer { .. } => {}
+            zwlr_data_control_device_v1::Event::DataOffer { id } => {
+                let offer_id = state.next_data_control_object_id;
+                state.next_data_control_object_id += 1;
+                let mime_types = if let Some(offer_data) = id.data::<DataControlOfferData>() {
+                    *offer_data.id.lock().unwrap() = offer_id;
+                    offer_data.mime_types.clone()
+                } else {
+                    Arc::new(Mutex::new(Vec::new()))
+                };
+                state.data_control_offers.insert(
+                    offer_id,
+                    DataControlOfferState {
+                        offer: id.clone(),
+                        mime_types,
+                    },
+                );
+                state.emit(
+                    "dataControlOffer",
+                    Value::Map(vec![(
+                        Value::String("offerId".into()),
+                        Value::Int(offer_id as i64),
+                    )]),
+                );
+            }
             zwlr_data_control_device_v1::Event::Selection { id } => {
                 if let Some(prev) = state.current_data_control_offer.take() {
                     prev.destroy();
                 }
-                if let Some(offer) = id {
-                    let mimes = offer
-                        .data::<DataControlOfferData>()
-                        .map(|d| d.mime_types.lock().unwrap().clone())
-                        .unwrap_or_default();
-                    state.current_data_control_offer = Some(offer);
-                    state.notify_clipboard_changed(&mimes);
-                } else {
-                    state.notify_clipboard_changed(&[]);
+                if let Some(prev_id) = state.current_data_control_offer_id.take() {
+                    state.data_control_offers.remove(&prev_id);
                 }
+                let offer_id = id.as_ref().and_then(|offer| {
+                    offer
+                        .data::<DataControlOfferData>()
+                        .map(|offer_data| *offer_data.id.lock().unwrap())
+                });
+                if let Some(offer) = id {
+                    state.current_data_control_offer = Some(offer);
+                }
+                state.current_data_control_offer_id = offer_id;
+                let mimes = offer_id
+                    .and_then(|id| state.data_control_offers.get(&id))
+                    .map(|state| state.mime_types.lock().unwrap().clone())
+                    .unwrap_or_default();
+                state.notify_clipboard_changed(&mimes);
+                state.emit(
+                    "dataControl.selection",
+                    Value::Map(vec![(
+                        Value::String("offerId".into()),
+                        offer_id
+                            .map(|id| Value::Int(id as i64))
+                            .unwrap_or(Value::Null),
+                    )]),
+                );
             }
-            zwlr_data_control_device_v1::Event::PrimarySelection { id: _ } => {}
+            zwlr_data_control_device_v1::Event::PrimarySelection { id } => {
+                if let Some(prev) = state.primary_data_control_offer.take() {
+                    prev.destroy();
+                }
+                if let Some(prev_id) = state.primary_data_control_offer_id.take() {
+                    state.data_control_offers.remove(&prev_id);
+                }
+                let offer_id = id.as_ref().and_then(|offer| {
+                    offer
+                        .data::<DataControlOfferData>()
+                        .map(|offer_data| *offer_data.id.lock().unwrap())
+                });
+                if let Some(offer) = id {
+                    state.primary_data_control_offer = Some(offer);
+                }
+                state.primary_data_control_offer_id = offer_id;
+                state.emit(
+                    "dataControl.primarySelection",
+                    Value::Map(vec![(
+                        Value::String("offerId".into()),
+                        offer_id
+                            .map(|id| Value::Int(id as i64))
+                            .unwrap_or(Value::Null),
+                    )]),
+                );
+            }
             zwlr_data_control_device_v1::Event::Finished => {
+                if let Some(offer) = state.current_data_control_offer.take() {
+                    offer.destroy();
+                }
+                if let Some(offer) = state.primary_data_control_offer.take() {
+                    offer.destroy();
+                }
+                state.current_data_control_offer_id = None;
+                state.primary_data_control_offer_id = None;
                 state.data_control_device = None;
+                state.emit("dataControl.finished", Value::Null);
             }
             _ => {}
         }
@@ -4105,7 +7205,7 @@ impl wayland_client::Dispatch<ZwlrDataControlDeviceV1, ()> for WaylandState {
 
 impl wayland_client::Dispatch<ZwlrDataControlOfferV1, DataControlOfferData> for WaylandState {
     fn event(
-        _state: &mut Self,
+        state: &mut Self,
         _proxy: &ZwlrDataControlOfferV1,
         event: zwlr_data_control_offer_v1::Event,
         data: &DataControlOfferData,
@@ -4113,14 +7213,24 @@ impl wayland_client::Dispatch<ZwlrDataControlOfferV1, DataControlOfferData> for 
         _qh: &QueueHandle<Self>,
     ) {
         if let zwlr_data_control_offer_v1::Event::Offer { mime_type } = event {
-            data.mime_types.lock().unwrap().push(mime_type);
+            data.mime_types.lock().unwrap().push(mime_type.clone());
+            state.emit(
+                "dataControlOffer.offer",
+                Value::Map(vec![
+                    (
+                        Value::String("offerId".into()),
+                        Value::Int(*data.id.lock().unwrap() as i64),
+                    ),
+                    (Value::String("mimeType".into()), Value::String(mime_type)),
+                ]),
+            );
         }
     }
 }
 
 impl wayland_client::Dispatch<ZwlrDataControlSourceV1, DataControlSourceData> for WaylandState {
     fn event(
-        _state: &mut Self,
+        state: &mut Self,
         _proxy: &ZwlrDataControlSourceV1,
         event: zwlr_data_control_source_v1::Event,
         data: &DataControlSourceData,
@@ -4129,15 +7239,25 @@ impl wayland_client::Dispatch<ZwlrDataControlSourceV1, DataControlSourceData> fo
     ) {
         match event {
             zwlr_data_control_source_v1::Event::Send { mime_type, fd } => {
-                let mut file = std::fs::File::from(fd);
-                if mime_type.starts_with("text/")
-                    || mime_type == "UTF8_STRING"
-                    || mime_type == "STRING"
-                {
-                    let _ = file.write_all(data.text.as_bytes());
-                }
+                write_mime_data(&data.mime_data, &mime_type, fd);
+                state.emit(
+                    "dataControlSource.send",
+                    Value::Map(vec![
+                        (Value::String("sourceId".into()), Value::Int(data.id as i64)),
+                        (Value::String("mimeType".into()), Value::String(mime_type)),
+                    ]),
+                );
             }
-            zwlr_data_control_source_v1::Event::Cancelled => {}
+            zwlr_data_control_source_v1::Event::Cancelled => {
+                state.emit(
+                    "dataControlSource.cancelled",
+                    Value::Map(vec![(
+                        Value::String("sourceId".into()),
+                        Value::Int(data.id as i64),
+                    )]),
+                );
+                state.data_control_sources.remove(&data.id);
+            }
             _ => {}
         }
     }
@@ -4253,6 +7373,13 @@ impl wayland_client::Dispatch<ZwlrGammaControlV1, GammaControlData> for WaylandS
                 state.gamma_manager.controls.remove(&data.output_id);
                 let _ = state.conn.flush();
                 proxy.destroy();
+                state.emit(
+                    "gamma.failed",
+                    Value::Map(vec![(
+                        Value::String("outputId".into()),
+                        Value::Int(data.output_id),
+                    )]),
+                );
                 state.respond_gamma_size(
                     data.output_id,
                     Err("Compositor rejected gamma control for this output"),
@@ -4273,7 +7400,7 @@ impl wayland_client::Dispatch<ZwlrForeignToplevelManagerV1, ()> for WaylandState
     ]);
 
     fn event(
-        _state: &mut Self,
+        state: &mut Self,
         _proxy: &ZwlrForeignToplevelManagerV1,
         event: zwlr_foreign_toplevel_manager_v1::Event,
         _data: &(),
@@ -4281,8 +7408,20 @@ impl wayland_client::Dispatch<ZwlrForeignToplevelManagerV1, ()> for WaylandState
         _qh: &QueueHandle<Self>,
     ) {
         match event {
-            zwlr_foreign_toplevel_manager_v1::Event::Toplevel { .. } => {}
-            zwlr_foreign_toplevel_manager_v1::Event::Finished => {}
+            zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } => {
+                if let Some(data) = toplevel.data::<ToplevelHandleData>() {
+                    state.emit(
+                        "foreignToplevel.added",
+                        Value::Map(vec![(
+                            Value::String("handleId".into()),
+                            Value::Int(data.id as i64),
+                        )]),
+                    );
+                }
+            }
+            zwlr_foreign_toplevel_manager_v1::Event::Finished => {
+                state.emit("foreignToplevel.finished", Value::Null);
+            }
             _ => {}
         }
     }
@@ -4299,10 +7438,24 @@ impl wayland_client::Dispatch<ZwlrForeignToplevelHandleV1, ToplevelHandleData> f
     ) {
         match event {
             zwlr_foreign_toplevel_handle_v1::Event::Title { title } => {
-                data.pending.lock().unwrap().title = title;
+                data.pending.lock().unwrap().title = title.clone();
+                state.emit(
+                    "foreignToplevel.title",
+                    Value::Map(vec![
+                        (Value::String("handleId".into()), Value::Int(data.id as i64)),
+                        (Value::String("title".into()), Value::String(title)),
+                    ]),
+                );
             }
             zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } => {
-                data.pending.lock().unwrap().app_id = app_id;
+                data.pending.lock().unwrap().app_id = app_id.clone();
+                state.emit(
+                    "foreignToplevel.appId",
+                    Value::Map(vec![
+                        (Value::String("handleId".into()), Value::Int(data.id as i64)),
+                        (Value::String("appId".into()), Value::String(app_id)),
+                    ]),
+                );
             }
             zwlr_foreign_toplevel_handle_v1::Event::OutputEnter { output } => {
                 if let Some(info) = state.output_state.info(&output) {
@@ -4310,6 +7463,14 @@ impl wayland_client::Dispatch<ZwlrForeignToplevelHandleV1, ToplevelHandleData> f
                     if !p.outputs.contains(&info.id) {
                         p.outputs.push(info.id);
                     }
+                    drop(p);
+                    state.emit(
+                        "foreignToplevel.outputEnter",
+                        Value::Map(vec![
+                            (Value::String("handleId".into()), Value::Int(data.id as i64)),
+                            (Value::String("outputId".into()), Value::Int(info.id as i64)),
+                        ]),
+                    );
                 }
             }
             zwlr_foreign_toplevel_handle_v1::Event::OutputLeave { output } => {
@@ -4319,6 +7480,13 @@ impl wayland_client::Dispatch<ZwlrForeignToplevelHandleV1, ToplevelHandleData> f
                         .unwrap()
                         .outputs
                         .retain(|&id| id != info.id);
+                    state.emit(
+                        "foreignToplevel.outputLeave",
+                        Value::Map(vec![
+                            (Value::String("handleId".into()), Value::Int(data.id as i64)),
+                            (Value::String("outputId".into()), Value::Int(info.id as i64)),
+                        ]),
+                    );
                 }
             }
             zwlr_foreign_toplevel_handle_v1::Event::State { state: raw_bytes } => {
@@ -4326,8 +7494,10 @@ impl wayland_client::Dispatch<ZwlrForeignToplevelHandleV1, ToplevelHandleData> f
                 let mut minimized = false;
                 let mut activated = false;
                 let mut fullscreen = false;
+                let mut raw_states = Vec::new();
                 for &chunk in raw_bytes.as_chunks::<4>().0 {
                     let val = u32::from_ne_bytes(chunk);
+                    raw_states.push(val);
                     match val {
                         0 => maximized = true,
                         1 => minimized = true,
@@ -4337,16 +7507,40 @@ impl wayland_client::Dispatch<ZwlrForeignToplevelHandleV1, ToplevelHandleData> f
                     }
                 }
                 let mut p = data.pending.lock().unwrap();
+                p.state = raw_states.clone();
                 p.maximized = maximized;
                 p.minimized = minimized;
                 p.activated = activated;
                 p.fullscreen = fullscreen;
+                drop(p);
+                state.emit(
+                    "foreignToplevel.state",
+                    Value::Map(vec![
+                        (Value::String("handleId".into()), Value::Int(data.id as i64)),
+                        (
+                            Value::String("state".into()),
+                            Value::List(raw_states.iter().map(|&s| Value::Int(s as i64)).collect()),
+                        ),
+                    ]),
+                );
             }
             zwlr_foreign_toplevel_handle_v1::Event::Parent { parent } => {
                 let parent_id = parent
                     .as_ref()
                     .and_then(|p| p.data::<ToplevelHandleData>().map(|d| d.id));
                 data.pending.lock().unwrap().parent_handle_id = parent_id;
+                state.emit(
+                    "foreignToplevel.parent",
+                    Value::Map(vec![
+                        (Value::String("handleId".into()), Value::Int(data.id as i64)),
+                        (
+                            Value::String("parentHandleId".into()),
+                            parent_id
+                                .map(|id| Value::Int(id as i64))
+                                .unwrap_or(Value::Null),
+                        ),
+                    ]),
+                );
             }
             zwlr_foreign_toplevel_handle_v1::Event::Done => {
                 let snapshot = data.pending.lock().unwrap().clone();
@@ -4354,11 +7548,19 @@ impl wayland_client::Dispatch<ZwlrForeignToplevelHandleV1, ToplevelHandleData> f
                     .foreign_toplevel_manager
                     .insert_or_update(proxy.clone(), snapshot.clone());
                 state.notify_foreign_toplevel_updated(&snapshot);
+                state.emit("foreignToplevel.done", snapshot.to_value());
             }
             zwlr_foreign_toplevel_handle_v1::Event::Closed => {
                 let id = data.id;
                 state.foreign_toplevel_manager.remove(id);
                 state.notify_foreign_toplevel_closed(id);
+                state.emit(
+                    "foreignToplevel.closed",
+                    Value::Map(vec![(
+                        Value::String("handleId".into()),
+                        Value::Int(id as i64),
+                    )]),
+                );
                 proxy.destroy();
             }
             _ => {}
@@ -4381,6 +7583,16 @@ impl wayland_client::Dispatch<XdgActivationTokenV1, ActivationTokenData> for Way
                 Some("wayland"),
                 Some(&token),
             );
+            if let Some(token_id) = data.token_id {
+                state.activation_tokens.remove(&token_id);
+                state.emit(
+                    "activationToken.done",
+                    Value::Map(vec![
+                        (Value::String("tokenId".into()), Value::Int(token_id as i64)),
+                        (Value::String("token".into()), Value::String(token.clone())),
+                    ]),
+                );
+            }
             if let Some(engine) = &state.engine {
                 let response_handle =
                     data.response_handle as *const FlutterPlatformMessageResponseHandle;
@@ -4411,6 +7623,14 @@ impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
                     Some("lock"),
                     None,
                 );
+                let lock_id = state.active_lock_id.unwrap_or(0);
+                state.emit(
+                    "sessionLock.locked",
+                    Value::Map(vec![(
+                        Value::String("lockId".into()),
+                        Value::Int(lock_id as i64),
+                    )]),
+                );
                 if let Some(engine) = &state.engine {
                     let encoded =
                         StandardMethodCodec::encode_method_call("sessionLocked", &Value::Null);
@@ -4420,8 +7640,17 @@ impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
             }
             ext_session_lock_v1::Event::Finished => {
                 crate::logging::warn("Session lock finished by compositor", Some("lock"), None);
+                let lock_id = state.active_lock_id.unwrap_or(0);
                 state.cleanup_lock_surfaces();
                 state.active_lock = None;
+                state.active_lock_id = None;
+                state.emit(
+                    "sessionLock.finished",
+                    Value::Map(vec![(
+                        Value::String("lockId".into()),
+                        Value::Int(lock_id as i64),
+                    )]),
+                );
                 if let Some(engine) = &state.engine {
                     let encoded = StandardMethodCodec::encode_method_call(
                         "sessionLockFinished",
@@ -4471,99 +7700,252 @@ impl wayland_client::Dispatch<ZwlrScreencopyFrameV1, ScreencopyFrameData> for Wa
                 height,
                 stride,
             } => {
-                let fmt = match format {
-                    wayland_client::WEnum::Value(f) => f,
-                    _ => wayland_client::protocol::wl_shm::Format::Argb8888,
+                let (fmt, fmt_value) = match format {
+                    wayland_client::WEnum::Value(f) => (f, f as u32),
+                    wayland_client::WEnum::Unknown(value) => {
+                        (wayland_client::protocol::wl_shm::Format::Argb8888, value)
+                    }
                 };
                 if let Some(entry) = state.active_screencopies.get_mut(&data.id) {
                     entry.format = fmt;
+                    entry.format_value = fmt_value;
                     entry.width = width;
                     entry.height = height;
                     entry.stride = stride;
-
-                    if proxy.version() < 3
-                        && let Ok(mut pool) = RawPool::new((stride * height) as usize, &state.shm)
-                    {
-                        let buf = pool.create_buffer(
-                            0,
-                            width as i32,
-                            height as i32,
-                            stride as i32,
-                            fmt,
-                            (),
-                            qh,
-                        );
-                        proxy.copy(&buf);
-                        entry.buffer = Some(buf);
-                        entry.pool = Some(pool);
-                    }
                 }
+                state.emit(
+                    "screencopy.buffer",
+                    Value::Map(vec![
+                        (Value::String("frameId".into()), Value::Int(data.id as i64)),
+                        (Value::String("format".into()), Value::Int(fmt_value as i64)),
+                        (
+                            Value::String("formatName".into()),
+                            Value::String(shm_format_name(fmt).to_string()),
+                        ),
+                        (Value::String("width".into()), Value::Int(width as i64)),
+                        (Value::String("height".into()), Value::Int(height as i64)),
+                        (Value::String("stride".into()), Value::Int(stride as i64)),
+                    ]),
+                );
+                if proxy.version() < 3
+                    && let Some(entry) = state.active_screencopies.get_mut(&data.id)
+                    && let Ok(mut pool) = RawPool::new((stride * height) as usize, &state.shm)
+                {
+                    let buffer = pool.create_buffer(
+                        0,
+                        width as i32,
+                        height as i32,
+                        stride as i32,
+                        fmt,
+                        (),
+                        qh,
+                    );
+                    entry.buffer = Some(buffer);
+                    entry.pool = Some(pool);
+                }
+                let auto_copy = state
+                    .active_screencopies
+                    .get(&data.id)
+                    .map(|entry| entry.auto_copy)
+                    .unwrap_or(false);
+                if proxy.version() < 3 && auto_copy {
+                    state.screencopy_copy_frame(data.id, false);
+                }
+            }
+            zwlr_screencopy_frame_v1::Event::Flags { flags } => {
+                let raw_flags = match flags {
+                    wayland_client::WEnum::Value(value) => value.bits(),
+                    wayland_client::WEnum::Unknown(value) => value,
+                };
+                if let Some(entry) = state.active_screencopies.get_mut(&data.id) {
+                    entry.flags = raw_flags;
+                }
+                state.emit(
+                    "screencopy.flags",
+                    Value::Map(vec![
+                        (Value::String("frameId".into()), Value::Int(data.id as i64)),
+                        (Value::String("flags".into()), Value::Int(raw_flags as i64)),
+                        (
+                            Value::String("yInvert".into()),
+                            Value::Bool(raw_flags & 1 != 0),
+                        ),
+                    ]),
+                );
+            }
+            zwlr_screencopy_frame_v1::Event::Damage {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                if let Some(entry) = state.active_screencopies.get_mut(&data.id) {
+                    entry.damage.push((x, y, width, height));
+                }
+                state.emit(
+                    "screencopy.damage",
+                    Value::Map(vec![
+                        (Value::String("frameId".into()), Value::Int(data.id as i64)),
+                        (Value::String("x".into()), Value::Int(x as i64)),
+                        (Value::String("y".into()), Value::Int(y as i64)),
+                        (Value::String("width".into()), Value::Int(width as i64)),
+                        (Value::String("height".into()), Value::Int(height as i64)),
+                    ]),
+                );
+            }
+            zwlr_screencopy_frame_v1::Event::LinuxDmabuf {
+                format,
+                width,
+                height,
+            } => {
+                if let Some(entry) = state.active_screencopies.get_mut(&data.id) {
+                    entry.linux_dmabuf = Some((format, width, height));
+                }
+                state.emit(
+                    "screencopy.linuxDmabuf",
+                    Value::Map(vec![
+                        (Value::String("frameId".into()), Value::Int(data.id as i64)),
+                        (Value::String("format".into()), Value::Int(format as i64)),
+                        (Value::String("width".into()), Value::Int(width as i64)),
+                        (Value::String("height".into()), Value::Int(height as i64)),
+                    ]),
+                );
             }
             zwlr_screencopy_frame_v1::Event::BufferDone => {
                 if let Some(entry) = state.active_screencopies.get_mut(&data.id) {
-                    let (w, h, stride, format) =
-                        (entry.width, entry.height, entry.stride, entry.format);
-                    if let Ok(mut pool) = RawPool::new((stride * h) as usize, &state.shm) {
-                        let buf = pool.create_buffer(
-                            0,
-                            w as i32,
-                            h as i32,
-                            stride as i32,
-                            format,
-                            (),
-                            qh,
-                        );
-                        proxy.copy(&buf);
-                        entry.buffer = Some(buf);
-                        entry.pool = Some(pool);
-                    }
+                    entry.buffer_done = true;
+                }
+                state.emit(
+                    "screencopy.bufferDone",
+                    Value::Map(vec![(
+                        Value::String("frameId".into()),
+                        Value::Int(data.id as i64),
+                    )]),
+                );
+                let auto_copy = state
+                    .active_screencopies
+                    .get(&data.id)
+                    .map(|entry| entry.auto_copy)
+                    .unwrap_or(false);
+                if auto_copy {
+                    state.screencopy_copy_frame(data.id, false);
                 }
             }
-            zwlr_screencopy_frame_v1::Event::Ready { .. } => {
-                if let Some(mut entry) = state.active_screencopies.remove(&data.id) {
-                    let (w, h, stride) = (entry.width, entry.height, entry.stride);
-                    let mut rgba = vec![0u8; (w * h * 4) as usize];
-                    if let Some(ref mut pool) = entry.pool {
-                        let mmap = pool.mmap();
-                        let row_bytes = (w * 4) as usize;
-                        let stride_bytes = stride as usize;
-                        for y in 0..h as usize {
-                            let src_start = y * stride_bytes;
-                            let src_end = src_start + row_bytes;
-                            let dst_start = y * row_bytes;
-                            let dst_end = dst_start + row_bytes;
-                            if src_end <= mmap.len() && dst_end <= rgba.len() {
-                                rgba[dst_start..dst_end].copy_from_slice(&mmap[src_start..src_end]);
+            zwlr_screencopy_frame_v1::Event::Ready {
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+            } => {
+                let Some(mut entry) = state.active_screencopies.remove(&data.id) else {
+                    return;
+                };
+                let (w, h, stride, flags) = (entry.width, entry.height, entry.stride, entry.flags);
+                let mut rgba = vec![0u8; (w * h * 4) as usize];
+                if let Some(ref mut pool) = entry.pool {
+                    let mmap = pool.mmap();
+                    let row_bytes = (w * 4) as usize;
+                    let stride_bytes = stride as usize;
+                    for y in 0..h as usize {
+                        let dst_y = if flags & 1 != 0 {
+                            (h as usize - 1).saturating_sub(y)
+                        } else {
+                            y
+                        };
+                        let src_start = y * stride_bytes;
+                        let src_end = src_start + row_bytes;
+                        let dst_start = dst_y * row_bytes;
+                        let dst_end = dst_start + row_bytes;
+                        if src_end <= mmap.len() && dst_end <= rgba.len() {
+                            rgba[dst_start..dst_end].copy_from_slice(&mmap[src_start..src_end]);
+                        }
+                    }
+                    for chunk in rgba.as_chunks_mut::<4>().0 {
+                        match entry.format {
+                            wayland_client::protocol::wl_shm::Format::Abgr8888
+                            | wayland_client::protocol::wl_shm::Format::Xbgr8888 => {
+                                let r = chunk[0];
+                                let b = chunk[2];
+                                chunk[0] = r;
+                                chunk[2] = b;
+                            }
+                            _ => {
+                                let b = chunk[0];
+                                let r = chunk[2];
+                                chunk[0] = r;
+                                chunk[2] = b;
                             }
                         }
-                        for chunk in rgba.as_chunks_mut::<4>().0 {
-                            let b = chunk[0];
-                            let r = chunk[2];
-                            chunk[0] = r;
-                            chunk[2] = b;
-                            chunk[3] = 255;
-                        }
+                        chunk[3] = 255;
                     }
+                }
 
-                    if let Some(engine) = &state.engine {
-                        let response_handle =
-                            entry.response_handle as *const FlutterPlatformMessageResponseHandle;
-                        if !response_handle.is_null() {
-                            let map = vec![
-                                (Value::String("width".into()), Value::Int(w as i64)),
-                                (Value::String("height".into()), Value::Int(h as i64)),
-                                (Value::String("pixels".into()), Value::Uint8List(rgba)),
-                            ];
-                            let success =
-                                StandardMethodCodec::encode_success_envelope(&Value::Map(map));
-                            engine.send_platform_message_response(response_handle, &success);
-                        }
+                let damage = Value::List(
+                    entry
+                        .damage
+                        .iter()
+                        .map(|(x, y, width, height)| {
+                            Value::Map(vec![
+                                (Value::String("x".into()), Value::Int(*x as i64)),
+                                (Value::String("y".into()), Value::Int(*y as i64)),
+                                (Value::String("width".into()), Value::Int(*width as i64)),
+                                (Value::String("height".into()), Value::Int(*height as i64)),
+                            ])
+                        })
+                        .collect(),
+                );
+                let payload = Value::Map(vec![
+                    (Value::String("frameId".into()), Value::Int(data.id as i64)),
+                    (Value::String("width".into()), Value::Int(w as i64)),
+                    (Value::String("height".into()), Value::Int(h as i64)),
+                    (
+                        Value::String("format".into()),
+                        Value::Int(entry.format_value as i64),
+                    ),
+                    (
+                        Value::String("formatName".into()),
+                        Value::String(shm_format_name(entry.format).to_string()),
+                    ),
+                    (Value::String("flags".into()), Value::Int(flags as i64)),
+                    (Value::String("yInvert".into()), Value::Bool(flags & 1 != 0)),
+                    (
+                        Value::String("tvSecHi".into()),
+                        Value::Int(tv_sec_hi as i64),
+                    ),
+                    (
+                        Value::String("tvSecLo".into()),
+                        Value::Int(tv_sec_lo as i64),
+                    ),
+                    (Value::String("tvNsec".into()), Value::Int(tv_nsec as i64)),
+                    (Value::String("damage".into()), damage),
+                    (
+                        Value::String("pixels".into()),
+                        Value::Uint8List(rgba.clone()),
+                    ),
+                ]);
+                state.emit("screencopy.ready", payload.clone());
+
+                if let Some(engine) = &state.engine {
+                    let response_handle =
+                        entry.response_handle as *const FlutterPlatformMessageResponseHandle;
+                    if !response_handle.is_null() {
+                        let success = StandardMethodCodec::encode_success_envelope(&payload);
+                        engine.send_platform_message_response(response_handle, &success);
                     }
+                }
+                if entry.auto_destroy {
                     entry.frame.destroy();
+                } else {
+                    state.active_screencopies.insert(data.id, entry);
                 }
             }
             zwlr_screencopy_frame_v1::Event::Failed => {
                 if let Some(entry) = state.active_screencopies.remove(&data.id) {
+                    state.emit(
+                        "screencopy.failed",
+                        Value::Map(vec![(
+                            Value::String("frameId".into()),
+                            Value::Int(data.id as i64),
+                        )]),
+                    );
                     if let Some(engine) = &state.engine {
                         let response_handle =
                             entry.response_handle as *const FlutterPlatformMessageResponseHandle;
@@ -4581,6 +7963,28 @@ impl wayland_client::Dispatch<ZwlrScreencopyFrameV1, ScreencopyFrameData> for Wa
             }
             _ => {}
         }
+    }
+}
+
+fn dnd_action_bits(action: wayland_client::WEnum<DndAction>) -> u32 {
+    match action {
+        wayland_client::WEnum::Value(value) => value.bits(),
+        wayland_client::WEnum::Unknown(value) => value,
+    }
+}
+
+fn shm_format_name(format: wayland_client::protocol::wl_shm::Format) -> &'static str {
+    use wayland_client::protocol::wl_shm::Format;
+    match format {
+        Format::Argb8888 => "argb8888",
+        Format::Xrgb8888 => "xrgb8888",
+        Format::Abgr8888 => "abgr8888",
+        Format::Xbgr8888 => "xbgr8888",
+        Format::Rgb888 => "rgb888",
+        Format::Bgr888 => "bgr888",
+        Format::Rgba8888 => "rgba8888",
+        Format::Bgra8888 => "bgra8888",
+        _ => "unknown",
     }
 }
 

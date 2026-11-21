@@ -5,6 +5,90 @@ import 'bridge.dart';
 import 'input_region.dart';
 import 'types.dart';
 
+class LayerSurfaceConfigureEvent {
+  final int viewId;
+  final int serial;
+  final int newWidth;
+  final int newHeight;
+  final int width;
+  final int height;
+
+  const LayerSurfaceConfigureEvent({
+    required this.viewId,
+    required this.serial,
+    required this.newWidth,
+    required this.newHeight,
+    required this.width,
+    required this.height,
+  });
+}
+
+class LayerSurfaceController {
+  int? _viewId;
+
+  int? get viewId => _viewId;
+
+  void attach(int viewId) => _viewId = viewId;
+  void detach() => _viewId = null;
+
+  Future<void> setLayer(WlLayer layer) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.layerSetLayer(id, layer.index);
+  }
+
+  Future<void> setExclusiveZone(int zone) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.layerSetExclusiveZone(id, zone);
+  }
+
+  Future<void> setAnchor(WlEdges anchor) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.layerSetAnchor(id, anchor);
+  }
+
+  Future<void> setMargin(EdgeInsets margin) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.layerSetMargin(id, margin);
+  }
+
+  Future<void> setKeyboardInteractivity(
+      WlKeyboardInteractivity interactivity) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.layerSetKeyboardInteractivity(id, interactivity);
+  }
+
+  Future<void> setSize(Size size) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.layerSetSize(id, size);
+  }
+
+  Stream<LayerSurfaceConfigureEvent> get onConfigure => ShellBridge.instance
+          .onEventNamed('layer.configure')
+          .where((event) => (event.data?['viewId'] as num?)?.toInt() == _viewId)
+          .map((event) {
+        final data = event.data ?? const <String, dynamic>{};
+        return LayerSurfaceConfigureEvent(
+          viewId: (data['viewId'] as num?)?.toInt() ?? 0,
+          serial: (data['serial'] as num?)?.toInt() ?? 0,
+          newWidth: (data['newWidth'] as num?)?.toInt() ?? 0,
+          newHeight: (data['newHeight'] as num?)?.toInt() ?? 0,
+          width: (data['width'] as num?)?.toInt() ?? 0,
+          height: (data['height'] as num?)?.toInt() ?? 0,
+        );
+      });
+
+  Stream<void> get onClosed => ShellBridge.instance
+      .onEventNamed('layer.closed')
+      .where((event) => (event.data?['viewId'] as num?)?.toInt() == _viewId)
+      .map((_) {});
+}
+
 class LayerSurface extends StatefulWidget {
   final WlOutput? output;
   final WlLayer layer;
@@ -16,6 +100,7 @@ class LayerSurface extends StatefulWidget {
   final WlKeyboardInteractivity keyboardInteractivity;
   final bool captureAllInput;
   final bool backgroundBlur;
+  final LayerSurfaceController? controller;
   final Widget child;
 
   const LayerSurface({
@@ -30,6 +115,7 @@ class LayerSurface extends StatefulWidget {
     this.keyboardInteractivity = WlKeyboardInteractivity.none,
     this.captureAllInput = true,
     this.backgroundBlur = false,
+    this.controller,
     required this.child,
   });
 
@@ -86,6 +172,7 @@ class _LayerSurfaceState extends State<LayerSurface>
     }
 
     _viewId = viewId;
+    widget.controller?.attach(viewId);
     _registry = InputRegionRegistry(viewId)
       ..captureAllInput = widget.captureAllInput;
     _blurRegistry = BlurRegionRegistry(viewId)
@@ -97,6 +184,7 @@ class _LayerSurfaceState extends State<LayerSurface>
   void _destroySurface() {
     _generation++;
     final viewId = _viewId;
+    widget.controller?.detach();
     _viewId = null;
     _view = null;
     _registry?.dispose();

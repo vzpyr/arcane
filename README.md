@@ -31,6 +31,10 @@
 - gamma controls (`zwlr_gamma_control_manager_v1`): hardware gamma adjustments and color temperature calculation (kelvin to rgb ramps)
 - system clipboard (`zwlr_data_control_manager_v1`/`wl_data_device_manager`): global clipboard read/write
 - screencopy (`zwlr_screencopy_manager_v1`): capture display frames
+- image copy capture (`ext_image_copy_capture_v1`/`ext_image_capture_source_v1`): capture outputs and foreign toplevels into shm buffers
+- foreign toplevel list (`ext_foreign_toplevel_list_v1`): minimal toplevel handles for capture and identification
+- idle notifications (`ext_idle_notify_v1`) and idle inhibition (`zwp_idle_inhibit_manager_v1`): monitor inactivity and keep the display awake
+- text input (`zwp_text_input_v3`): input method support, including preedit text and CJK composition
 - cursor shape (`wp_cursor_shape_device_v1`): compositor-driven cursor shapes
 
 ### rendering & display

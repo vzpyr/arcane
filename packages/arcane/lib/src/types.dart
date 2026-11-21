@@ -60,49 +60,220 @@ class WlEdges {
   int get hashCode => Object.hash(top, bottom, left, right);
 }
 
+class WlOutputMode {
+  final int width;
+  final int height;
+  final int refreshMilliHz;
+  final bool current;
+  final bool preferred;
+
+  const WlOutputMode({
+    required this.width,
+    required this.height,
+    required this.refreshMilliHz,
+    required this.current,
+    required this.preferred,
+  });
+
+  factory WlOutputMode.fromMap(Map<dynamic, dynamic> map) => WlOutputMode(
+        width: (map['width'] as num).toInt(),
+        height: (map['height'] as num).toInt(),
+        refreshMilliHz: (map['refreshMilliHz'] as num).toInt(),
+        current: map['current'] as bool? ?? false,
+        preferred: map['preferred'] as bool? ?? false,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'width': width,
+        'height': height,
+        'refreshMilliHz': refreshMilliHz,
+        'current': current,
+        'preferred': preferred,
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WlOutputMode &&
+          width == other.width &&
+          height == other.height &&
+          refreshMilliHz == other.refreshMilliHz &&
+          current == other.current &&
+          preferred == other.preferred;
+
+  @override
+  int get hashCode =>
+      Object.hash(width, height, refreshMilliHz, current, preferred);
+}
+
 class WlOutput {
   final int id;
-  final String name;
-  final Size logicalSize;
-  final double scale;
+  final String? name;
+  final String? description;
+  final String make;
+  final String model;
+  final Offset location;
+  final Size physicalSize;
+  final int subpixel;
+  final String subpixelName;
+  final int transform;
+  final String transformName;
+  final int scale;
+  final List<WlOutputMode> modes;
+  final Offset? logicalPosition;
+  final Size? logicalSize;
 
   const WlOutput({
     required this.id,
     required this.name,
-    required this.logicalSize,
+    required this.description,
+    required this.make,
+    required this.model,
+    required this.location,
+    required this.physicalSize,
+    required this.subpixel,
+    required this.subpixelName,
+    required this.transform,
+    required this.transformName,
     required this.scale,
+    required this.modes,
+    required this.logicalPosition,
+    required this.logicalSize,
   });
 
-  factory WlOutput.fromMap(Map<dynamic, dynamic> map) => WlOutput(
-        id: map['id'] as int,
-        name: map['name'] as String,
-        logicalSize: Size(
-          (map['width'] as num).toDouble(),
-          (map['height'] as num).toDouble(),
-        ),
-        scale: (map['scale'] as num).toDouble(),
-      );
+  factory WlOutput.fromMap(Map<dynamic, dynamic> map) {
+    final location = map['location'] as Map?;
+    final physical = map['physicalSize'] as Map?;
+    final logicalPosition = map['logicalPosition'] as Map?;
+    final logicalSize = map['logicalSize'] as Map?;
+    final modes = map['modes'] as List?;
+    return WlOutput(
+      id: (map['id'] as num).toInt(),
+      name: map['name'] as String?,
+      description: map['description'] as String?,
+      make: map['make'] as String? ?? '',
+      model: map['model'] as String? ?? '',
+      location: location == null
+          ? Offset.zero
+          : Offset(
+              (location['x'] as num).toDouble(),
+              (location['y'] as num).toDouble(),
+            ),
+      physicalSize: physical == null
+          ? Size.zero
+          : Size(
+              (physical['width'] as num).toDouble(),
+              (physical['height'] as num).toDouble(),
+            ),
+      subpixel: (map['subpixel'] as num?)?.toInt() ?? 0,
+      subpixelName: map['subpixelName'] as String? ?? 'unknown',
+      transform: (map['transform'] as num?)?.toInt() ?? 0,
+      transformName: map['transformName'] as String? ?? 'normal',
+      scale: (map['scale'] as num?)?.toInt() ?? 1,
+      modes: modes == null
+          ? const []
+          : modes
+              .map((e) => WlOutputMode.fromMap(e as Map))
+              .toList(growable: false),
+      logicalPosition: logicalPosition == null
+          ? null
+          : Offset(
+              (logicalPosition['x'] as num).toDouble(),
+              (logicalPosition['y'] as num).toDouble(),
+            ),
+      logicalSize: logicalSize == null
+          ? null
+          : Size(
+              (logicalSize['width'] as num).toDouble(),
+              (logicalSize['height'] as num).toDouble(),
+            ),
+    );
+  }
+
+  WlOutputMode? get currentMode {
+    for (final mode in modes) {
+      if (mode.current) return mode;
+    }
+    return null;
+  }
+
+  WlOutputMode? get preferredMode {
+    for (final mode in modes) {
+      if (mode.preferred) return mode;
+    }
+    return null;
+  }
 
   Map<String, dynamic> toMap() => {
         'id': id,
         'name': name,
-        'width': logicalSize.width,
-        'height': logicalSize.height,
+        'description': description,
+        'make': make,
+        'model': model,
+        'location': {'x': location.dx, 'y': location.dy},
+        'physicalSize': {
+          'width': physicalSize.width,
+          'height': physicalSize.height,
+        },
+        'subpixel': subpixel,
+        'subpixelName': subpixelName,
+        'transform': transform,
+        'transformName': transformName,
         'scale': scale,
+        'modes': modes.map((e) => e.toMap()).toList(),
+        'logicalPosition': logicalPosition == null
+            ? null
+            : {'x': logicalPosition!.dx, 'y': logicalPosition!.dy},
+        'logicalSize': logicalSize == null
+            ? null
+            : {
+                'width': logicalSize!.width,
+                'height': logicalSize!.height,
+              },
       };
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is WlOutput &&
-          runtimeType == other.runtimeType &&
           id == other.id &&
           name == other.name &&
+          description == other.description &&
+          make == other.make &&
+          model == other.model &&
+          location == other.location &&
+          physicalSize == other.physicalSize &&
+          subpixel == other.subpixel &&
+          transform == other.transform &&
+          scale == other.scale &&
+          logicalPosition == other.logicalPosition &&
           logicalSize == other.logicalSize &&
-          scale == other.scale;
+          _modesEqual(modes, other.modes);
 
   @override
-  int get hashCode => Object.hash(id, name, logicalSize, scale);
+  int get hashCode => Object.hash(
+        id,
+        name,
+        description,
+        make,
+        model,
+        location,
+        physicalSize,
+        subpixel,
+        transform,
+        scale,
+        logicalPosition,
+        logicalSize,
+        Object.hashAll(modes),
+      );
+
+  static bool _modesEqual(List<WlOutputMode> a, List<WlOutputMode> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
 }
 
 enum CursorShape {

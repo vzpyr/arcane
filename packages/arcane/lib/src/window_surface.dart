@@ -5,6 +5,189 @@ import 'blur_region.dart';
 import 'bridge.dart';
 import 'input_region.dart';
 
+class WindowConfigureEvent {
+  final int viewId;
+  final int serial;
+  final int? newWidth;
+  final int? newHeight;
+  final Size? suggestedBounds;
+  final String decorationMode;
+  final int stateBits;
+  final int capabilitiesBits;
+  final bool maximized;
+  final bool fullscreen;
+  final bool resizing;
+  final bool tiled;
+  final bool activated;
+  final bool tiledLeft;
+  final bool tiledRight;
+  final bool tiledTop;
+  final bool tiledBottom;
+
+  const WindowConfigureEvent({
+    required this.viewId,
+    required this.serial,
+    required this.newWidth,
+    required this.newHeight,
+    required this.suggestedBounds,
+    required this.decorationMode,
+    required this.stateBits,
+    required this.capabilitiesBits,
+    required this.maximized,
+    required this.fullscreen,
+    required this.resizing,
+    required this.tiled,
+    required this.activated,
+    required this.tiledLeft,
+    required this.tiledRight,
+    required this.tiledTop,
+    required this.tiledBottom,
+  });
+}
+
+class WindowSurfaceController {
+  int? _viewId;
+
+  int? get viewId => _viewId;
+
+  void attach(int viewId) => _viewId = viewId;
+  void detach() => _viewId = null;
+
+  Future<void> setTitle(String title) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.updateWindow(id, {'title': title});
+  }
+
+  Future<void> setAppId(String appId) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.updateWindow(id, {'appId': appId});
+  }
+
+  Future<void> setMinSize(Size? size) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.updateWindow(id, {
+      if (size != null) 'minWidth': size.width,
+      if (size != null) 'minHeight': size.height,
+    });
+  }
+
+  Future<void> setMaxSize(Size? size) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.updateWindow(id, {
+      if (size != null) 'maxWidth': size.width,
+      if (size != null) 'maxHeight': size.height,
+    });
+  }
+
+  Future<void> setParent(int? parentViewId) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.windowSetParent(id, parentViewId: parentViewId);
+  }
+
+  Future<void> showWindowMenu(int serial, Offset position) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.windowShowWindowMenu(
+        id, serial, position.dx.round(), position.dy.round());
+  }
+
+  Future<void> move(int serial) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.windowMove(id, serial);
+  }
+
+  Future<void> resize(int serial, int edge) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.windowResize(id, serial, edge);
+  }
+
+  Future<void> setMaximized() async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.windowSetMaximized(id);
+  }
+
+  Future<void> unsetMaximized() async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.windowUnsetMaximized(id);
+  }
+
+  Future<void> setMinimized() async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.windowSetMinimized(id);
+  }
+
+  Future<void> setFullscreen({int? outputId}) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.windowSetFullscreen(id, outputId: outputId);
+  }
+
+  Future<void> unsetFullscreen() async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.windowUnsetFullscreen(id);
+  }
+
+  Future<void> setGeometry(Rect rect) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.windowSetGeometry(id, rect);
+  }
+
+  Future<void> requestDecorationMode(String? mode) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.windowRequestDecorationMode(id, mode);
+  }
+
+  Stream<WindowConfigureEvent> get onConfigure => ShellBridge.instance
+          .onEventNamed('window.configure')
+          .where((event) => (event.data?['viewId'] as num?)?.toInt() == _viewId)
+          .map((event) {
+        final data = event.data ?? const <String, dynamic>{};
+        final bounds = data['suggestedBounds'] as Map?;
+        return WindowConfigureEvent(
+          viewId: (data['viewId'] as num?)?.toInt() ?? 0,
+          serial: (data['serial'] as num?)?.toInt() ?? 0,
+          newWidth: (data['newWidth'] as num?)?.toInt(),
+          newHeight: (data['newHeight'] as num?)?.toInt(),
+          suggestedBounds: bounds == null
+              ? null
+              : Size(
+                  (bounds['width'] as num).toDouble(),
+                  (bounds['height'] as num).toDouble(),
+                ),
+          decorationMode: data['decorationMode'] as String? ?? 'client',
+          stateBits: (data['stateBits'] as num?)?.toInt() ?? 0,
+          capabilitiesBits: (data['capabilitiesBits'] as num?)?.toInt() ?? 0,
+          maximized: data['maximized'] as bool? ?? false,
+          fullscreen: data['fullscreen'] as bool? ?? false,
+          resizing: data['resizing'] as bool? ?? false,
+          tiled: data['tiled'] as bool? ?? false,
+          activated: data['activated'] as bool? ?? false,
+          tiledLeft: data['tiledLeft'] as bool? ?? false,
+          tiledRight: data['tiledRight'] as bool? ?? false,
+          tiledTop: data['tiledTop'] as bool? ?? false,
+          tiledBottom: data['tiledBottom'] as bool? ?? false,
+        );
+      });
+
+  Stream<void> get onCloseRequested =>
+      ShellBridge.instance.onWindowCloseRequested
+          .where((viewId) => viewId == _viewId)
+          .map((_) {});
+}
+
 class WindowSurface extends StatefulWidget {
   final String title;
   final String appId;
@@ -14,6 +197,7 @@ class WindowSurface extends StatefulWidget {
   final bool decorated;
   final bool backgroundBlur;
   final VoidCallback? onCloseRequested;
+  final WindowSurfaceController? controller;
   final Widget child;
 
   const WindowSurface({
@@ -26,6 +210,7 @@ class WindowSurface extends StatefulWidget {
     this.decorated = true,
     this.backgroundBlur = false,
     this.onCloseRequested,
+    this.controller,
     required this.child,
   });
 
@@ -71,6 +256,7 @@ class _WindowSurfaceState extends State<WindowSurface> {
     }
 
     _viewId = viewId;
+    widget.controller?.attach(viewId);
     _registry = InputRegionRegistry(viewId)..captureAllInput = true;
     _blurRegistry = BlurRegionRegistry(viewId)
       ..backgroundBlur = widget.backgroundBlur;
@@ -115,6 +301,7 @@ class _WindowSurfaceState extends State<WindowSurface> {
   @override
   void dispose() {
     _closeSub?.cancel();
+    widget.controller?.detach();
     if (_viewId != null) {
       ShellBridge.instance.destroySurface(_viewId!);
     }

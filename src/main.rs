@@ -5,8 +5,11 @@ pub mod clipboard;
 pub mod constants;
 pub mod engine;
 pub mod env;
+pub mod ext_foreign_toplevel;
 pub mod foreign_toplevel;
 pub mod gamma;
+pub mod idle;
+pub mod image_capture;
 pub mod input;
 pub mod ipc;
 pub mod logging;
@@ -16,6 +19,7 @@ pub mod reload;
 pub mod render;
 pub mod sdk;
 pub mod surfaces;
+pub mod text_input_v3;
 pub mod validation;
 pub mod watcher;
 pub mod wayland;
@@ -44,9 +48,18 @@ use crate::flutter_sys::*;
 use crate::render::create_render_backend;
 use crate::validation::{validate_build, validate_run};
 use crate::wayland::WaylandState;
+use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
+use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
+use wayland_protocols::ext::image_capture_source::v1::client::{
+    ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
+    ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+};
+use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
@@ -504,6 +517,19 @@ fn run_command(command: Commands) -> Result<(), String> {
             let data_control_manager: Option<wayland_protocols_wlr::data_control::v1::client::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1> = globals.bind(&qh, 1..=2, ()).ok();
             let gamma_control_manager: Option<wayland_protocols_wlr::gamma_control::v1::client::zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
             let foreign_toplevel_manager: Option<wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1> = globals.bind(&qh, 1..=3, ()).ok();
+            let idle_notifier: Option<ExtIdleNotifierV1> = globals.bind(&qh, 1..=2, ()).ok();
+            let idle_inhibit_manager: Option<ZwpIdleInhibitManagerV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
+            let ext_foreign_toplevel_list: Option<ExtForeignToplevelListV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
+            let image_capture_manager: Option<ExtImageCopyCaptureManagerV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
+            let output_source_manager: Option<ExtOutputImageCaptureSourceManagerV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
+            let toplevel_source_manager: Option<ExtForeignToplevelImageCaptureSourceManagerV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
+            let text_input_manager: Option<ZwpTextInputManagerV3> =
+                globals.bind(&qh, 1..=2, ()).ok();
             let background_effect_state = BackgroundEffectState::new(&globals, &qh);
             let registry_state = RegistryState::new(&globals);
 
@@ -574,6 +600,13 @@ fn run_command(command: Commands) -> Result<(), String> {
                 data_control_manager,
                 gamma_control_manager,
                 foreign_toplevel_manager,
+                idle_notifier,
+                idle_inhibit_manager,
+                ext_foreign_toplevel_list,
+                image_capture_manager,
+                output_source_manager,
+                toplevel_source_manager,
+                text_input_manager,
                 render_backend,
                 task_runner.clone(),
             ));

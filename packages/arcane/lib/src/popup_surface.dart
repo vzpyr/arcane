@@ -28,6 +28,91 @@ enum PopupGravity {
   bottomRight,
 }
 
+class PopupConfigureEvent {
+  final int viewId;
+  final int serial;
+  final int x;
+  final int y;
+  final int width;
+  final int height;
+  final String kind;
+
+  const PopupConfigureEvent({
+    required this.viewId,
+    required this.serial,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.kind,
+  });
+}
+
+class PopupSurfaceController {
+  int? _viewId;
+
+  int? get viewId => _viewId;
+
+  void attach(int viewId) => _viewId = viewId;
+  void detach() => _viewId = null;
+
+  Future<void> grab(int serial) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.popupGrab(id, serial);
+  }
+
+  Future<void> reposition({
+    required int token,
+    required Size size,
+    required Rect anchorRect,
+    int anchor = 6,
+    int gravity = 2,
+    Offset offset = Offset.zero,
+    int constraintAdjustment = 0,
+    bool reactive = false,
+    Size? parentSize,
+    int? parentConfigure,
+  }) async {
+    final id = _viewId;
+    if (id == null) return;
+    await ShellBridge.instance.popupReposition(
+      id,
+      token: token,
+      size: size,
+      anchorRect: anchorRect,
+      anchor: anchor,
+      gravity: gravity,
+      offset: offset,
+      constraintAdjustment: constraintAdjustment,
+      reactive: reactive,
+      parentSize: parentSize,
+      parentConfigure: parentConfigure,
+    );
+  }
+
+  Stream<PopupConfigureEvent> get onConfigure => ShellBridge.instance
+          .onEventNamed('popup.configure')
+          .where((event) => (event.data?['viewId'] as num?)?.toInt() == _viewId)
+          .map((event) {
+        final data = event.data ?? const <String, dynamic>{};
+        return PopupConfigureEvent(
+          viewId: (data['viewId'] as num?)?.toInt() ?? 0,
+          serial: (data['serial'] as num?)?.toInt() ?? 0,
+          x: (data['x'] as num?)?.toInt() ?? 0,
+          y: (data['y'] as num?)?.toInt() ?? 0,
+          width: (data['width'] as num?)?.toInt() ?? 0,
+          height: (data['height'] as num?)?.toInt() ?? 0,
+          kind: data['kind'] as String? ?? 'initial',
+        );
+      });
+
+  Stream<void> get onDone => ShellBridge.instance
+      .onEventNamed('popup.done')
+      .where((event) => (event.data?['viewId'] as num?)?.toInt() == _viewId)
+      .map((_) {});
+}
+
 class PopupSurface extends StatefulWidget {
   final int? parentViewId;
   final Rect? anchorRect;
@@ -38,6 +123,7 @@ class PopupSurface extends StatefulWidget {
   final Offset offset;
   final bool grab;
   final VoidCallback? onDismissed;
+  final PopupSurfaceController? controller;
   final Widget child;
 
   const PopupSurface({
@@ -51,6 +137,7 @@ class PopupSurface extends StatefulWidget {
     this.offset = Offset.zero,
     this.grab = true,
     this.onDismissed,
+    this.controller,
     required this.child,
   }) : assert(anchorRect != null || anchorKey != null,
             'Either anchorRect or anchorKey must be provided');
@@ -159,6 +246,7 @@ class _PopupSurfaceState extends State<PopupSurface>
     }
 
     _viewId = viewId;
+    widget.controller?.attach(viewId);
     _registry = InputRegionRegistry(viewId)..captureAllInput = true;
     _resolveView();
   }
@@ -188,6 +276,7 @@ class _PopupSurfaceState extends State<PopupSurface>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _closeSub?.cancel();
+    widget.controller?.detach();
     if (_viewId != null) {
       debugPrint('PopupSurface: disposing viewId=$_viewId');
       ShellBridge.instance.destroySurface(_viewId!);

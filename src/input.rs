@@ -1,6 +1,13 @@
 use crate::flutter_sys::*;
 use wayland_client::protocol::wl_pointer::ButtonState;
 
+#[derive(Default, Debug, Clone)]
+pub struct TextInputPreedit {
+    pub text: String,
+    pub cursor_begin: i32,
+    pub cursor_end: i32,
+}
+
 #[derive(Default, Debug)]
 pub struct TextInputState {
     pub client_id: Option<i64>,
@@ -8,6 +15,8 @@ pub struct TextInputState {
     pub text: String,
     pub selection_base: usize,
     pub selection_extent: usize,
+    pub preedit: Option<TextInputPreedit>,
+    pub last_sent_display: Option<String>,
 }
 
 pub fn utf16_to_byte_offset(s: &str, utf16_offset: usize) -> usize {
@@ -137,6 +146,117 @@ impl TextInputState {
         } else {
             false
         }
+    }
+
+    pub fn remove_before_selection(&mut self, inserted: &str) -> bool {
+        let count = inserted.encode_utf16().count();
+        if count == 0 {
+            return false;
+        }
+        let total_utf16 = self.text.encode_utf16().count();
+        let cursor = self.selection_base.min(total_utf16);
+        if cursor < count {
+            return false;
+        }
+        let start = utf16_to_byte_offset(&self.text, cursor - count);
+        let end = utf16_to_byte_offset(&self.text, cursor);
+        if self.text[start..end] != *inserted {
+            return false;
+        }
+        let mut new_text = String::with_capacity(self.text.len());
+        new_text.push_str(&self.text[..start]);
+        new_text.push_str(&self.text[end..]);
+        self.text = new_text;
+        self.selection_base = cursor - count;
+        self.selection_extent = cursor - count;
+        true
+    }
+
+    pub fn delete_surrounding(&mut self, before: usize, after: usize) -> bool {
+        if before == 0 && after == 0 {
+            return false;
+        }
+        let total_utf16 = self.text.encode_utf16().count();
+        let sel_min = self
+            .selection_base
+            .min(self.selection_extent)
+            .min(total_utf16);
+        let sel_max = self
+            .selection_base
+            .max(self.selection_extent)
+            .min(total_utf16);
+        let start_byte = utf16_to_byte_offset(&self.text, sel_min);
+        let end_byte = utf16_to_byte_offset(&self.text, sel_max);
+        let mut before_start = start_byte.saturating_sub(before);
+        while before_start > 0 && !self.text.is_char_boundary(before_start) {
+            before_start -= 1;
+        }
+        let mut after_end = (end_byte + after).min(self.text.len());
+        while after_end < self.text.len() && !self.text.is_char_boundary(after_end) {
+            after_end += 1;
+        }
+        if before_start == start_byte && after_end == end_byte {
+            return false;
+        }
+        let mut new_text = String::with_capacity(self.text.len());
+        new_text.push_str(&self.text[..before_start]);
+        new_text.push_str(&self.text[after_end..]);
+        let new_cursor = byte_to_utf16_offset(&new_text, before_start);
+        self.text = new_text;
+        self.selection_base = new_cursor;
+        self.selection_extent = new_cursor;
+        true
+    }
+
+    pub fn display_state(&self) -> (String, usize, usize, i64, i64) {
+        let total_utf16 = self.text.encode_utf16().count();
+        let sel_min = self
+            .selection_base
+            .min(self.selection_extent)
+            .min(total_utf16);
+        let sel_max = self
+            .selection_base
+            .max(self.selection_extent)
+            .min(total_utf16);
+        let Some(preedit) = &self.preedit else {
+            return (
+                self.text.clone(),
+                self.selection_base,
+                self.selection_extent,
+                -1,
+                -1,
+            );
+        };
+        let start_byte = utf16_to_byte_offset(&self.text, sel_min);
+        let end_byte = utf16_to_byte_offset(&self.text, sel_max);
+        let mut display = String::with_capacity(
+            self.text.len() + preedit.text.len().saturating_sub(end_byte - start_byte),
+        );
+        display.push_str(&self.text[..start_byte]);
+        display.push_str(&preedit.text);
+        display.push_str(&self.text[end_byte..]);
+        let composing_base = sel_min;
+        let composing_extent = composing_base + preedit.text.encode_utf16().count();
+        if preedit.cursor_begin < 0 && preedit.cursor_end < 0 {
+            return (
+                display,
+                composing_extent,
+                composing_extent,
+                composing_base as i64,
+                composing_extent as i64,
+            );
+        }
+        let cursor_begin = (preedit.cursor_begin.max(0) as usize).min(preedit.text.len());
+        let cursor_end = (preedit.cursor_end.max(0) as usize).min(preedit.text.len());
+        let selection_base = composing_base + byte_to_utf16_offset(&preedit.text, cursor_begin);
+        let selection_extent = composing_base + byte_to_utf16_offset(&preedit.text, cursor_end);
+        (
+            display,
+            selection_base,
+            selection_extent,
+            composing_base as i64,
+            composing_extent as i64,
+        )
     }
 }
 

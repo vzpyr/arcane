@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use wayland_client::protocol::{wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface};
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
     zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1,
@@ -16,6 +17,7 @@ pub struct ToplevelSnapshot {
     pub title: String,
     pub app_id: String,
     pub outputs: Vec<u32>,
+    pub state: Vec<u32>,
     pub maximized: bool,
     pub minimized: bool,
     pub activated: bool,
@@ -46,6 +48,10 @@ impl ToplevelSnapshot {
                         .map(|&id| Value::Int(id as i64))
                         .collect(),
                 ),
+            ),
+            (
+                Value::String("state".into()),
+                Value::List(self.state.iter().map(|&s| Value::Int(s as i64)).collect()),
             ),
             (
                 Value::String("maximized".into()),
@@ -130,6 +136,125 @@ impl ForeignToplevelManager {
 
     pub fn remove(&mut self, id: u64) -> Option<ForeignToplevelState> {
         self.toplevels.remove(&id)
+    }
+
+    pub fn handle(&self, id: u64) -> Option<&ZwlrForeignToplevelHandleV1> {
+        self.toplevels.get(&id).map(|state| &state.handle)
+    }
+
+    pub fn activate(&self, id: u64, seat: &WlSeat) -> bool {
+        match self.handle(id) {
+            Some(handle) => {
+                handle.activate(seat);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn close(&self, id: u64) -> bool {
+        match self.handle(id) {
+            Some(handle) => {
+                handle.close();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_maximized(&self, id: u64) -> bool {
+        match self.handle(id) {
+            Some(handle) => {
+                handle.set_maximized();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn unset_maximized(&self, id: u64) -> bool {
+        match self.handle(id) {
+            Some(handle) => {
+                handle.unset_maximized();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_minimized(&self, id: u64) -> bool {
+        match self.handle(id) {
+            Some(handle) => {
+                handle.set_minimized();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn unset_minimized(&self, id: u64) -> bool {
+        match self.handle(id) {
+            Some(handle) => {
+                handle.unset_minimized();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_fullscreen(&self, id: u64, output: Option<&WlOutput>) -> bool {
+        match self.handle(id) {
+            Some(handle) => {
+                handle.set_fullscreen(output);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn unset_fullscreen(&self, id: u64) -> bool {
+        match self.handle(id) {
+            Some(handle) => {
+                handle.unset_fullscreen();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_rectangle(
+        &self,
+        id: u64,
+        surface: &WlSurface,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> bool {
+        match self.handle(id) {
+            Some(handle) => {
+                handle.set_rectangle(surface, x, y, width, height);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn destroy(&mut self, id: u64) -> bool {
+        match self.toplevels.remove(&id) {
+            Some(state) => {
+                state.handle.destroy();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(manager) = self.manager.take() {
+            manager.stop();
+        }
+        self.clear();
     }
 
     pub fn clear(&mut self) {

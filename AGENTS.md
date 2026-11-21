@@ -12,7 +12,7 @@ Single source of truth for AI agents and human contributors working on `Arcane`.
 - **Zero Monolith:** The Rust host knows nothing of desktop shell widgets (bars, launchers, docks, trays, notifications) or desktop system services (MPRIS, PulseAudio, NetworkManager, battery). All shell UI and system integrations live entirely in Dart/Flutter.
 - **Single Engine & Dart VM, Multiple Views:** Exactly one Flutter Engine and one Dart VM drive all native Wayland surfaces simultaneously via Flutter's multi-view embedder API (`FlutterEngineAddView`, `FlutterEngineRemoveView`).
 - **Single-Threaded Event Loop:** All event dispatching, engine task execution, Wayland communication, and rendering are orchestrated on a single thread using [`calloop`](https://docs.rs/calloop). Engine task runner callbacks wake the event loop via Calloop's ping mechanism.
-- **Sanctioned Protocol Scope:** The Rust host communicates only via minimal Wayland protocols for windowing, surfaces, and seat input (`wl_compositor`, `wl_output`, `wl_seat`, `wl_shm`, `zwlr_layer_shell_v1`, `xdg_shell`, `zxdg_decoration_manager_v1`, `wp_fractional_scale_manager_v1`, `wp_viewporter`, `ext_background_effect_v1`, `ext_session_lock_v1`, `zwlr_screencopy_manager_v1`, `xdg_activation_v1`, `wp_cursor_shape_device_v1`, `wl_data_device_manager`, `zwlr_data_control_manager_v1`, `zwlr_gamma_control_manager_v1`, `zwlr_foreign_toplevel_manager_v1`).
+- **Sanctioned Protocol Scope:** The Rust host communicates only via minimal Wayland protocols for windowing, surfaces, and seat input (`wl_compositor`, `wl_output`, `wl_seat`, `wl_shm`, `zwlr_layer_shell_v1`, `xdg_shell`, `zxdg_decoration_manager_v1`, `wp_fractional_scale_manager_v1`, `wp_viewporter`, `ext_background_effect_v1`, `ext_session_lock_v1`, `zwlr_screencopy_manager_v1`, `xdg_activation_v1`, `wp_cursor_shape_device_v1`, `wl_data_device_manager`, `zwlr_data_control_manager_v1`, `zwlr_gamma_control_manager_v1`, `zwlr_foreign_toplevel_manager_v1`, `ext_idle_notify_v1`, `zwp_idle_inhibit_manager_v1`, `ext_image_copy_capture_v1`, `ext_image_capture_source_v1`, `ext_foreign_toplevel_list_v1`, `zwp_text_input_v3`).
 - **Interactive Testing Constraint:** NEVER simulate cursor movements or dispatch compositor actions (`hyprctl dispatch`, etc.) automatically during interactive tests. Always prompt the user with clear instructions to test manually on screen.
 
 ---
@@ -69,9 +69,16 @@ arcane/
                 ├── lock_surface.dart  # LockSurface widget (ext_session_lock_v1)
                 ├── input_region.dart  # InputRegion and hit-test boundary widgets
                 ├── blur_region.dart   # BlurRegion background blur widget
-                ├── clipboard.dart     # GlobalClipboard system clipboard stream
+                ├── clipboard.dart     # GlobalClipboard, data device, data control
                 ├── gamma.dart         # GammaController and color temperature
                 ├── foreign_toplevel.dart # ForeignToplevelManager for taskbars and docks
+                ├── keyboard.dart      # Keyboard focus, key, modifier, keymap, repeat streams
+                ├── seat.dart          # Seat name and capability stream
+                ├── surface.dart       # Surface enter/leave/transform/scale streams
+                ├── session_lock.dart  # Session lock manager and lock events
+                ├── activation.dart    # XDG activation token objects
+                ├── cursor_shape.dart  # Cursor shape device objects
+                ├── background_effect.dart # Background blur capabilities and effects
                 ├── drag_area.dart     # WindowDragArea interactive move handle
                 ├── screencopy.dart    # Screencopy protocol bindings
                 ├── headroom_helper.dart# Headroom margin and click-through helper
@@ -124,3 +131,95 @@ cargo run -- build <project_dir> <output_dir>
 # Run compiled AOT bundle
 cargo run -- run <output_dir>
 ```
+
+---
+
+## 6. Protocol Mapping Notes & Deliberate Policies
+
+Most of this section is **not** an exception list. It records where protocol variables live and which lifecycle operations the host must own because it is the Wayland client. The only actual non-protocol host policy is `setScrollSpeedMultiplier`.
+
+### 6.1 Actual non-protocol policy
+
+- **`setScrollSpeedMultiplier`**: Host-side pointer axis multiplier. It is not a Wayland protocol request. It is kept so a shell can change wheel/trackpad speed globally, including third-party Flutter scrollables. The Dart-only equivalent is a custom `ScrollController` whose `createScrollPosition` returns a `ScrollPositionWithSingleContext` overriding `pointerScroll(delta)`; `ScrollPhysics` does not affect pointer-scroll deltas. Do not add per-scrollable speed logic to the host; this method is the single global policy knob.
+
+### 6.2 Convenience APIs over protocol APIs
+
+These are thin wrappers, not alternative protocol surfaces. The full protocol API always exists alongside them.
+
+- **Text clipboard convenience**: `getGlobalClipboardText` and `setGlobalClipboardText` wrap the MIME/bytes API. The canonical API is `GlobalClipboard`, `DataSource`, `DataDevice`, `DataOffer`, `DataControlSource`, and `DataControlOffer`. Text-only behavior is never the only path.
+- **Clipboard MIME/bytes**: `getClipboardData(mime)` and `setClipboardData(mime, bytes)` are the canonical read/write operations. `setClipboardMimeData(map)` writes multiple representations in one source. Primary selection is exposed separately through `readPrimary`, `writePrimary`, and `dataControlSetPrimarySelection`.
+- **`captureOutput` convenience**: Returns a decoded RGBA `ScreenSnapshot`. The canonical screencopy API is `ScreencopyManager` and `ScreencopyFrame`, which exposes `buffer`, `flags`, `damage`, `linuxDmabuf`, `bufferDone`, `ready`, `failed`, `copy`, `copyWithDamage`, and `destroy`. `captureOutput` is a convenience over that, not a replacement.
+
+### 6.3 Lossless snapshots, not raw event order
+
+These aggregate protocol events but do not drop protocol variables. They are not curated domain models.
+
+- **Output snapshot**: `WlOutput` is a lossless snapshot of `wl_output` plus `zxdg_output_v1` fields. It is not raw event order. `outputAdded`, `outputUpdated`, and `outputRemoved` expose lifecycle events, and `surfaceScaleChanged` exposes per-surface fractional scale. Do not reintroduce invented defaults such as `1920x1080` or `Output-{id}` in the host; missing data is `null` and the shell decides.
+- **Foreign toplevel snapshot**: `ForeignToplevel` is a `done`-batched snapshot, which is the protocol's own state model. Raw per-event streams (`title`, `appId`, `outputEnter`, `outputLeave`, `state`, `parent`, `done`, `closed`, `finished`) are also exposed.
+
+### 6.4 Protocol coverage and host-owned lifecycle
+
+These are protocol mappings or necessary host responsibilities, not policies.
+
+- **Keyboard streams**: `onFocusChanged`, `onEnter`, `onLeave`, `onKey`, `onModifiers`, `onRepeatInfo`, and `onKeymap` mirror `wl_keyboard` variables. They are exposed because shell UI needs focus, layout, modifier, keymap, and repeat state. Do not replace them with a derived model that drops fields.
+- **Host-owned lifecycle**: `ack_configure` for layer and lock surfaces, `wl_shm` and `wl_buffer` allocation for screencopy, and manager object destruction remain host-side because the host owns those Wayland objects. The protocol variables that a shell can meaningfully control are exposed through the controllers.
+- **Raw pointer and touch**: `wl_pointer` and `wl_touch` are consumed by the Flutter engine and are not re-exposed as raw streams. Keyboard events are exposed because keyboard focus, layout, modifiers, keymap, and repeat info are needed by shell UI, for example lock-screen layout and caps/num indicators.
+- **`GammaController`**: The host exposes the protocol's `gamma_size`, `set_gamma`, `reset`, `destroy`, and `failed`. Color-temperature math is Dart-side policy, not a host feature.
+- **Surface controllers**: `WindowSurfaceController`, `LayerSurfaceController`, and `PopupSurfaceController` expose the protocol requests and configure events. The widgets themselves remain convenience wrappers; controllers are the canonical way to issue runtime protocol requests.
+- **Session lock flow**: `SessionLockManager.lock()` returns the lock id and `onLocked` fires when the compositor confirms the lock. Lock surfaces must only be created after `onLocked`; creating them earlier is a protocol error. `unlock()` emits both `sessionLock.unlocked` and the legacy `sessionLockFinished` bridge event so existing shells clear their lock state.
+- **Idle protocol flow**: `IdleManager` exposes `get_idle_notification`, `get_input_idle_notification`, `idled`, `resumed`, `create_inhibitor`, and both manager/object destructors. The host owns the notification and inhibitor objects; the shell owns timeout values and inhibition policy. Notifications are bound to the host's active seat because Arcane tracks a single seat.
+- **Image copy capture flow**: `ImageCaptureManager` exposes sources, sessions, frames, cursor sessions, and every raw constraint/frame event. The host allocates and attaches `wl_shm` buffers, applies damage, and destroys frames after `ready`/`failed` as the protocol requires. Sessions accept the raw `options` bitfield and frames accept any advertised shm format. `captureToplevel` and `captureOutput` are Dart-side convenience flows over the canonical session/frame API. Cursor sessions use the host's active pointer because Arcane tracks a single pointer.
+- **Foreign toplevel list**: `ExtForeignToplevelList` mirrors `ext_foreign_toplevel_list_v1` and `ext_foreign_toplevel_handle_v1`, including `identifier`, `done` batching, `closed`, and `finished`. It is separate from the wlr foreign toplevel manager because the protocol intentionally provides only handles.
+- **Text input flow**: `zwp_text_input_v3` is host-owned because the Flutter engine consumes committed text and preedit. The host enables/disables text input from `flutter/textinput` show/hide state, forwards preedit/commit/delete events into `TextInputClient.updateEditingState`, and exposes raw `textInputV3.*` events plus every request for advanced shells. Locally typed keys are reconciled with IME commits by removing pending local inserts before applying `commit_string` or `preedit_string`. The text input object is created for the host's active seat.
+
+---
+
+## 7. Adding New Protocols — Strict Mapping Checklist
+
+Arcane is a protocol host, not a domain-model library. When adding a protocol, the default is to expose the protocol itself, not a convenience abstraction. This section is mandatory for future protocol work.
+
+### 7.1 Non-negotiable rules
+
+- **Expose every request, event, and field** the protocol defines. If the protocol XML has it, the Dart API must have it.
+- **No curated models.** Do not choose a subset of fields, invent defaults, or silently drop unknown enum values. Missing values are `null`; unknown enum values are preserved as their raw integer.
+- **No host policy.** Timeouts, speed multipliers, text-only clipboard behavior, one-shot captures, and similar decisions belong in Dart unless they are required to drive the protocol.
+- **Raw events first.** If the protocol defines events, expose each event with all fields. A `done`-batched snapshot is allowed only when the protocol itself defines `done` batching, and the raw events must remain available.
+- **Protocol vocabulary.** Name classes after the protocol interfaces (`ExtIdleNotification`, `ExtImageCopyCaptureFrame`), not invented domain nouns (`IdleState`, `WindowPreview`).
+- **Host-owned lifecycle must be explicit.** Buffer allocation, `ack_configure`, object destruction, and fd plumbing stay host-side; document why in section 6.
+- **Zero monolith.** Generic Wayland protocols belong in Arcane core. Compositor-specific protocols (Hyprland focus grab, global shortcuts, toplevel export) belong in a separate optional crate/package.
+- **No service wrappers.** Do not add BlueZ, MPRIS, NetworkManager, PAM, or polkit wrappers to Arcane. Those are Dart packages.
+- **No comments in code.** Format Rust and Dart. Do not commit tests.
+
+### 7.2 Rust host checklist
+
+1. Bind the global in `src/main.rs`, keep the proxy optional, and return an `UNSUPPORTED` error if it is absent.
+2. Add the protocol object state to `WaylandState` with a stable numeric ID allocator.
+3. Implement `wayland_client::Dispatch` for every interface; use `event_created_child!` for child objects.
+4. Forward every event to Dart as `<protocol>.<event>` with every field. Use `Value::Null` for absent values.
+5. Implement every request as `<protocol><Request>`. Map IDs back to proxies; respond success or a precise error.
+6. Store object registries (`HashMap<u64, State>`) and clean them up on `closed`, `cancelled`, `failed`, `finished`, and `destroy`.
+7. Map `wl_surface`, `wl_output`, and `wl_seat` proxies to view IDs, output IDs, and seat IDs. Never expose raw proxies over the bridge.
+8. Keep fds host-side. Expose bytes, pixels, or file paths, never raw file descriptors.
+9. Add the protocol to the sanctioned scope list in section 1.
+10. Document host-owned lifecycle and any deliberate policy in section 6.
+
+### 7.3 Dart package checklist
+
+1. Add typed event classes for every event, with every field. No lossy constructors.
+2. Add a broadcast stream per event (`onX`) and a manager/object class carrying the numeric ID.
+3. Add every request as a method on the object or manager. Mirror Rust method names.
+4. Add a controller for surface-scoped protocols and attach/detach the view ID in `initState`/`dispose`.
+5. Keep convenience wrappers thin and build them on the canonical API. Never let a convenience wrapper be the only path.
+6. Export new files from `packages/arcane/lib/arcane.dart`.
+7. Update any consumer, then run analysis and build.
+
+### 7.4 Parity checks
+
+Before declaring a protocol complete:
+
+- Extract Dart `invokeMethod` names and Rust match arms. Every Dart method must have a Rust arm.
+- Extract Rust `emit` names and Dart `onEventNamed` subscriptions. Every Dart subscription must have a Rust emit.
+- For each protocol interface, list requests and events from the XML and tick them off one by one.
+- Confirm that every field is present in both the Rust serialization and the Dart parser.
+- Run `cargo clippy -- -D warnings`, `cargo fmt --check`, `dart format --set-exit-if-changed`, `flutter analyze`, and `arcane build`.
+- Manual testing only. Never simulate cursor movement or dispatch compositor actions.
