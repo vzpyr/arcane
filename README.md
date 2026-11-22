@@ -1,6 +1,6 @@
 <div align="center">
   <p><img src="assets/arcane-banner.png"></p>
-  <p>a zero-monolith flutter shell host for wayland.</p>
+  <p>a zero-monolith flutter shell host for wayland</p>
   <p>
     <a href="#features">features</a> |
     <a href="#how-to-use">how to use</a> |
@@ -17,30 +17,13 @@
 - zero monolith: rust knows nothing about your shell or services (all ui and logic are in flutter/dart)
 - single multi-view engine: one flutter engine and dart vm driving multiple native wayland surfaces simultaneously via flutter's multi-view embedder api
 - single-threaded event loop: orchestrated on a single thread using `calloop`, bridging engine task runners, wayland event dispatching, and rendering without locking or synchronization overhead
+- compositor protocols: broad protocol-level coverage exposed directly to dart, with every request, event, and field available
 
 ### surface types
 - LayerSurface (`zwlr_layer_shell_v1`): for bars, docks, panels, and launchers with custom layers, anchors, margins, exclusive zones, and keyboard interactivity modes
 - WindowSurface (`xdg_shell`): for normal desktop windows and control centers with configurable min/max bounds, decorations, and interactive drag areas
 - PopupSurface (`xdg_popup`): for menus, applets, and dropdowns anchored to parent surfaces with grab support
 - LockSurface (`ext_session_lock_v1`): for multi-display lockscreens with secure session locking
-
-### compositor protocols
-- background blur (`ext_background_effect_v1`): `BlurRegion` widget for real-time compositor blur underneath transparent surfaces
-- input regions (`wl_surface.set_input_region`): `InputRegion` widget that allow clicks and touches to pass through transparent headroom to underlying windows
-- foreign toplevels (`zwlr_foreign_toplevel_manager_v1`): track and control running desktop windows
-- gamma controls (`zwlr_gamma_control_manager_v1`): hardware gamma adjustments and color temperature calculation (kelvin to rgb ramps)
-- system clipboard (`zwlr_data_control_manager_v1`/`ext_data_control_v1`/`wl_data_device_manager`): global clipboard read/write
-- primary selection (`zwp_primary_selection_unstable_v1`): middle-click primary selection sources, offers, and serial-aware selection
-- workspaces (`ext_workspace_v1`): list, activate, deactivate, assign, create, and remove compositor workspaces and groups
-- output management (`zwlr_output_management_v1`): enumerate heads and modes, then test or apply custom modes, positions, transforms, scale, and adaptive sync
-- output power management (`zwlr_output_power_management_v1`): per-output on/off power modes
-- pointer warp (`wp_pointer_warp_v1`): request surface-local pointer repositioning using the active pointer and enter serial
-- screencopy (`zwlr_screencopy_manager_v1`): capture display frames
-- image copy capture (`ext_image_copy_capture_v1`/`ext_image_capture_source_v1`): capture outputs and foreign toplevels into shm buffers
-- foreign toplevel list (`ext_foreign_toplevel_list_v1`): minimal toplevel handles for capture and identification
-- idle notifications (`ext_idle_notify_v1`) and idle inhibition (`zwp_idle_inhibit_manager_v1`): monitor inactivity and keep the display awake
-- text input (`zwp_text_input_v3`): input method support, including preedit text and CJK composition
-- cursor shape (`wp_cursor_shape_device_v1`): compositor-driven cursor shapes
 
 ### rendering & display
 - gpu/cpu: hardware-accelerated egl (`wayland-egl`) with automatic fallback (or optionally forced) to software (`wl_shm`)
