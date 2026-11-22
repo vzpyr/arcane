@@ -442,6 +442,7 @@ impl WaylandState {
 
     pub fn set_engine(&mut self, engine: FlutterEngineWrapper) {
         self.engine = Some(engine);
+        self.flush_vsync();
     }
 
     pub fn send_custom_message(&self, message: &str, payload: Option<&str>) -> Result<(), String> {
@@ -550,6 +551,7 @@ impl WaylandState {
 
     pub fn on_vsync_request(&mut self, baton: isize) {
         let Some(engine_handle) = self.engine.as_ref().map(|e| e.handle) else {
+            self.vsync_batons.push(baton);
             return;
         };
 

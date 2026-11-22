@@ -10,7 +10,6 @@ use crate::flutter_sys::{
     FlutterCompositor, FlutterPlatformMessageCallback, FlutterRendererConfig,
 };
 use crate::manifest::BundleManifest;
-use crate::surfaces::ManagedSurface;
 use crate::wayland::WaylandState;
 
 static RELOAD_SLOT: AtomicBool = AtomicBool::new(false);
@@ -34,7 +33,6 @@ pub enum ReloadMessage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReloadOutcome {
     HotReload,
-    HotRestart,
     EngineRestart,
 }
 
@@ -188,49 +186,23 @@ fn hot_reload_dart(vm_url: &str, isolate_id: &str, kernel_uri: &str) -> Result<(
     let reassemble_params = serde_json::json!({
         "isolateId": isolate_id,
     });
-    let _ = call_vm_rpc(vm_url, "ext.flutter.reassemble", reassemble_params);
-
-    Ok(())
-}
-
-fn hot_restart_dart(vm_url: &str, kernel_uri: &str, assets_uri: &str) -> Result<(), String> {
-    let views_resp = call_vm_rpc(vm_url, "_flutter.listViews", serde_json::json!({}))?;
-    let views = views_resp
-        .get("views")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| "No Flutter views found in VM service".to_string())?;
-
-    if views.is_empty() {
-        return Err("No active views to restart".to_string());
-    }
-
-    for view in views {
-        let view_id = view
-            .get("id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| "View missing id".to_string())?;
-
-        let run_params = serde_json::json!({
-            "viewId": view_id,
-            "mainScript": kernel_uri,
-            "assetDirectory": assets_uri,
-        });
-
-        call_vm_rpc(vm_url, "_flutter.runInView", run_params)?;
-    }
+    call_vm_rpc(vm_url, "ext.flutter.reassemble", reassemble_params)
+        .map_err(|e| format!("Hot reload applied but reassemble failed: {}", e))?;
 
     Ok(())
 }
 
 pub fn execute_jit_reload(assets_dir: &Path, vm_url: &str) -> Result<ReloadOutcome, String> {
-    let vm_resp = call_vm_rpc(vm_url, "getVM", serde_json::json!({}))?;
-    let isolate_id = vm_resp
-        .get("isolates")
+    let views_resp = call_vm_rpc(vm_url, "_flutter.listViews", serde_json::json!({}))?;
+    let isolate_id = views_resp
+        .get("views")
         .and_then(|v| v.as_array())
         .and_then(|arr| arr.first())
+        .and_then(|view| view.get("isolate"))
         .and_then(|iso| iso.get("id"))
         .and_then(|id| id.as_str())
-        .ok_or_else(|| "No isolate found in VM service response".to_string())?;
+        .ok_or_else(|| "No running Flutter isolate found in VM service".to_string())?
+        .to_string();
 
     let kernel_blob = assets_dir.join("kernel_blob.bin");
     if !kernel_blob.exists() {
@@ -238,29 +210,9 @@ pub fn execute_jit_reload(assets_dir: &Path, vm_url: &str) -> Result<ReloadOutco
     }
     let abs_kernel = kernel_blob.canonicalize().unwrap_or(kernel_blob.clone());
     let kernel_uri = format!("file://{}", abs_kernel.display());
-    let abs_assets = assets_dir
-        .canonicalize()
-        .unwrap_or(assets_dir.to_path_buf());
-    let assets_uri = format!("file://{}", abs_assets.display());
 
-    match hot_reload_dart(vm_url, isolate_id, &kernel_uri) {
-        Ok(()) => Ok(ReloadOutcome::HotReload),
-        Err(e) => {
-            crate::logging::warn(
-                "Hot reload rejected, attempting hot restart fallback",
-                Some("reload"),
-                Some(&e),
-            );
-            hot_restart_dart(vm_url, &kernel_uri, &assets_uri)
-                .map(|()| ReloadOutcome::HotRestart)
-                .map_err(|restart_err| {
-                    format!(
-                        "Hot reload failed ({}); Hot restart also failed ({})",
-                        e, restart_err
-                    )
-                })
-        }
-    }
+    hot_reload_dart(vm_url, &isolate_id, &kernel_uri)?;
+    Ok(ReloadOutcome::HotReload)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -276,6 +228,13 @@ pub fn recreate_engine(
     if let Some(engine) = state.engine.take() {
         drop(engine);
     }
+
+    let view_ids: Vec<i64> = state.surfaces.iter().map(|(&id, _)| id).collect();
+    for view_id in view_ids {
+        state.surfaces.remove(view_id);
+        state.render_backend.destroy_surface(view_id);
+    }
+    let _ = state.conn.flush();
 
     state.task_runner.clear_tasks();
     state.vsync_batons.clear();
@@ -298,19 +257,6 @@ pub fn recreate_engine(
     })?;
 
     state.set_engine(new_engine);
-
-    for (&view_id, surface) in state.surfaces.iter() {
-        let (w, h, scale) = match surface {
-            ManagedSurface::Layer(s) => (s.width, s.height, s.scale),
-            ManagedSurface::Window(s) => (s.width, s.height, s.scale),
-            ManagedSurface::Popup(s) => (s.width, s.height, s.scale),
-            ManagedSurface::Lock(s) => (s.width, s.height, s.scale),
-        };
-        if let Some(ref engine) = state.engine {
-            let _ = engine.add_view(view_id, w as usize, h as usize, scale);
-        }
-    }
-
     state.notify_outputs_changed();
     Ok(())
 }
@@ -327,6 +273,10 @@ pub fn apply_jit_reload(
     vsync_callback: VsyncCallback,
     state_ptr: *mut c_void,
 ) -> Result<ReloadOutcome, String> {
+    if state.active_lock.is_some() {
+        return Err("Cannot reload while the session is locked".to_string());
+    }
+
     let vm_url = get_vm_service_url();
     if let Some(url) = vm_url {
         match execute_jit_reload(assets_dir, &url) {
@@ -334,9 +284,6 @@ pub fn apply_jit_reload(
                 match outcome {
                     ReloadOutcome::HotReload => {
                         crate::logging::info("Hot reload completed", Some("reload"), None);
-                    }
-                    ReloadOutcome::HotRestart => {
-                        crate::logging::info("Hot restart completed", Some("reload"), None);
                     }
                     ReloadOutcome::EngineRestart => {
                         crate::logging::info("Engine restart completed", Some("reload"), None);
@@ -379,14 +326,6 @@ pub fn apply_jit_reload(
     Ok(ReloadOutcome::EngineRestart)
 }
 
-pub fn trigger_jit_reload(project_dir: &Path, flutter_bin: &Path) -> Result<(), String> {
-    let assets_dir = compile_jit_bundle(project_dir, flutter_bin)?;
-    if let Some(url) = get_vm_service_url() {
-        let _ = execute_jit_reload(&assets_dir, &url)?;
-    }
-    Ok(())
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn trigger_aot_reload(
     bundle_dir: &Path,
@@ -399,6 +338,10 @@ pub fn trigger_aot_reload(
     state_ptr: *mut c_void,
 ) -> Result<(), String> {
     crate::logging::info("AOT reload started", Some("instance"), None);
+
+    if state.active_lock.is_some() {
+        return Err("Cannot reload while the session is locked".to_string());
+    }
 
     if !crate::env::is_aot_supported() {
         let err = "AOT mode requires an AOT-capable release engine binary; the loaded engine is in debug/JIT mode";

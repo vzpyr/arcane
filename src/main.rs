@@ -794,85 +794,58 @@ fn run_command(command: Commands) -> Result<(), String> {
                 .insert_source(listener_source, move |_readiness, listener, state| {
                     while let Ok((stream, _)) = listener.accept() {
                         let reload_tx = ipc_reload_tx.clone();
-                        crate::ipc::handle_client_connection(stream, |req, client_stream| {
-                            match req.action.as_str() {
+                        crate::ipc::handle_client_connection(
+                            stream,
+                            |req, client_stream| match req.action.as_str() {
                                 "stop" => {
                                     state.request_exit();
                                     (crate::ipc::IpcActionOutcome::Done, Ok(()))
                                 }
-                                "reload" => {
-                                    if crate::ipc::RELOAD_BUSY
-                                        .compare_exchange(
-                                            false,
-                                            true,
-                                            std::sync::atomic::Ordering::SeqCst,
-                                            std::sync::atomic::Ordering::SeqCst,
-                                        )
-                                        .is_err()
-                                    {
-                                        let resp = crate::ipc::IpcResponse {
-                                            version: 1,
-                                            ok: false,
-                                            error: Some("Reload already in progress".to_string()),
-                                        };
-                                        if let Ok(mut reply_stream) = client_stream.try_clone() {
-                                            crate::ipc::send_ipc_response(&mut reply_stream, &resp);
-                                        }
+                                "reload" => match resolved_mode {
+                                    Mode::Jit => {
+                                        let sdk_bin =
+                                            reload_sdk_info.as_ref().unwrap().flutter_bin.clone();
+                                        let reload_path = reload_path.clone();
+                                        let tx = reload_tx.clone();
+                                        let client = client_stream.try_clone().ok();
+                                        std::thread::spawn(move || {
+                                            let compile_res = crate::reload::compile_jit_bundle(
+                                                &reload_path,
+                                                &sdk_bin,
+                                            );
+                                            match compile_res {
+                                                Ok(assets_dir) => {
+                                                    let _ = tx.send(
+                                                        crate::reload::ReloadMessage::JitReady {
+                                                            project_dir: reload_path,
+                                                            assets_dir,
+                                                            client_stream: client,
+                                                        },
+                                                    );
+                                                }
+                                                Err(e) => {
+                                                    let _ = tx.send(
+                                                        crate::reload::ReloadMessage::Failed {
+                                                            error: e,
+                                                            client_stream: client,
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                        });
                                         (crate::ipc::IpcActionOutcome::Handled, Ok(()))
-                                    } else {
-                                        match resolved_mode {
-                                            Mode::Jit => {
-                                                let sdk_bin = reload_sdk_info
-                                                    .as_ref()
-                                                    .unwrap()
-                                                    .flutter_bin
-                                                    .clone();
-                                                let reload_path = reload_path.clone();
-                                                let tx = reload_tx.clone();
-                                                let client = client_stream.try_clone().ok();
-                                                std::thread::spawn(move || {
-                                                    let compile_res =
-                                                        crate::reload::compile_jit_bundle(
-                                                            &reload_path,
-                                                            &sdk_bin,
-                                                        );
-                                                    match compile_res {
-                                                        Ok(assets_dir) => {
-                                                            let _ = tx.send(
-                                                                crate::reload::ReloadMessage::JitReady {
-                                                                    project_dir: reload_path,
-                                                                    assets_dir,
-                                                                    client_stream: client,
-                                                                },
-                                                            );
-                                                        }
-                                                        Err(e) => {
-                                                            let _ = tx.send(
-                                                                crate::reload::ReloadMessage::Failed {
-                                                                    error: e,
-                                                                    client_stream: client,
-                                                                },
-                                                            );
-                                                        }
-                                                    }
-                                                });
-                                                (crate::ipc::IpcActionOutcome::Handled, Ok(()))
-                                            }
-                                            Mode::Aot => {
-                                                let reload_path = reload_path.clone();
-                                                let tx = reload_tx.clone();
-                                                let client = client_stream.try_clone().ok();
-                                                let _ = tx.send(
-                                                    crate::reload::ReloadMessage::AotReady {
-                                                        bundle_dir: reload_path,
-                                                        client_stream: client,
-                                                    },
-                                                );
-                                                (crate::ipc::IpcActionOutcome::Handled, Ok(()))
-                                            }
-                                        }
                                     }
-                                }
+                                    Mode::Aot => {
+                                        let reload_path = reload_path.clone();
+                                        let tx = reload_tx.clone();
+                                        let client = client_stream.try_clone().ok();
+                                        let _ = tx.send(crate::reload::ReloadMessage::AotReady {
+                                            bundle_dir: reload_path,
+                                            client_stream: client,
+                                        });
+                                        (crate::ipc::IpcActionOutcome::Handled, Ok(()))
+                                    }
+                                },
                                 "send" => {
                                     let message = match &req.message {
                                         Some(m) if !m.is_empty() => m,
@@ -891,8 +864,8 @@ fn run_command(command: Commands) -> Result<(), String> {
                                     crate::ipc::IpcActionOutcome::Done,
                                     Err("Unknown action".to_string()),
                                 ),
-                            }
-                        });
+                            },
+                        );
                     }
                     Ok(calloop::PostAction::Continue)
                 })
