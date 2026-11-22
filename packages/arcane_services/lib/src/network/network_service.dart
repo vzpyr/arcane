@@ -5,17 +5,12 @@ import 'dart:math';
 import 'package:dbus/dbus.dart';
 
 import '../core/arcane_bus.dart';
+import '../core/arcane_exceptions.dart';
 import '../core/dbus_values.dart';
 import 'network_models.dart';
 
 class NetworkService {
-  NetworkService({
-    ArcaneBus? bus,
-    Duration pollInterval = const Duration(seconds: 2),
-    bool autoPoll = true,
-  })  : _bus = bus ?? ArcaneBus(),
-        _pollInterval = pollInterval,
-        _autoPoll = autoPoll;
+  NetworkService({ArcaneBus? bus}) : _bus = bus ?? ArcaneBus();
 
   static const busName = 'org.freedesktop.NetworkManager';
   static const managerInterface = 'org.freedesktop.NetworkManager';
@@ -37,8 +32,6 @@ class NetworkService {
       DBusObjectPath.unchecked('/org/freedesktop/NetworkManager/Settings');
 
   final ArcaneBus _bus;
-  final Duration _pollInterval;
-  final bool _autoPoll;
   final StreamController<NetworkSnapshot> _snapshotController =
       StreamController<NetworkSnapshot>.broadcast();
   final StreamController<NetworkManagerInfo?> _infoController =
@@ -63,9 +56,10 @@ class NetworkService {
   StreamSubscription<DBusSignal>? _managerSignals;
   StreamSubscription<DBusPropertiesChangedSignal>? _settingsProperties;
   StreamSubscription<DBusSignal>? _settingsSignals;
-  Timer? _pollTimer;
+  StreamSubscription<bool>? _nameSubscription;
   NetworkSnapshot _snapshot = const NetworkSnapshot.empty();
   bool _started = false;
+  bool _available = false;
   bool _refreshing = false;
   bool _pendingRefresh = false;
 
@@ -90,11 +84,21 @@ class NetworkService {
   Stream<List<NetworkConnection>> get onConnectionsChanged =>
       _connectionsController.stream;
 
-  Future<bool> get isAvailable => _bus.hasSystemName(busName);
+  bool get isAvailable => _available;
 
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    _available = await _bus.hasSystemName(busName);
+    _nameSubscription = _bus.watchSystemName(busName, (present) {
+      _available = present;
+      if (present) {
+        _scheduleRefresh();
+      } else {
+        _snapshot = const NetworkSnapshot.empty();
+        _emit();
+      }
+    });
     _managerProperties = _manager.propertiesChanged.listen(
       (signal) => _scheduleRefresh(),
       onError: (Object error) {},
@@ -127,10 +131,7 @@ class NetworkService {
       (signal) => _scheduleRefresh(),
       onError: (Object error) {},
     );
-    await refresh();
-    if (_autoPoll) {
-      _pollTimer = Timer.periodic(_pollInterval, (_) => _scheduleRefresh());
-    }
+    if (_available) await refresh();
   }
 
   Future<void> refresh() async {
@@ -425,6 +426,7 @@ class NetworkService {
   }
 
   Future<void> setNetworkingEnabled(bool enabled) async {
+    ensureServiceAvailable(_available, busName);
     await _manager.setProperty(
       managerInterface,
       'NetworkingEnabled',
@@ -434,6 +436,7 @@ class NetworkService {
   }
 
   Future<void> setWirelessEnabled(bool enabled) async {
+    ensureServiceAvailable(_available, busName);
     await _manager.setProperty(
       managerInterface,
       'WirelessEnabled',
@@ -443,6 +446,7 @@ class NetworkService {
   }
 
   Future<void> setWwanEnabled(bool enabled) async {
+    ensureServiceAvailable(_available, busName);
     await _manager.setProperty(
       managerInterface,
       'WwanEnabled',
@@ -452,6 +456,7 @@ class NetworkService {
   }
 
   Future<void> scanWifi({NetworkDevice? device}) async {
+    ensureServiceAvailable(_available, busName);
     final targets = device != null
         ? [device]
         : devices.where((candidate) => candidate.isWifi).toList();
@@ -481,6 +486,7 @@ class NetworkService {
     NetworkDevice? device,
     NetworkAccessPoint? accessPoint,
   }) async {
+    ensureServiceAvailable(_available, busName);
     final connection = <String, DBusValue>{
       'id': DBusString(name ?? ssid),
       'uuid': DBusString(_uuidV4()),
@@ -596,6 +602,7 @@ class NetworkService {
     NetworkDevice? device,
     NetworkAccessPoint? accessPoint,
   }) async {
+    ensureServiceAvailable(_available, busName);
     await _manager.callMethod(
       managerInterface,
       'ActivateConnection',
@@ -610,6 +617,7 @@ class NetworkService {
   }
 
   Future<void> deactivateConnection(NetworkConnection connection) async {
+    ensureServiceAvailable(_available, busName);
     final activePath = connection.activeConnectionPath;
     if (activePath == null) return;
     await _manager.callMethod(
@@ -621,6 +629,7 @@ class NetworkService {
   }
 
   Future<void> disconnectDevice(NetworkDevice device) async {
+    ensureServiceAvailable(_available, busName);
     await _remote(device.path).callMethod(
       deviceInterface,
       'Disconnect',
@@ -630,6 +639,7 @@ class NetworkService {
   }
 
   Future<void> forgetConnection(NetworkConnection connection) async {
+    ensureServiceAvailable(_available, busName);
     await _remote(connection.path).callMethod(
       connectionInterface,
       'Delete',
@@ -642,6 +652,7 @@ class NetworkService {
     NetworkConnection connection,
     bool autoconnect,
   ) async {
+    ensureServiceAvailable(_available, busName);
     final object = _remote(connection.path);
     final reply = await object.callMethod(
       connectionInterface,
@@ -669,6 +680,7 @@ class NetworkService {
   }
 
   Future<bool> reloadConnections() async {
+    ensureServiceAvailable(_available, busName);
     final reply = await _settings.callMethod(
       settingsInterface,
       'ReloadConnections',
@@ -682,6 +694,7 @@ class NetworkService {
   }
 
   Future<NetworkConnectivity> checkConnectivity() async {
+    ensureServiceAvailable(_available, busName);
     final reply = await _manager.callMethod(
       managerInterface,
       'CheckConnectivity',
@@ -725,6 +738,8 @@ class NetworkService {
     }
   }
 
+  DBusRemoteObject remoteFor(String path) => _remote(path);
+
   DBusRemoteObject _remote(String path) => DBusRemoteObject(
         _bus.system,
         name: busName,
@@ -734,8 +749,8 @@ class NetworkService {
   Future<void> stop() async {
     if (!_started) return;
     _started = false;
-    _pollTimer?.cancel();
-    _pollTimer = null;
+    await _nameSubscription?.cancel();
+    _nameSubscription = null;
     await _managerProperties?.cancel();
     await _managerSignals?.cancel();
     await _settingsProperties?.cancel();
@@ -746,7 +761,13 @@ class NetworkService {
     _settingsSignals = null;
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    await _snapshotController.close();
+    await _infoController.close();
+    await _devicesController.close();
+    await _connectionsController.close();
+  }
 }
 
 String _uuidV4() {

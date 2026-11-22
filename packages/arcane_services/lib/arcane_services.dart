@@ -10,6 +10,7 @@ export 'src/bluetooth/bluetooth_models.dart';
 export 'src/bluetooth/bluetooth_service.dart';
 export 'src/brightness/brightness_service.dart';
 export 'src/core/arcane_bus.dart';
+export 'src/core/arcane_exceptions.dart';
 export 'src/core/dbus_values.dart';
 export 'src/core/image.dart';
 export 'src/logind/logind_service.dart';

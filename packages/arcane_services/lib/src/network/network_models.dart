@@ -1,3 +1,5 @@
+import 'package:dbus/dbus.dart';
+
 import '../core/dbus_values.dart';
 import 'network_service.dart';
 
@@ -243,6 +245,10 @@ class NetworkAccessPoint {
     required this.security,
   }) : _service = service;
 
+  String get objectPath => path;
+
+  DBusRemoteObject get rawObject => _service.remoteFor(path);
+
   bool get isSecure => security != NetworkSecurity.open;
 
   int get signalPercent => strength.clamp(0, 100);
@@ -318,6 +324,10 @@ class NetworkDevice {
     required this.accessPoints,
   }) : _service = service;
 
+  String get objectPath => path;
+
+  DBusRemoteObject get rawObject => _service.remoteFor(path);
+
   bool get isWifi => type == NetworkDeviceType.wifi;
 
   bool get isEthernet => type == NetworkDeviceType.ethernet;
@@ -391,6 +401,10 @@ class NetworkConnection {
     required this.ipv4Method,
     required this.ipv6Method,
   }) : _service = service;
+
+  String get objectPath => path;
+
+  DBusRemoteObject get rawObject => _service.remoteFor(path);
 
   bool get isActive => state == NetworkConnectionState.activated;
 

@@ -20,6 +20,10 @@ class BluetoothAdapter {
   final BluetoothService _service;
   final String path;
   final DBusRemoteObject _object;
+
+  String get objectPath => path;
+
+  DBusRemoteObject get rawObject => _object;
   final StreamController<BluetoothAdapterInfo> _controller =
       StreamController<BluetoothAdapterInfo>.broadcast();
 

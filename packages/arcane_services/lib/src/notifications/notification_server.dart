@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dbus/dbus.dart';
 
 import '../core/arcane_bus.dart';
+import '../core/arcane_exceptions.dart';
 import '../core/dbus_values.dart';
 import 'notification_models.dart';
 
@@ -283,31 +284,65 @@ class NotificationServer {
   Stream<NotificationActionInvoked> get onActionInvoked =>
       _actionController.stream;
 
+  bool get isAvailable => _started;
+
+  String get objectPath => _notificationsPath.value;
+
+  DBusObject get rawObject => _object;
+
   Future<void> start({bool replaceExisting = false}) async {
     if (_started) return;
     final flags = <DBusRequestNameFlag>{
       DBusRequestNameFlag.doNotQueue,
       if (replaceExisting) DBusRequestNameFlag.replaceExisting,
     };
-    final reply = await client.requestName(
-      _notificationsInterface,
-      flags: flags,
-    );
+    DBusRequestNameReply reply;
+    try {
+      reply = await client.requestName(
+        _notificationsInterface,
+        flags: flags,
+      );
+    } on DBusServiceUnknownException catch (error) {
+      throw ArcaneServiceUnavailableException(
+        _notificationsInterface,
+        cause: error,
+      );
+    } on DBusClosedException catch (error) {
+      throw ArcaneServiceUnavailableException(
+        _notificationsInterface,
+        cause: error,
+      );
+    } on DBusMethodResponseException catch (error) {
+      throw ArcaneServiceConflictException(
+        _notificationsInterface,
+        message: 'Could not acquire the notification bus name: '
+            '${error.errorName}',
+        cause: error,
+      );
+    }
     if (reply == DBusRequestNameReply.exists) {
-      throw StateError(
-        'Another notification server already owns $_notificationsInterface',
+      throw const ArcaneServiceConflictException(
+        _notificationsInterface,
+        message: 'Another notification server already owns '
+            'org.freedesktop.Notifications',
       );
     }
     if (reply == DBusRequestNameReply.inQueue) {
-      throw StateError(
-        'Another notification server owns $_notificationsInterface',
+      throw const ArcaneServiceConflictException(
+        _notificationsInterface,
+        message: 'Another notification server owns '
+            'org.freedesktop.Notifications',
       );
     }
     try {
       await client.registerObject(_object);
-    } catch (_) {
+    } catch (error) {
       await client.releaseName(_notificationsInterface);
-      rethrow;
+      throw ArcaneServiceConflictException(
+        _notificationsInterface,
+        message: 'Could not register the notification object',
+        cause: error,
+      );
     }
     _started = true;
   }
@@ -462,5 +497,11 @@ class NotificationServer {
     await client.releaseName(_notificationsInterface);
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    await _notificationController.close();
+    await _notificationsController.close();
+    await _closedController.close();
+    await _actionController.close();
+  }
 }

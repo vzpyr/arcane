@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dbus/dbus.dart';
 
 import '../core/arcane_bus.dart';
+import '../core/arcane_exceptions.dart';
 import '../core/dbus_values.dart';
 
 class PowerProfile {
@@ -72,13 +73,7 @@ class PowerProfilesState {
 }
 
 class PowerProfilesService {
-  PowerProfilesService({
-    ArcaneBus? bus,
-    Duration pollInterval = const Duration(seconds: 10),
-    bool autoPoll = true,
-  })  : _bus = bus ?? ArcaneBus(),
-        _pollInterval = pollInterval,
-        _autoPoll = autoPoll;
+  PowerProfilesService({ArcaneBus? bus}) : _bus = bus ?? ArcaneBus();
 
   static const busName = 'net.hadess.PowerProfiles';
   static const interfaceName = 'net.hadess.PowerProfiles';
@@ -86,8 +81,6 @@ class PowerProfilesService {
       DBusObjectPath.unchecked('/net/hadess/PowerProfiles');
 
   final ArcaneBus _bus;
-  final Duration _pollInterval;
-  final bool _autoPoll;
   final StreamController<PowerProfilesState> _controller =
       StreamController<PowerProfilesState>.broadcast();
 
@@ -98,9 +91,10 @@ class PowerProfilesService {
   );
 
   StreamSubscription<DBusPropertiesChangedSignal>? _subscription;
-  Timer? _pollTimer;
+  StreamSubscription<bool>? _nameSubscription;
   PowerProfilesState _state = const PowerProfilesState.empty();
   bool _started = false;
+  bool _available = false;
   bool _refreshing = false;
   bool _pendingRefresh = false;
 
@@ -120,19 +114,26 @@ class PowerProfilesService {
 
   Stream<PowerProfilesState> get onChanged => _controller.stream;
 
-  Future<bool> get isAvailable => _bus.hasSystemName(busName);
+  bool get isAvailable => _available;
 
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    _available = await _bus.hasSystemName(busName);
+    _nameSubscription = _bus.watchSystemName(busName, (present) {
+      _available = present;
+      if (present) {
+        _scheduleRefresh();
+      } else {
+        _state = const PowerProfilesState.empty();
+        if (!_controller.isClosed) _controller.add(_state);
+      }
+    });
     _subscription = _object.propertiesChanged.listen(
       (signal) => _scheduleRefresh(),
       onError: (Object error) {},
     );
-    await refresh();
-    if (_autoPoll) {
-      _pollTimer = Timer.periodic(_pollInterval, (_) => _scheduleRefresh());
-    }
+    if (_available) await refresh();
   }
 
   Future<void> refresh() async {
@@ -157,6 +158,7 @@ class PowerProfilesService {
   }
 
   Future<void> setActiveProfile(String profile) async {
+    ensureServiceAvailable(_available, busName);
     await _object.setProperty(
       interfaceName,
       'ActiveProfile',
@@ -170,6 +172,7 @@ class PowerProfilesService {
     required String reason,
     required String applicationId,
   }) async {
+    ensureServiceAvailable(_available, busName);
     final reply = await _object.callMethod(
       interfaceName,
       'HoldProfile',
@@ -183,6 +186,7 @@ class PowerProfilesService {
   }
 
   Future<void> releaseProfile(int id) async {
+    ensureServiceAvailable(_available, busName);
     await _object.callMethod(
       interfaceName,
       'ReleaseProfile',
@@ -215,11 +219,14 @@ class PowerProfilesService {
   Future<void> stop() async {
     if (!_started) return;
     _started = false;
-    _pollTimer?.cancel();
-    _pollTimer = null;
+    await _nameSubscription?.cancel();
+    _nameSubscription = null;
     await _subscription?.cancel();
     _subscription = null;
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    await _controller.close();
+  }
 }

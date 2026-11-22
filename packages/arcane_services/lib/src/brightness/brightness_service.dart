@@ -1,6 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dbus/dbus.dart';
+
+import '../core/arcane_bus.dart';
+import '../core/arcane_exceptions.dart';
+import '../core/dbus_values.dart';
+
 class BacklightDevice {
   final BrightnessService _service;
   final String name;
@@ -21,6 +27,8 @@ class BacklightDevice {
     required this.actualBrightness,
     required this.isKeyboard,
   }) : _service = service;
+
+  String get objectPath => path;
 
   double get percent => maxBrightness == 0 ? 0 : brightness / maxBrightness;
 
@@ -57,16 +65,22 @@ class BrightnessService {
     String backlightRoot = '/sys/class/backlight',
     String ledRoot = '/sys/class/leds',
     Duration pollInterval = const Duration(seconds: 2),
-    bool autoPoll = true,
+    ArcaneBus? bus,
   })  : _backlightRoot = backlightRoot,
         _ledRoot = ledRoot,
         _pollInterval = pollInterval,
-        _autoPoll = autoPoll;
+        _bus = bus ?? ArcaneBus();
+
+  static const logindBusName = 'org.freedesktop.login1';
+  static const _logindPath =
+      DBusObjectPath.unchecked('/org/freedesktop/login1');
+  static const _logindManagerInterface = 'org.freedesktop.login1.Manager';
+  static const _logindSessionInterface = 'org.freedesktop.login1.Session';
 
   final String _backlightRoot;
   final String _ledRoot;
   final Duration _pollInterval;
-  final bool _autoPoll;
+  final ArcaneBus _bus;
   final StreamController<BrightnessState> _controller =
       StreamController<BrightnessState>.broadcast();
 
@@ -84,7 +98,10 @@ class BrightnessService {
 
   BacklightDevice? get primary => _state.primary;
 
-  bool get isAvailable => backlights.isNotEmpty;
+  bool get isAvailable =>
+      backlights.isNotEmpty || keyboardBacklights.isNotEmpty;
+
+  bool get isPolling => _pollTimer != null;
 
   Stream<BrightnessState> get onChanged => _controller.stream;
 
@@ -92,9 +109,16 @@ class BrightnessService {
     if (_started) return;
     _started = true;
     await refresh();
-    if (_autoPoll) {
-      _pollTimer = Timer.periodic(_pollInterval, (_) => _scheduleRefresh());
-    }
+  }
+
+  void startPolling() {
+    if (_pollTimer != null) return;
+    _pollTimer = Timer.periodic(_pollInterval, (_) => _scheduleRefresh());
+  }
+
+  void stopPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
   }
 
   Future<void> refresh() async {
@@ -178,8 +202,57 @@ class BrightnessService {
     int value,
   ) async {
     final clamped = value.clamp(0, device.maxBrightness);
-    await File('${device.path}/brightness').writeAsString('$clamped');
+    if (await _setViaLogind(device, clamped)) {
+      _scheduleRefresh();
+      return;
+    }
+    try {
+      await File('${device.path}/brightness').writeAsString('$clamped');
+    } on FileSystemException catch (error) {
+      throw ArcaneServiceException(
+        'Could not write brightness for ${device.name}',
+        cause: error,
+      );
+    }
     _scheduleRefresh();
+  }
+
+  Future<bool> _setViaLogind(BacklightDevice device, int value) async {
+    if (!await _bus.hasSystemName(logindBusName)) return false;
+    try {
+      final manager = DBusRemoteObject(
+        _bus.system,
+        name: logindBusName,
+        path: _logindPath,
+      );
+      final reply = await manager.callMethod(
+        _logindManagerInterface,
+        'GetSessionByPID',
+        [DBusUint32(pid)],
+        replySignature: DBusSignature('o'),
+      );
+      final sessionPath = objectPathValue(
+        reply.returnValues.isEmpty ? null : reply.returnValues.first,
+      );
+      if (sessionPath == null) return false;
+      final session = DBusRemoteObject(
+        _bus.system,
+        name: logindBusName,
+        path: DBusObjectPath(sessionPath),
+      );
+      await session.callMethod(
+        _logindSessionInterface,
+        'SetBrightness',
+        [
+          DBusString(device.isKeyboard ? 'leds' : 'backlight'),
+          DBusString(device.name),
+          DBusUint32(value),
+        ],
+      );
+      return true;
+    } on DBusMethodResponseException {
+      return false;
+    }
   }
 
   Future<void> setDevicePercent(
@@ -195,7 +268,9 @@ class BrightnessService {
 
   Future<void> setPrimaryPercent(double value) async {
     final device = primary;
-    if (device == null) return;
+    if (device == null) {
+      throw const ArcaneServiceException('No backlight device is available');
+    }
     await setDevicePercent(device, value);
   }
 
@@ -223,9 +298,11 @@ class BrightnessService {
   Future<void> stop() async {
     if (!_started) return;
     _started = false;
-    _pollTimer?.cancel();
-    _pollTimer = null;
+    stopPolling();
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    await _controller.close();
+  }
 }

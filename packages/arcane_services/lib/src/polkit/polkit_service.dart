@@ -4,6 +4,7 @@ import 'dart:io' as io;
 import 'package:dbus/dbus.dart';
 
 import '../core/arcane_bus.dart';
+import '../core/arcane_exceptions.dart';
 import '../core/dbus_values.dart';
 
 class PolkitSubject {
@@ -189,15 +190,25 @@ class PolkitService {
   );
 
   StreamSubscription<DBusSignal>? _subscription;
+  StreamSubscription<bool>? _nameSubscription;
   bool _started = false;
+  bool _available = false;
 
   Stream<void> get onChanged => _changedController.stream;
 
-  Future<bool> get isAvailable => _bus.hasSystemName(busName);
+  bool get isAvailable => _available;
+
+  String get objectPath => _authorityPath.value;
+
+  DBusRemoteObject get rawObject => _authority;
 
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    _available = await _bus.hasSystemName(busName);
+    _nameSubscription = _bus.watchSystemName(busName, (present) {
+      _available = present;
+    });
     _subscription = DBusRemoteObjectSignalStream(
       object: _authority,
       interface: authorityInterface,
@@ -215,6 +226,7 @@ class PolkitService {
     bool allowUserInteraction = false,
     String cancellationId = '',
   }) async {
+    ensureServiceAvailable(_available, busName);
     final reply = await _authority.callMethod(
       authorityInterface,
       'CheckAuthorization',
@@ -243,6 +255,7 @@ class PolkitService {
   }
 
   Future<void> cancelCheckAuthorization(String cancellationId) async {
+    ensureServiceAvailable(_available, busName);
     await _authority.callMethod(
       authorityInterface,
       'CancelCheckAuthorization',
@@ -253,6 +266,7 @@ class PolkitService {
   Future<List<PolkitActionDescription>> enumerateActions({
     String locale = 'en_US.UTF-8',
   }) async {
+    if (!_available) return const [];
     final reply = await _authority.callMethod(
       authorityInterface,
       'EnumerateActions',
@@ -288,6 +302,7 @@ class PolkitService {
     required String locale,
     required String objectPath,
   }) async {
+    ensureServiceAvailable(_available, busName);
     await _authority.callMethod(
       authorityInterface,
       'RegisterAuthenticationAgent',
@@ -303,6 +318,7 @@ class PolkitService {
     required PolkitSubject subject,
     required String objectPath,
   }) async {
+    ensureServiceAvailable(_available, busName);
     await _authority.callMethod(
       authorityInterface,
       'UnregisterAuthenticationAgent',
@@ -314,6 +330,7 @@ class PolkitService {
     required String cookie,
     required PolkitIdentity identity,
   }) async {
+    ensureServiceAvailable(_available, busName);
     await _authority.callMethod(
       authorityInterface,
       'AuthenticationAgentResponse',
@@ -326,6 +343,7 @@ class PolkitService {
     required String cookie,
     required PolkitIdentity identity,
   }) async {
+    ensureServiceAvailable(_available, busName);
     await _authority.callMethod(
       authorityInterface,
       'AuthenticationAgentResponse2',
@@ -338,6 +356,7 @@ class PolkitService {
     required PolkitIdentity identity,
     required PolkitSubject subject,
   }) async {
+    ensureServiceAvailable(_available, busName);
     await _authority.callMethod(
       authorityInterface,
       'AuthenticationAgentResponse3',
@@ -346,19 +365,29 @@ class PolkitService {
   }
 
   Future<Map<String, Object?>> get properties async {
-    return nativeMap(
-      await _authority.getAllProperties(authorityInterface),
-    );
+    if (!_available) return const {};
+    try {
+      return nativeMap(
+        await _authority.getAllProperties(authorityInterface),
+      );
+    } on DBusMethodResponseException {
+      return const {};
+    }
   }
 
   Future<void> stop() async {
     if (!_started) return;
     _started = false;
+    await _nameSubscription?.cancel();
+    _nameSubscription = null;
     await _subscription?.cancel();
     _subscription = null;
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    await _changedController.close();
+  }
 }
 
 DBusDict _stringDict(Map<String, String> values) {

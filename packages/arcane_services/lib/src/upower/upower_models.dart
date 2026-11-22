@@ -1,3 +1,5 @@
+import 'package:dbus/dbus.dart';
+
 import '../core/dbus_values.dart';
 import 'upower_service.dart';
 
@@ -299,6 +301,10 @@ class UPowerDevice {
   const UPowerDevice.internal(this._service, this.info);
 
   String get path => info.path;
+
+  String get objectPath => info.path;
+
+  DBusRemoteObject get rawObject => _service.remoteFor(info.path);
 
   Future<void> refresh() => _service.refresh();
 

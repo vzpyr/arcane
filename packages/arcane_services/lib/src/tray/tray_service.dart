@@ -23,10 +23,13 @@ class SystemTrayService {
   StreamSubscription<TrayRegistration>? _registeredSubscription;
   StreamSubscription<TrayRegistration>? _unregisteredSubscription;
   bool _started = false;
+  bool _available = false;
 
   TrayWatcher? get watcher => _watcher;
 
   bool get isWatcher => _watcher?.isStarted ?? false;
+
+  bool get isAvailable => _available;
 
   List<TrayItem> get items {
     final result = _items.values.toList();
@@ -57,6 +60,7 @@ class SystemTrayService {
       rethrow;
     }
     _watcher = watcher;
+    _available = true;
     _registeredSubscription = watcher.onItemRegistered.listen(
       (registration) => unawaited(_addItem(registration)),
     );
@@ -107,6 +111,7 @@ class SystemTrayService {
   Future<void> stop() async {
     if (!_started) return;
     _started = false;
+    _available = false;
     await _registeredSubscription?.cancel();
     await _unregisteredSubscription?.cancel();
     _registeredSubscription = null;
@@ -120,5 +125,10 @@ class SystemTrayService {
     _watcher = null;
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    await _itemsController.close();
+    await _itemAddedController.close();
+    await _itemRemovedController.close();
+  }
 }

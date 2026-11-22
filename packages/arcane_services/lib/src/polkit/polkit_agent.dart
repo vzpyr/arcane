@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dbus/dbus.dart';
 
 import '../core/arcane_bus.dart';
+import '../core/arcane_exceptions.dart';
 import '../core/dbus_values.dart';
 import 'polkit_service.dart';
 
@@ -56,8 +57,11 @@ class PolkitAgent {
   Stream<PolkitAuthenticationRequest> get onRequest =>
       _requestController.stream;
 
+  bool get isAvailable => _registered;
+
   Future<void> start({PolkitSubject? subject}) async {
     if (_registered) return;
+    await _bus.requireSystemName(PolkitService.busName);
     final resolvedSubject = subject ??
         await PolkitSubject.currentSession() ??
         await PolkitSubject.current();
@@ -68,9 +72,22 @@ class PolkitAgent {
         locale: locale,
         objectPath: objectPath,
       );
-    } catch (_) {
+    } on DBusServiceUnknownException catch (error) {
       await _bus.system.unregisterObject(_object);
-      rethrow;
+      throw ArcaneServiceUnavailableException(
+        PolkitService.busName,
+        interfaceName: PolkitService.authorityInterface,
+        cause: error,
+      );
+    } on DBusMethodResponseException catch (error) {
+      await _bus.system.unregisterObject(_object);
+      throw ArcaneServiceConflictException(
+        PolkitService.busName,
+        interfaceName: PolkitService.agentInterface,
+        message: 'Another polkit authentication agent is already registered '
+            '(${error.errorName})',
+        cause: error,
+      );
     }
     _subject = resolvedSubject;
     _registered = true;

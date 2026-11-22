@@ -85,8 +85,10 @@ class AppearanceService {
   );
 
   StreamSubscription<DBusSignal>? _subscription;
+  StreamSubscription<bool>? _nameSubscription;
   AppearanceState _state = const AppearanceState.empty();
   bool _started = false;
+  bool _available = false;
 
   AppearanceState get state => _state;
 
@@ -102,11 +104,25 @@ class AppearanceService {
 
   Stream<AppearanceState> get onChanged => _controller.stream;
 
-  Future<bool> get isAvailable => _bus.hasSessionName(busName);
+  bool get isAvailable => _available;
+
+  String get objectPath => _objectPath.value;
+
+  DBusRemoteObject get rawObject => _object;
 
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    _available = await _bus.hasSessionName(busName);
+    _nameSubscription = _bus.watchSessionName(busName, (present) {
+      _available = present;
+      if (present) {
+        unawaited(refresh());
+      } else {
+        _state = const AppearanceState.empty();
+        if (!_controller.isClosed) _controller.add(_state);
+      }
+    });
     _subscription = DBusSignalStream(
       _bus.session,
       sender: busName,
@@ -117,7 +133,7 @@ class AppearanceService {
       _handleSettingChanged,
       onError: (Object error) {},
     );
-    await refresh();
+    if (_available) await refresh();
   }
 
   Future<void> refresh() async {
@@ -184,9 +200,14 @@ class AppearanceService {
   Future<void> stop() async {
     if (!_started) return;
     _started = false;
+    await _nameSubscription?.cancel();
+    _nameSubscription = null;
     await _subscription?.cancel();
     _subscription = null;
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    await _controller.close();
+  }
 }

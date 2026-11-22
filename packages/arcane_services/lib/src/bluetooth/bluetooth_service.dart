@@ -34,7 +34,9 @@ class BluetoothService {
       StreamController<BluetoothDevice>.broadcast();
 
   StreamSubscription<DBusSignal>? _managerSubscription;
+  StreamSubscription<bool>? _nameSubscription;
   bool _started = false;
+  bool _available = false;
 
   DBusClient get client => _bus.system;
 
@@ -74,13 +76,35 @@ class BluetoothService {
   Stream<BluetoothDevice> get onDeviceRemoved =>
       _deviceRemovedController.stream;
 
-  Future<bool> get isAvailable => _bus.hasSystemName(busName);
+  bool get isAvailable => _available;
 
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    _available = await _bus.hasSystemName(busName);
+    _nameSubscription = _bus.watchSystemName(busName, (present) {
+      _available = present;
+      if (present) {
+        unawaited(refresh());
+      } else {
+        unawaited(_clear());
+      }
+    });
     _managerSubscription = _manager.signals.listen(_handleManagerSignal);
-    await refresh();
+    if (_available) await refresh();
+  }
+
+  Future<void> _clear() async {
+    for (final adapter in _adapters.values.toList()) {
+      await adapter.dispose();
+    }
+    for (final device in _devices.values.toList()) {
+      await device.dispose();
+    }
+    _adapters.clear();
+    _devices.clear();
+    emitAdapters();
+    emitDevices();
   }
 
   Future<void> refresh() async {
@@ -231,19 +255,20 @@ class BluetoothService {
   Future<void> stop() async {
     if (!_started) return;
     _started = false;
+    await _nameSubscription?.cancel();
+    _nameSubscription = null;
     await _managerSubscription?.cancel();
     _managerSubscription = null;
-    for (final adapter in _adapters.values.toList()) {
-      await adapter.dispose();
-    }
-    for (final device in _devices.values.toList()) {
-      await device.dispose();
-    }
-    _adapters.clear();
-    _devices.clear();
-    emitAdapters();
-    emitDevices();
+    await _clear();
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    await _adaptersController.close();
+    await _devicesController.close();
+    await _adapterAddedController.close();
+    await _adapterRemovedController.close();
+    await _deviceAddedController.close();
+    await _deviceRemovedController.close();
+  }
 }

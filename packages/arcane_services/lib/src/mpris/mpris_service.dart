@@ -21,6 +21,7 @@ class MprisService {
 
   StreamSubscription<DBusNameOwnerChangedEvent>? _nameSubscription;
   bool _started = false;
+  bool _available = false;
 
   DBusClient get client => _bus.session;
 
@@ -35,6 +36,8 @@ class MprisService {
   Stream<MprisPlayer> get onPlayerAdded => _playerAddedController.stream;
 
   Stream<MprisPlayer> get onPlayerRemoved => _playerRemovedController.stream;
+
+  bool get isAvailable => _available;
 
   Future<void> start() async {
     if (_started) return;
@@ -51,7 +54,14 @@ class MprisService {
   }
 
   Future<void> refresh() async {
-    final names = await client.listNames();
+    List<String> names;
+    try {
+      names = await client.listNames();
+      _available = true;
+    } catch (_) {
+      _available = false;
+      return;
+    }
     final mprisNames =
         names.where((name) => name.startsWith(namePrefix)).toSet();
     for (final name in mprisNames) {
@@ -112,5 +122,10 @@ class MprisService {
     _emitPlayers();
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    await _playersController.close();
+    await _playerAddedController.close();
+    await _playerRemovedController.close();
+  }
 }

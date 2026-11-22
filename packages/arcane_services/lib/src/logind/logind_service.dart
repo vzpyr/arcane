@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:dbus/dbus.dart';
 
 import '../core/arcane_bus.dart';
+import '../core/arcane_exceptions.dart';
 import '../core/dbus_values.dart';
 
 enum LogindCapability {
@@ -31,6 +32,8 @@ class LogindSession {
   final String user;
   final String seat;
   final String path;
+
+  String get objectPath => path;
 
   const LogindSession({
     required this.id,
@@ -184,6 +187,8 @@ class LogindSeatInfo {
   final bool idleHint;
   final DateTime? idleSinceHint;
 
+  String get objectPath => path;
+
   const LogindSeatInfo({
     required this.path,
     required this.id,
@@ -225,6 +230,8 @@ class LogindSessionInfo {
   final DateTime? idleSinceHint;
   final bool lockedHint;
   final DateTime? timestamp;
+
+  String get objectPath => path;
 
   const LogindSessionInfo({
     required this.path,
@@ -277,17 +284,27 @@ class LogindService {
   );
 
   StreamSubscription<DBusSignal>? _subscription;
+  StreamSubscription<bool>? _nameSubscription;
   bool _started = false;
+  bool _available = false;
 
   Stream<bool> get onPrepareForSleep => _prepareForSleepController.stream;
 
   Stream<bool> get onPrepareForShutdown => _prepareForShutdownController.stream;
 
-  Future<bool> get isAvailable => _bus.hasSystemName(busName);
+  bool get isAvailable => _available;
+
+  String get objectPath => _objectPath.value;
+
+  DBusRemoteObject get rawObject => _manager;
 
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    _available = await _bus.hasSystemName(busName);
+    _nameSubscription = _bus.watchSystemName(busName, (present) {
+      _available = present;
+    });
     _subscription = DBusSignalStream(
       _bus.system,
       sender: busName,
@@ -324,15 +341,21 @@ class LogindService {
       _capability('CanSuspendThenHibernate');
 
   Future<LogindCapability> _capability(String method) async {
-    final reply = await _manager.callMethod(
-      interfaceName,
-      method,
-      const [],
-      replySignature: DBusSignature('s'),
-    );
-    return logindCapabilityFromString(
-      reply.returnValues.isEmpty ? null : stringValue(reply.returnValues.first),
-    );
+    try {
+      final reply = await _manager.callMethod(
+        interfaceName,
+        method,
+        const [],
+        replySignature: DBusSignature('s'),
+      );
+      return logindCapabilityFromString(
+        reply.returnValues.isEmpty
+            ? null
+            : stringValue(reply.returnValues.first),
+      );
+    } on DBusMethodResponseException {
+      return LogindCapability.unknown;
+    }
   }
 
   Future<void> powerOff({bool interactive = true}) =>
@@ -372,18 +395,23 @@ class LogindService {
       _call('SetWallMessage', [DBusString(message), DBusBoolean(enable)]);
 
   Future<List<LogindSession>> listSessions() async {
-    final reply = await _manager.callMethod(
-      interfaceName,
-      'ListSessions',
-      const [],
-      replySignature: DBusSignature('a(susso)'),
-    );
-    final values = reply.returnValues.isEmpty ? null : reply.returnValues.first;
-    if (values is! DBusArray) return const [];
-    return values.children
-        .whereType<DBusStruct>()
-        .map(LogindSession._fromStruct)
-        .toList();
+    try {
+      final reply = await _manager.callMethod(
+        interfaceName,
+        'ListSessions',
+        const [],
+        replySignature: DBusSignature('a(susso)'),
+      );
+      final values =
+          reply.returnValues.isEmpty ? null : reply.returnValues.first;
+      if (values is! DBusArray) return const [];
+      return values.children
+          .whereType<DBusStruct>()
+          .map(LogindSession._fromStruct)
+          .toList();
+    } on DBusMethodResponseException {
+      return const [];
+    }
   }
 
   Future<LogindInhibitor> inhibit({
@@ -392,6 +420,7 @@ class LogindService {
     required String why,
     LogindInhibitMode mode = LogindInhibitMode.block,
   }) async {
+    ensureServiceAvailable(_available, busName);
     final reply = await _manager.callMethod(
       interfaceName,
       'Inhibit',
@@ -417,18 +446,23 @@ class LogindService {
   }
 
   Future<List<LogindInhibitorInfo>> listInhibitors() async {
-    final reply = await _manager.callMethod(
-      interfaceName,
-      'ListInhibitors',
-      const [],
-      replySignature: DBusSignature('a(ssssuu)'),
-    );
-    final value = reply.returnValues.isEmpty ? null : reply.returnValues.first;
-    if (value is! DBusArray) return const [];
-    return value.children
-        .whereType<DBusStruct>()
-        .map(LogindInhibitorInfo._fromStruct)
-        .toList();
+    try {
+      final reply = await _manager.callMethod(
+        interfaceName,
+        'ListInhibitors',
+        const [],
+        replySignature: DBusSignature('a(ssssuu)'),
+      );
+      final value =
+          reply.returnValues.isEmpty ? null : reply.returnValues.first;
+      if (value is! DBusArray) return const [];
+      return value.children
+          .whereType<DBusStruct>()
+          .map(LogindInhibitorInfo._fromStruct)
+          .toList();
+    } on DBusMethodResponseException {
+      return const [];
+    }
   }
 
   Future<String?> blockInhibited() => _stringProperty('BlockInhibited');
@@ -440,12 +474,17 @@ class LogindService {
   Future<int> nCurrentInhibitors() => _intProperty('NCurrentInhibitors');
 
   Future<List<LogindSeatInfo>> seats() async {
-    final reply = await _manager.callMethod(
-      interfaceName,
-      'ListSeats',
-      const [],
-      replySignature: DBusSignature('a(so)'),
-    );
+    DBusMethodSuccessResponse reply;
+    try {
+      reply = await _manager.callMethod(
+        interfaceName,
+        'ListSeats',
+        const [],
+        replySignature: DBusSignature('a(so)'),
+      );
+    } on DBusMethodResponseException {
+      return const [];
+    }
     final value = reply.returnValues.isEmpty ? null : reply.returnValues.first;
     if (value is! DBusArray) return const [];
     final result = <LogindSeatInfo>[];
@@ -573,13 +612,21 @@ class LogindService {
   }
 
   Future<String?> _stringProperty(String name) async {
-    final properties = await _manager.getAllProperties(interfaceName);
-    return stringValue(properties[name]);
+    try {
+      final properties = await _manager.getAllProperties(interfaceName);
+      return stringValue(properties[name]);
+    } on DBusMethodResponseException {
+      return null;
+    }
   }
 
   Future<int> _intProperty(String name) async {
-    final properties = await _manager.getAllProperties(interfaceName);
-    return intValue(properties[name]) ?? 0;
+    try {
+      final properties = await _manager.getAllProperties(interfaceName);
+      return intValue(properties[name]) ?? 0;
+    } on DBusMethodResponseException {
+      return 0;
+    }
   }
 
   Future<void> _call(
@@ -592,11 +639,17 @@ class LogindService {
   Future<void> stop() async {
     if (!_started) return;
     _started = false;
+    await _nameSubscription?.cancel();
+    _nameSubscription = null;
     await _subscription?.cancel();
     _subscription = null;
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    await _prepareForSleepController.close();
+    await _prepareForShutdownController.close();
+  }
 }
 
 DateTime? _microseconds(int? value) {

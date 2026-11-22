@@ -30,6 +30,7 @@ class MprisPlayer {
   static const playlistsInterface = 'org.mpris.MediaPlayer2.Playlists';
 
   final String busName;
+  static const objectPath = '/org/mpris/MediaPlayer2';
   final DBusRemoteObject _root;
   final DBusRemoteObject _player;
   final DBusRemoteObject _trackList;
@@ -50,6 +51,8 @@ class MprisPlayer {
   bool _disposed = false;
 
   MprisPlayerState get state => _state;
+
+  DBusRemoteObject get rawObject => _player;
 
   Stream<MprisPlayerState> get onChanged => _stateController.stream;
 

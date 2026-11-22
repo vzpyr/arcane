@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dbus/dbus.dart';
 
 import '../core/arcane_bus.dart';
+import '../core/arcane_exceptions.dart';
 import 'tray_models.dart';
 
 const _watcherName = 'org.kde.StatusNotifierWatcher';
@@ -212,22 +213,45 @@ class TrayWatcher {
     bool becomeHost = true,
   }) async {
     if (_started) return;
-    final reply = await _bus.session.requestName(
-      busName,
-      flags: {
-        DBusRequestNameFlag.doNotQueue,
-        if (replaceExisting) DBusRequestNameFlag.replaceExisting,
-      },
-    );
+    DBusRequestNameReply reply;
+    try {
+      reply = await _bus.session.requestName(
+        busName,
+        flags: {
+          DBusRequestNameFlag.doNotQueue,
+          if (replaceExisting) DBusRequestNameFlag.replaceExisting,
+        },
+      );
+    } on DBusClosedException catch (error) {
+      throw ArcaneServiceUnavailableException(busName, cause: error);
+    } on DBusMethodResponseException catch (error) {
+      throw ArcaneServiceConflictException(
+        busName,
+        interfaceName: interfaceName,
+        message: 'Could not acquire the StatusNotifierWatcher name '
+            '(${error.errorName})',
+        cause: error,
+      );
+    }
     if (reply == DBusRequestNameReply.exists ||
         reply == DBusRequestNameReply.inQueue) {
-      throw StateError('Another status notifier watcher is already running');
+      throw const ArcaneServiceConflictException(
+        busName,
+        interfaceName: interfaceName,
+        message: 'Another StatusNotifierWatcher is already running on the '
+            'session bus',
+      );
     }
     try {
       await _bus.session.registerObject(_object);
-    } catch (_) {
+    } catch (error) {
       await _bus.session.releaseName(busName);
-      rethrow;
+      throw ArcaneServiceConflictException(
+        busName,
+        interfaceName: interfaceName,
+        message: 'Could not register the StatusNotifierWatcher object',
+        cause: error,
+      );
     }
     _started = true;
     _nameSubscription = _bus.session.nameOwnerChanged.listen((event) {

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:dbus/dbus.dart';
 
 import '../core/arcane_bus.dart';
+import '../core/arcane_exceptions.dart';
 import '../core/dbus_values.dart';
 
 enum AccountsUserType { standard, administrator, unknown }
@@ -95,6 +96,10 @@ class AccountsUser {
     name: AccountsService.busName,
     path: DBusObjectPath(path),
   );
+
+  String get objectPath => path;
+
+  DBusRemoteObject get rawObject => _object;
 
   bool get isAdministrator => accountType == AccountsUserType.administrator;
 
@@ -243,6 +248,7 @@ class AccountsUser {
       _set('SetUserExpirationPolicy', [DBusInt64(days)]);
 
   Future<void> _set(String method, List<DBusValue> values) async {
+    await _bus.requireSystemName(AccountsService.busName);
     await _object.callMethod(interfaceName, method, values);
   }
 }
@@ -272,8 +278,10 @@ class AccountsService {
 
   StreamSubscription<DBusSignal>? _subscription;
   StreamSubscription<DBusSignal>? _changedSubscription;
+  StreamSubscription<bool>? _nameSubscription;
   List<AccountsUser> _users = const [];
   bool _started = false;
+  bool _available = false;
 
   List<AccountsUser> get users => _users;
 
@@ -283,11 +291,21 @@ class AccountsService {
 
   Stream<AccountsUser> get onUserRemoved => _userRemovedController.stream;
 
-  Future<bool> get isAvailable => _bus.hasSystemName(busName);
+  bool get isAvailable => _available;
 
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    _available = await _bus.hasSystemName(busName);
+    _nameSubscription = _bus.watchSystemName(busName, (present) {
+      _available = present;
+      if (present) {
+        unawaited(refresh());
+      } else {
+        _users = const [];
+        if (!_usersController.isClosed) _usersController.add(_users);
+      }
+    });
     _subscription = DBusSignalStream(
       _bus.system,
       sender: busName,
@@ -301,7 +319,7 @@ class AccountsService {
       interface: userInterfaceName,
       name: 'Changed',
     ).listen(_handleUserChanged, onError: (Object error) {});
-    await refresh();
+    if (_available) await refresh();
   }
 
   Future<void> refresh() async {
@@ -357,6 +375,7 @@ class AccountsService {
   }
 
   Future<String> cacheUser(String name) async {
+    ensureServiceAvailable(_available, busName);
     final reply = await _manager.callMethod(
       interfaceName,
       'CacheUser',
@@ -369,8 +388,14 @@ class AccountsService {
         '';
   }
 
-  Future<void> uncacheUser(String name) =>
-      _manager.callMethod(interfaceName, 'UncacheUser', [DBusString(name)]);
+  Future<void> uncacheUser(String name) async {
+    ensureServiceAvailable(_available, busName);
+    await _manager.callMethod(
+      interfaceName,
+      'UncacheUser',
+      [DBusString(name)],
+    );
+  }
 
   Future<List<String>> getUsersLanguages() async {
     final reply = await _manager.callMethod(
@@ -470,13 +495,20 @@ class AccountsService {
   Future<void> stop() async {
     if (!_started) return;
     _started = false;
+    await _nameSubscription?.cancel();
+    _nameSubscription = null;
     await _subscription?.cancel();
     _subscription = null;
     await _changedSubscription?.cancel();
     _changedSubscription = null;
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    await _usersController.close();
+    await _userAddedController.close();
+    await _userRemovedController.close();
+  }
 }
 
 DateTime? _dateFromSeconds(int? seconds) {

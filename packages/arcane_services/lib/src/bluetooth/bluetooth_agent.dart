@@ -1,6 +1,7 @@
 import 'package:dbus/dbus.dart';
 
 import '../core/arcane_bus.dart';
+import '../core/arcane_exceptions.dart';
 import 'bluetooth_models.dart';
 
 typedef BluetoothPinCodeRequest = Future<String?> Function(String devicePath);
@@ -74,6 +75,7 @@ class BluetoothAgent {
 
   Future<void> start({bool requestDefault = true}) async {
     if (_registered) return;
+    await _bus.requireSystemName(busName);
     _object.agent = this;
     await _bus.system.registerObject(_object);
     try {
@@ -92,9 +94,22 @@ class BluetoothAgent {
           [_agentObjectPath],
         );
       }
-    } catch (_) {
+    } on DBusServiceUnknownException catch (error) {
       await _bus.system.unregisterObject(_object);
-      rethrow;
+      throw ArcaneServiceUnavailableException(
+        busName,
+        interfaceName: agentManagerInterface,
+        cause: error,
+      );
+    } on DBusMethodResponseException catch (error) {
+      await _bus.system.unregisterObject(_object);
+      throw ArcaneServiceConflictException(
+        busName,
+        interfaceName: agentManagerInterface,
+        message:
+            'Bluetooth agent registration was rejected: ${error.errorName}',
+        cause: error,
+      );
     }
     _registered = true;
   }

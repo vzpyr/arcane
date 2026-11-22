@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dbus/dbus.dart';
 
 import '../core/arcane_bus.dart';
+import '../core/arcane_exceptions.dart';
 import '../core/dbus_values.dart';
 import 'notification_models.dart';
 
@@ -22,12 +23,32 @@ class NotificationClient {
 
   StreamSubscription<DBusSignal>? _actionSubscription;
   StreamSubscription<DBusSignal>? _closedSubscription;
+  StreamSubscription<bool>? _nameSubscription;
+  bool _available = false;
+  bool _started = false;
 
   DBusRemoteObject get _object => DBusRemoteObject(
         _bus.session,
         name: interfaceName,
         path: _objectPath,
       );
+
+  bool get isAvailable => _available;
+
+  Future<void> start() async {
+    if (_started) return;
+    _started = true;
+    _available = await _bus.hasSessionName(interfaceName);
+    _nameSubscription = _bus.watchSessionName(interfaceName, (present) {
+      _available = present;
+    });
+  }
+
+  Future<void> _ensure() async {
+    if (_available) return;
+    _available = await _bus.hasSessionName(interfaceName);
+    ensureServiceAvailable(_available, interfaceName);
+  }
 
   Stream<NotificationActionInvoked> get onActionInvoked {
     _actionSubscription ??= DBusRemoteObjectSignalStream(
@@ -66,6 +87,7 @@ class NotificationClient {
   }
 
   Future<List<String>> getCapabilities() async {
+    await _ensure();
     final result = await _object.callMethod(
       interfaceName,
       'GetCapabilities',
@@ -77,6 +99,7 @@ class NotificationClient {
   }
 
   Future<NotificationServerInfo> getServerInformation() async {
+    await _ensure();
     final result = await _object.callMethod(
       interfaceName,
       'GetServerInformation',
@@ -112,6 +135,7 @@ class NotificationClient {
     Duration? expireTimeout,
     int replacesId = 0,
   }) async {
+    await _ensure();
     final hintValues = <String, DBusValue>{};
     if (urgency != null) {
       hintValues['urgency'] = DBusByte(notificationUrgencyToValue(urgency));
@@ -157,6 +181,7 @@ class NotificationClient {
   }
 
   Future<void> close(int id) async {
+    await _ensure();
     await _object.callMethod(
       interfaceName,
       'CloseNotification',
@@ -165,6 +190,7 @@ class NotificationClient {
   }
 
   Future<void> dispose() async {
+    await _nameSubscription?.cancel();
     await _actionSubscription?.cancel();
     await _closedSubscription?.cancel();
     await _actionController.close();

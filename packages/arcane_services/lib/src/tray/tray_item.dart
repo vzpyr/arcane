@@ -24,6 +24,10 @@ class TrayItem {
   final String busName;
   final String path;
   final DBusRemoteObject _object;
+
+  String get objectPath => path;
+
+  DBusRemoteObject get rawObject => _object;
   final StreamController<TrayItemInfo> _controller =
       StreamController<TrayItemInfo>.broadcast();
   final List<StreamSubscription<DBusSignal>> _subscriptions = [];
@@ -159,6 +163,10 @@ class TrayMenu {
   final String busName;
   final String path;
   final DBusRemoteObject _object;
+
+  String get objectPath => path;
+
+  DBusRemoteObject get rawObject => _object;
   final StreamController<TrayMenuEntry?> _controller =
       StreamController<TrayMenuEntry?>.broadcast();
   final StreamController<int> _layoutUpdatedController =

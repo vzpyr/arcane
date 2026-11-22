@@ -50,7 +50,15 @@ class SystemMonitor {
   }
 
   Future<CpuUsage> _readCpu() async {
-    final lines = await File('/proc/stat').readAsLines();
+    List<String> lines;
+    try {
+      lines = await File('/proc/stat').readAsLines();
+    } on FileSystemException {
+      return CpuUsage(
+        overall: (const CpuUsage.zero()).overall,
+        cores: const [],
+      );
+    }
     CpuCoreUsage? overall;
     final cores = <CpuCoreUsage>[];
     for (final line in lines) {
@@ -77,7 +85,36 @@ class SystemMonitor {
 
   Future<MemoryStats> memory() async {
     final raw = <String, int>{};
-    final lines = await File('/proc/meminfo').readAsLines();
+    List<String> lines;
+    try {
+      lines = await File('/proc/meminfo').readAsLines();
+    } on FileSystemException {
+      return const MemoryStats(
+        total: 0,
+        free: 0,
+        available: 0,
+        buffers: 0,
+        cached: 0,
+        swapTotal: 0,
+        swapFree: 0,
+        active: 0,
+        inactive: 0,
+        dirty: 0,
+        writeback: 0,
+        shmem: 0,
+        slab: 0,
+        sReclaimable: 0,
+        sUnreclaim: 0,
+        pageTables: 0,
+        kernelStack: 0,
+        committedAs: 0,
+        commitLimit: 0,
+        hugePagesTotal: 0,
+        hugePagesFree: 0,
+        hugePagesSize: 0,
+        raw: {},
+      );
+    }
     for (final line in lines) {
       final separator = line.indexOf(':');
       if (separator < 0) continue;
@@ -117,7 +154,19 @@ class SystemMonitor {
   }
 
   Future<LoadAverage> loadAverage() async {
-    final text = await File('/proc/loadavg').readAsString();
+    String text;
+    try {
+      text = await File('/proc/loadavg').readAsString();
+    } on FileSystemException {
+      return const LoadAverage(
+        one: 0,
+        five: 0,
+        fifteen: 0,
+        running: 0,
+        total: 0,
+        lastPid: 0,
+      );
+    }
     final parts = text.trim().split(RegExp(r'\s+'));
     final processes = parts.length > 3 ? parts[3].split('/') : const <String>[];
     return LoadAverage(
@@ -131,7 +180,12 @@ class SystemMonitor {
   }
 
   Future<Uptime> uptime() async {
-    final text = await File('/proc/uptime').readAsString();
+    String text;
+    try {
+      text = await File('/proc/uptime').readAsString();
+    } on FileSystemException {
+      return const Uptime(uptime: Duration.zero, idle: Duration.zero);
+    }
     final parts = text.trim().split(RegExp(r'\s+'));
     final seconds = double.tryParse(parts.isNotEmpty ? parts[0] : '') ?? 0;
     final idle = double.tryParse(parts.length > 1 ? parts[1] : '') ?? 0;
@@ -201,7 +255,12 @@ class SystemMonitor {
 
   Future<NetworkStats> network() async {
     final timestamp = DateTime.now();
-    final lines = await File('/proc/net/dev').readAsLines();
+    List<String> lines;
+    try {
+      lines = await File('/proc/net/dev').readAsLines();
+    } on FileSystemException {
+      return NetworkStats(interfaces: const [], timestamp: timestamp);
+    }
     final current = <NetworkInterfaceStats>[];
     for (final line in lines.skip(2)) {
       final separator = line.indexOf(':');
@@ -332,37 +391,40 @@ class SystemMonitor {
   }
 
   Future<List<FileSystemUsage>> fileSystems() async {
+    List<String> lines;
     try {
-      final result = await Process.run(
-        'df',
-        [
-          '-B1',
-          '--output=source,fstype,size,used,avail,pcent,target',
-        ],
-      );
-      if (result.exitCode != 0) return const [];
-      final output = result.stdout is String ? result.stdout as String : '';
-      final lines = output.trim().split('\n');
-      final usages = <FileSystemUsage>[];
-      for (final line in lines.skip(1)) {
-        final parts = line.trim().split(RegExp(r'\s+'));
-        if (parts.length < 7) continue;
-        usages.add(
-          FileSystemUsage(
-            source: parts[0],
-            fsType: parts[1],
-            sizeBytes: int.tryParse(parts[2]) ?? 0,
-            usedBytes: int.tryParse(parts[3]) ?? 0,
-            availableBytes: int.tryParse(parts[4]) ?? 0,
-            usePercent: int.tryParse(parts[5].replaceAll('%', '')) ?? 0,
-            mountPoint: parts.sublist(6).join(' '),
-          ),
-        );
-      }
-      return List.unmodifiable(usages);
-    } catch (_) {
+      lines = await File('/proc/self/mounts').readAsLines();
+    } on FileSystemException {
       return const [];
     }
+    final usages = <FileSystemUsage>[];
+    final seen = <String>{};
+    for (final line in lines) {
+      final parts = line.split(' ');
+      if (parts.length < 4) continue;
+      final target = _unescapeMount(parts[1]);
+      if (!seen.add(target)) continue;
+      usages.add(
+        FileSystemUsage(
+          source: _unescapeMount(parts[0]),
+          fsType: parts[2],
+          sizeBytes: 0,
+          usedBytes: 0,
+          availableBytes: 0,
+          usePercent: 0,
+          mountPoint: target,
+        ),
+      );
+    }
+    return List.unmodifiable(usages);
+  }
+
+  String _unescapeMount(String value) {
+    return value
+        .replaceAll(r'\040', ' ')
+        .replaceAll(r'\011', '\t')
+        .replaceAll(r'\012', '\n')
+        .replaceAll(r'\134', r'\');
   }
 
   Future<int?> _readInt(String path) async {
@@ -378,5 +440,9 @@ class SystemMonitor {
     }
   }
 
-  Future<void> dispose() async {}
+  Future<void> dispose() async {
+    _lastCpu = null;
+    _lastNetwork = null;
+    _lastNetworkTimestamp = null;
+  }
 }

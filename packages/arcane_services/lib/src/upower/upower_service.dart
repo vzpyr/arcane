@@ -3,17 +3,12 @@ import 'dart:async';
 import 'package:dbus/dbus.dart';
 
 import '../core/arcane_bus.dart';
+import '../core/arcane_exceptions.dart';
 import '../core/dbus_values.dart';
 import 'upower_models.dart';
 
 class UPowerService {
-  UPowerService({
-    ArcaneBus? bus,
-    Duration pollInterval = const Duration(seconds: 5),
-    bool autoPoll = true,
-  })  : _bus = bus ?? ArcaneBus(),
-        _pollInterval = pollInterval,
-        _autoPoll = autoPoll;
+  UPowerService({ArcaneBus? bus}) : _bus = bus ?? ArcaneBus();
 
   static const busName = 'org.freedesktop.UPower';
   static const interfaceName = 'org.freedesktop.UPower';
@@ -22,8 +17,6 @@ class UPowerService {
       DBusObjectPath.unchecked('/org/freedesktop/UPower');
 
   final ArcaneBus _bus;
-  final Duration _pollInterval;
-  final bool _autoPoll;
   final StreamController<UPowerSnapshot> _snapshotController =
       StreamController<UPowerSnapshot>.broadcast();
   final StreamController<List<UPowerDevice>> _devicesController =
@@ -43,9 +36,10 @@ class UPowerService {
 
   StreamSubscription<DBusPropertiesChangedSignal>? _propertiesSubscription;
   StreamSubscription<DBusSignal>? _signalsSubscription;
-  Timer? _pollTimer;
+  StreamSubscription<bool>? _nameSubscription;
   UPowerSnapshot _snapshot = const UPowerSnapshot.empty();
   bool _started = false;
+  bool _available = false;
   bool _refreshing = false;
   bool _pendingRefresh = false;
 
@@ -80,11 +74,21 @@ class UPowerService {
 
   Stream<UPowerDevice> get onDeviceRemoved => _deviceRemovedController.stream;
 
-  Future<bool> get isAvailable => _bus.hasSystemName(busName);
+  bool get isAvailable => _available;
 
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    _available = await _bus.hasSystemName(busName);
+    _nameSubscription = _bus.watchSystemName(busName, (present) {
+      _available = present;
+      if (present) {
+        _scheduleRefresh();
+      } else {
+        _snapshot = const UPowerSnapshot.empty();
+        _emit();
+      }
+    });
     _propertiesSubscription = _manager.propertiesChanged.listen(
       (signal) => _scheduleRefresh(),
       onError: (Object error) {},
@@ -102,10 +106,7 @@ class UPowerService {
       },
       onError: (Object error) {},
     );
-    await refresh();
-    if (_autoPoll) {
-      _pollTimer = Timer.periodic(_pollInterval, (_) => _scheduleRefresh());
-    }
+    if (_available) await refresh();
   }
 
   Future<void> refresh() async {
@@ -217,6 +218,7 @@ class UPowerService {
     int timespan = 0,
     int resolution = 0,
   }) async {
+    ensureServiceAvailable(_available, busName);
     final reply = await _remote(path).callMethod(
       deviceInterfaceName,
       'GetHistory',
@@ -239,6 +241,7 @@ class UPowerService {
     String path,
     String type,
   ) async {
+    ensureServiceAvailable(_available, busName);
     final reply = await _remote(path).callMethod(
       deviceInterfaceName,
       'GetStatistics',
@@ -257,6 +260,7 @@ class UPowerService {
   }
 
   Future<void> enableChargeThreshold(String path, bool enabled) async {
+    ensureServiceAvailable(_available, busName);
     await _remote(path).callMethod(
       deviceInterfaceName,
       'EnableChargeThreshold',
@@ -312,6 +316,8 @@ class UPowerService {
     }
   }
 
+  DBusRemoteObject remoteFor(String path) => _remote(path);
+
   DBusRemoteObject _remote(String path) => DBusRemoteObject(
         _bus.system,
         name: busName,
@@ -321,13 +327,20 @@ class UPowerService {
   Future<void> stop() async {
     if (!_started) return;
     _started = false;
-    _pollTimer?.cancel();
-    _pollTimer = null;
+    await _nameSubscription?.cancel();
+    _nameSubscription = null;
     await _propertiesSubscription?.cancel();
     await _signalsSubscription?.cancel();
     _propertiesSubscription = null;
     _signalsSubscription = null;
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    await _snapshotController.close();
+    await _devicesController.close();
+    await _displayDeviceController.close();
+    await _deviceAddedController.close();
+    await _deviceRemovedController.close();
+  }
 }

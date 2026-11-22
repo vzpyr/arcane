@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../core/arcane_exceptions.dart';
+
 class PipewireNode {
   const PipewireNode({
     required this.id,
@@ -36,6 +38,8 @@ class PipewireNode {
   final bool isDefault;
   final String mediaRole;
   final bool capturesSink;
+
+  String get objectPath => '$id';
 
   bool get isRunning => state == 'running';
 
@@ -146,26 +150,23 @@ class PipewireService {
   PipewireService({
     String pwDump = 'pw-dump',
     String wpctl = 'wpctl',
-    Duration pollInterval = const Duration(seconds: 2),
-    bool autoPoll = true,
   })  : _pwDump = pwDump,
-        _wpctl = wpctl,
-        _pollInterval = pollInterval,
-        _autoPoll = autoPoll;
+        _wpctl = wpctl;
 
   final String _pwDump;
   final String _wpctl;
-  final Duration _pollInterval;
-  final bool _autoPoll;
   final StreamController<PipewireState> _controller =
       StreamController<PipewireState>.broadcast();
+  final Map<int, Map<dynamic, dynamic>> _objects = {};
 
   PipewireState _state = const PipewireState.empty();
-  Timer? _timer;
+  Process? _monitor;
+  StreamSubscription<String>? _stdoutSubscription;
+  StreamSubscription<String>? _stderrSubscription;
+  final StringBuffer _buffer = StringBuffer();
   bool _started = false;
-  bool _refreshing = false;
-  bool _pendingRefresh = false;
   bool _available = false;
+  bool _parsing = false;
 
   PipewireState get state => _state;
 
@@ -202,38 +203,33 @@ class PipewireService {
   Future<void> start() async {
     if (_started) return;
     _started = true;
-    await refresh();
-    if (_autoPoll) {
-      _timer = Timer.periodic(_pollInterval, (_) => _scheduleRefresh());
+    try {
+      final process = await Process.start(_pwDump, const ['--monitor']);
+      _monitor = process;
+      _available = true;
+      _stdoutSubscription = process.stdout
+          .transform(utf8.decoder)
+          .listen(_consume, onError: (Object error) {});
+      _stderrSubscription = process.stderr
+          .transform(utf8.decoder)
+          .listen((line) {}, onError: (Object error) {});
+      unawaited(
+        process.exitCode.then((code) {
+          if (!identical(_monitor, process)) return;
+          _monitor = null;
+          _available = false;
+          _state = const PipewireState.empty();
+          if (!_controller.isClosed) _controller.add(_state);
+        }),
+      );
+    } on ProcessException {
+      _available = false;
+      _state = const PipewireState.empty();
+      if (!_controller.isClosed) _controller.add(_state);
     }
   }
 
   Future<void> refresh() async {
-    if (_refreshing) {
-      _pendingRefresh = true;
-      return;
-    }
-    _refreshing = true;
-    try {
-      final output = await _run(_pwDump, const []);
-      final decoded = jsonDecode(output);
-      if (decoded is! List) {
-        _available = false;
-        _state = const PipewireState.empty();
-      } else {
-        _state = _parse(decoded);
-        _available = true;
-      }
-    } catch (_) {
-      _available = false;
-      _state = const PipewireState.empty();
-    } finally {
-      _refreshing = false;
-      if (_pendingRefresh) {
-        _pendingRefresh = false;
-        _scheduleRefresh();
-      }
-    }
     if (!_controller.isClosed) _controller.add(_state);
   }
 
@@ -241,25 +237,25 @@ class PipewireService {
       setVolumeById(node.id, level);
 
   Future<void> setVolumeById(int id, double level) async {
+    _requireAvailable();
     final clamped = level.clamp(0.0, 1.0);
     await _run(_wpctl, ['set-volume', '$id', clamped.toStringAsFixed(4)]);
-    await refresh();
   }
 
   Future<void> setMute(PipewireNode node, bool muted) =>
       setMuteById(node.id, muted);
 
   Future<void> setMuteById(int id, bool muted) async {
+    _requireAvailable();
     await _run(_wpctl, ['set-mute', '$id', muted ? '1' : '0']);
-    await refresh();
   }
 
   Future<void> toggleMute(PipewireNode node) =>
       setMuteById(node.id, !node.mute);
 
   Future<void> setDefault(PipewireNode node) async {
+    _requireAvailable();
     await _run(_wpctl, ['set-default', '${node.id}']);
-    await refresh();
   }
 
   Future<void> setDefaultSink(PipewireNode node) => setDefault(node);
@@ -279,12 +275,97 @@ class PipewireService {
     return null;
   }
 
-  PipewireState _parse(List<dynamic> objects) {
+  void _requireAvailable() {
+    if (!_available) {
+      throw ArcaneServiceUnavailableException(
+        'pipewire',
+        message: 'PipeWire is not available',
+      );
+    }
+  }
+
+  void _consume(String chunk) {
+    _buffer.write(chunk);
+    var text = _buffer.toString();
+    while (true) {
+      final start = text.indexOf('[');
+      if (start < 0) {
+        _buffer
+          ..clear()
+          ..write(text);
+        return;
+      }
+      final end = _findArrayEnd(text, start);
+      if (end < 0) {
+        _buffer
+          ..clear()
+          ..write(text.substring(start));
+        return;
+      }
+      final document = text.substring(start, end + 1);
+      text = text.substring(end + 1);
+      _applyDocument(document);
+    }
+  }
+
+  int _findArrayEnd(String text, int start) {
+    var depth = 0;
+    var inString = false;
+    var escaped = false;
+    for (var index = start; index < text.length; index++) {
+      final char = text[index];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (char == r'\') {
+          escaped = true;
+        } else if (char == '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (char == '"') {
+        inString = true;
+      } else if (char == '[' || char == '{') {
+        depth++;
+      } else if (char == ']' || char == '}') {
+        depth--;
+        if (depth == 0) return index;
+      }
+    }
+    return -1;
+  }
+
+  void _applyDocument(String document) {
+    if (_parsing) return;
+    _parsing = true;
+    try {
+      final decoded = jsonDecode(document);
+      if (decoded is! List) return;
+      for (final object in decoded) {
+        if (object is! Map) continue;
+        final id = _asInt(object['id']);
+        if (id == null) continue;
+        if (object.containsKey('info') && object['info'] == null) {
+          _objects.remove(id);
+        } else {
+          _objects[id] = object;
+        }
+      }
+      _state = _parse(_objects.values.toList());
+      _available = true;
+      if (!_controller.isClosed) _controller.add(_state);
+    } catch (_) {
+    } finally {
+      _parsing = false;
+    }
+  }
+
+  PipewireState _parse(List<Map<dynamic, dynamic>> objects) {
     final defaults = <String, String>{};
     var coreVersion = '';
     var hostName = '';
     for (final object in objects) {
-      if (object is! Map) continue;
       final type = object['type'];
       if (type == 'PipeWire:Interface:Core') {
         final info = object['info'];
@@ -310,7 +391,6 @@ class PipewireService {
     }
     final nodes = <PipewireNode>[];
     for (final object in objects) {
-      if (object is! Map) continue;
       if (object['type'] != 'PipeWire:Interface:Node') continue;
       final node = _parseNode(object, defaults);
       if (node != null) nodes.add(node);
@@ -410,29 +490,38 @@ class PipewireService {
     );
   }
 
-  void _scheduleRefresh() {
-    if (!_started) return;
-    unawaited(refresh());
-  }
-
   Future<String> _run(String executable, List<String> arguments) async {
-    final result = await Process.run(executable, arguments);
-    if (result.exitCode != 0) {
-      throw ProcessException(
-        executable,
-        arguments,
-        '${result.stderr}'.trim(),
-        result.exitCode,
+    try {
+      final result = await Process.run(executable, arguments);
+      if (result.exitCode != 0) {
+        throw ArcaneServiceException(
+          'Command failed: $executable ${arguments.join(' ')}',
+          cause: '${result.stderr}'.trim(),
+        );
+      }
+      return '${result.stdout}';
+    } on ProcessException catch (error) {
+      throw ArcaneServiceUnavailableException(
+        'pipewire',
+        message: 'Could not run $executable',
+        cause: error,
       );
     }
-    return '${result.stdout}';
   }
 
   Future<void> stop() async {
     if (!_started) return;
     _started = false;
-    _timer?.cancel();
-    _timer = null;
+    _available = false;
+    await _stdoutSubscription?.cancel();
+    await _stderrSubscription?.cancel();
+    _stdoutSubscription = null;
+    _stderrSubscription = null;
+    _buffer.clear();
+    _objects.clear();
+    final monitor = _monitor;
+    _monitor = null;
+    monitor?.kill();
   }
 
   Future<void> dispose() async {
