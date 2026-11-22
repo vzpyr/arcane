@@ -366,12 +366,16 @@ impl WaylandState {
         }
     }
 
-    pub fn shutdown(&mut self) {
+    pub fn request_exit(&mut self) {
         if self.exit {
             return;
         }
         self.exit = true;
         crate::logging::info("Shutting down instance", Some("instance"), None);
+    }
+
+    pub fn shutdown(&mut self) {
+        self.request_exit();
         self.surfaces.clear();
         if let Some(engine) = self.engine.take() {
             drop(engine);

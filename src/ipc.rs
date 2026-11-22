@@ -483,7 +483,7 @@ pub fn client_stop(display: &str) -> Result<(), String> {
     }
 
     let start = std::time::Instant::now();
-    let timeout = Duration::from_secs(10);
+    let timeout = Duration::from_secs(30);
     while start.elapsed() < timeout {
         if let Ok(lock) = InstanceLock::acquire(display) {
             drop(lock);
@@ -494,7 +494,7 @@ pub fn client_stop(display: &str) -> Result<(), String> {
     }
 
     Err(format!(
-        "Timed out waiting for instance to exit on Wayland display '{}'",
+        "Instance on Wayland display '{}' is still shutting down",
         display
     ))
 }

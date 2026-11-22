@@ -575,7 +575,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                         Some("instance"),
                         Some(sig_name),
                     );
-                    state.shutdown();
+                    state.request_exit();
                 })
                 .map_err(|e| format!("Failed to insert signal source: {}", e))?;
 
@@ -797,7 +797,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                         crate::ipc::handle_client_connection(stream, |req, client_stream| {
                             match req.action.as_str() {
                                 "stop" => {
-                                    state.shutdown();
+                                    state.request_exit();
                                     (crate::ipc::IpcActionOutcome::Done, Ok(()))
                                 }
                                 "reload" => {
