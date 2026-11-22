@@ -92,7 +92,6 @@ arcane/
     │           ├── core/                # Shared bus and value helpers
     │           ├── accounts/            # org.freedesktop.Accounts
     │           ├── appearance/          # XDG desktop portal appearance
-    │           ├── audio/               # pw-dump nodes and wpctl control
     │           ├── bluetooth/           # org.bluez
     │           ├── brightness/          # sysfs backlights
     │           ├── logind/              # org.freedesktop.login1 including inhibitors
@@ -106,6 +105,7 @@ arcane/
     │           └── upower/              # org.freedesktop.UPower
     ├── arcane_apps/          # .desktop entries, icon themes, launching, URL opening
     ├── arcane_pam/           # libpam authentication over FFI
+    ├── arcane_pipewire/      # libpipewire client over FFI, nodes, volumes, defaults
     ├── arcane_wallpaper/     # Flutter wallpaper library, controller, and background layer
     └── arcane_weather/       # provider-agnostic weather and geocoding
 ```
@@ -166,7 +166,8 @@ Most of this section is **not** an exception list. It records where protocol var
 ### 6.1 Actual non-protocol policy
 
 - **`setScrollSpeedMultiplier`**: Host-side pointer axis multiplier. It is not a Wayland protocol request. It is kept so a shell can change wheel/trackpad speed globally, including third-party Flutter scrollables. The Dart-only equivalent is a custom `ScrollController` whose `createScrollPosition` returns a `ScrollPositionWithSingleContext` overriding `pointerScroll(delta)`; `ScrollPhysics` does not affect pointer-scroll deltas. Do not add per-scrollable speed logic to the host; this method is the single global policy knob.
-- **Desktop services**: `packages/arcane_services` is the pure-Dart home for MPRIS, BlueZ, NetworkManager, UPower, PowerProfiles, notifications, StatusNotifierItem/DBusMenu, PipeWire audio nodes and capture indicators, brightness, appearance, AccountsService, logind (including inhibitors), polkit, system info, GPU stats, and system stats. It is not a host protocol surface and must never move into Rust. Every service is constructed and started independently; there is no aggregate class. Optional, experimental services live in `arcane_extra`.
+- **Desktop services**: `packages/arcane_services` is the pure-Dart home for MPRIS, BlueZ, NetworkManager, UPower, PowerProfiles, notifications, StatusNotifierItem/DBusMenu, brightness, appearance, AccountsService, logind (including inhibitors), polkit, system info, GPU stats, and system stats. It is not a host protocol surface and must never move into Rust. Every service is constructed and started independently; there is no aggregate class. Optional, experimental services live in `arcane_extra`.
+- **PipeWire audio**: `packages/arcane_pipewire` is the sibling FFI package for PipeWire nodes, volumes, mutes, defaults, and capture indicators. It binds `libpipewire-0.3` directly, runs its own main loop inside a dedicated isolate, and uses `spa_pod` parameter objects. It must not be reimplemented with `pw-dump`, `wpctl`, or other CLI subprocesses.
 - **App layer**: `.desktop` parsing, icon theme lookup, and launching live in `packages/arcane_apps` because they are shell-facing libraries, not D-Bus services. They must not move into the Rust host.
 - **Auth and shell extras**: PAM lives in `packages/arcane_pam` because it is a native FFI dependency. Wallpaper lives in `packages/arcane_wallpaper` because it is Flutter shell state plus a background layer surface. Weather lives in `packages/arcane_weather` because it is a provider-agnostic HTTP service. None of these belong in the Rust host.
 
@@ -265,9 +266,9 @@ Before declaring a protocol complete:
 - **Core scope**: `packages/arcane_services` only ships pure-Dart services that are (1) required for a standard desktop shell (bar, tray, notifications, quick settings, OSD, lock screen, power menu, auth prompt), (2) clients, agents, or shell-owned providers (never XDG desktop portal backends), and (3) live-verified against a real daemon.
 - **No aggregate**: there is no aggregate class. Every service is constructed independently and nothing starts on import.
 - **One concern, one module**: no duplicate backends for the same subsystem.
-- **Sibling packages**: native FFI, Flutter-dependent, HTTP, and non-daemon libraries live in their own sibling packages (`arcane_pam`, `arcane_wallpaper`, `arcane_weather`, `arcane_apps`).
+- **Sibling packages**: native FFI, Flutter-dependent, HTTP, and non-daemon libraries live in their own sibling packages (`arcane_pam`, `arcane_pipewire`, `arcane_wallpaper`, `arcane_weather`, `arcane_apps`).
 - **Out of scope**: everything outside this scope (control-center daemons, software centers, hardware niche daemons, portal backends) is strictly out of scope for this repository. Users can use `ArcaneBus` directly or `arcane_extra`.
 - **Consumer requirement**: never add a new service module without a named shell widget consumer.
-- **Transport hierarchy**: (1) event-driven D-Bus/IPC with zero polling timers is mandatory for all daemons; (2) native FFI lives in sibling packages when no D-Bus API exists; (3) `/proc` and `/sys` reads are allowed only where the Linux kernel has no push API, and timers never auto-start; (4) CLI subprocess wrappers are banned in core except `audio` (`pw-dump --monitor` / `wpctl`) as a documented temporary bridge until native `arcane_pipewire` exists.
+- **Transport hierarchy**: (1) event-driven D-Bus/IPC with zero polling timers is mandatory for all daemons; (2) native FFI lives in sibling packages when no D-Bus API exists; (3) `/proc` and `/sys` reads are allowed only where the Linux kernel has no push API, and timers never auto-start; (4) CLI subprocess wrappers are banned in core. PipeWire is FFI-only through `arcane_pipewire`.
 - **Feature and escape hatch**: core services map 100% of their primary shell-facing interfaces (no dropped fields, no obscure sub-protocols) and expose `objectPath` plus `DBusRemoteObject` on every handle.
 - **Resilience contract**: missing daemons never crash initialization (`isAvailable = false` plus `NameOwnerChanged` recovery); conflicting agents/providers throw typed conflict exceptions; all handles, timers, processes, isolates, and FFI memory are freed on `dispose()`.

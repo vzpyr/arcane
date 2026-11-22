@@ -2,7 +2,6 @@ library arcane_services;
 
 export 'src/accounts/accounts_service.dart';
 export 'src/appearance/appearance_service.dart';
-export 'src/audio/pipewire_service.dart';
 export 'src/bluetooth/bluetooth_adapter.dart';
 export 'src/bluetooth/bluetooth_agent.dart';
 export 'src/bluetooth/bluetooth_device.dart';

@@ -20,10 +20,10 @@
 - compositor protocols: broad protocol-level coverage exposed directly to dart, with every request, event, and field available
 
 ### services
-- typed desktop services: optional pure-dart [`arcane_services`](packages/arcane_services) package covering mpris, bluetooth, notifications, system tray, networkmanager, upower, power profiles, pipewire audio and capture indicators, brightness, appearance, accounts, logind including inhibitors, polkit, system info, gpu stats, and system stats without adding anything to the rust host
+- typed desktop services: optional pure-dart [`arcane_services`](packages/arcane_services) package covering mpris, bluetooth, notifications, system tray, networkmanager, upower, power profiles, brightness, appearance, accounts, logind including inhibitors, polkit, system info, gpu stats, and system stats without adding anything to the rust host
 - extra services: separate [`arcane_extra`](packages/arcane_extra) package for optional, experimental daemons such as modemmanager, packagekit, fwupd, udisks2, and systemd units
 - app layer: optional [`arcane_apps`](packages/arcane_apps) package for `.desktop` entries, icon theme lookup, application launching, URL opening, and file manager reveal
-- shell-facing extras: optional [`arcane_wallpaper`](packages/arcane_wallpaper) (background-layer wallpaper library, crop, per-output assignments), [`arcane_weather`](packages/arcane_weather) (provider-agnostic forecasts), and [`arcane_pam`](packages/arcane_pam) (libpam authentication) packages
+- shell-facing extras: optional [`arcane_wallpaper`](packages/arcane_wallpaper) (background-layer wallpaper library, crop, per-output assignments), [`arcane_weather`](packages/arcane_weather) (provider-agnostic forecasts), [`arcane_pam`](packages/arcane_pam) (libpam authentication), and [`arcane_pipewire`](packages/arcane_pipewire) (libpipewire audio nodes, volumes, defaults, and capture indicators) packages
 
 ### surface types
 - LayerSurface (`zwlr_layer_shell_v1`): for bars, docks, panels, and launchers with custom layers, anchors, margins, exclusive zones, and keyboard interactivity modes
