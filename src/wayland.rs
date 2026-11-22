@@ -49,16 +49,22 @@ use crate::clipboard::{
     create_pipe, pick_text_mime, read_pipe_bytes, text_mime_types, write_mime_data,
 };
 use crate::engine::{FlutterEngineWrapper, TaskRunnerState};
+use crate::ext_data_control::ExtDataControlState;
 use crate::ext_foreign_toplevel::ExtForeignToplevelListState;
+use crate::ext_workspace::ExtWorkspaceState;
 use crate::flutter_sys::*;
 use crate::foreign_toplevel::{ForeignToplevelManager, ToplevelHandleData, ToplevelSnapshot};
 use crate::gamma::{GammaControlData, GammaManager, OutputGammaState, write_gamma_memfd};
 use crate::idle::IdleState;
 use crate::image_capture::ImageCaptureState;
 use crate::input::{InputState, TextInputState, byte_to_utf16_offset, utf16_to_byte_offset};
+use crate::output_management::OutputManagementState;
+use crate::output_power_management::OutputPowerManagementState;
 use crate::outputs::{
     collect_outputs, output_info_value, output_value, transform_name, transform_value,
 };
+use crate::pointer_warp::PointerWarpState;
+use crate::primary_selection::PrimarySelectionState;
 use crate::render::RenderBackend;
 use crate::surfaces::{
     LayerSurfaceState, LockSurfaceState, ManagedSurface, PopupSurfaceState, SurfaceManager,
@@ -67,6 +73,7 @@ use crate::surfaces::{
 use crate::text_input_v3::TextInputV3State;
 use smithay_client_toolkit::shm::raw::RawPool;
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
+use wayland_protocols::ext::data_control::v1::client::ext_data_control_manager_v1::ExtDataControlManagerV1;
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
 use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
 use wayland_protocols::ext::image_capture_source::v1::client::{
@@ -79,6 +86,7 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
+use wayland_protocols::ext::workspace::v1::client::ext_workspace_manager_v1::ExtWorkspaceManagerV1;
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
     wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
@@ -88,6 +96,8 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
 };
 use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
+use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
+use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
@@ -112,6 +122,8 @@ use wayland_protocols_wlr::gamma_control::v1::client::{
     zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1,
     zwlr_gamma_control_v1::{self, ZwlrGammaControlV1},
 };
+use wayland_protocols_wlr::output_management::v1::client::zwlr_output_manager_v1::ZwlrOutputManagerV1;
+use wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1;
 use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
@@ -217,6 +229,12 @@ pub struct WaylandState {
     pub ext_foreign_toplevel: ExtForeignToplevelListState,
     pub image_capture: ImageCaptureState,
     pub text_input_v3: TextInputV3State,
+    pub ext_workspace: ExtWorkspaceState,
+    pub output_management: OutputManagementState,
+    pub output_power: OutputPowerManagementState,
+    pub primary_selection: PrimarySelectionState,
+    pub ext_data_control: ExtDataControlState,
+    pub pointer_warp: PointerWarpState,
 
     pub surfaces: SurfaceManager,
     pub render_backend: Box<dyn RenderBackend>,
@@ -275,6 +293,12 @@ impl WaylandState {
         output_source_manager: Option<ExtOutputImageCaptureSourceManagerV1>,
         toplevel_source_manager: Option<ExtForeignToplevelImageCaptureSourceManagerV1>,
         text_input_manager: Option<ZwpTextInputManagerV3>,
+        ext_workspace_manager: Option<ExtWorkspaceManagerV1>,
+        output_manager: Option<ZwlrOutputManagerV1>,
+        output_power_manager: Option<ZwlrOutputPowerManagerV1>,
+        primary_selection_manager: Option<ZwpPrimarySelectionDeviceManagerV1>,
+        ext_data_control_manager: Option<ExtDataControlManagerV1>,
+        pointer_warp: Option<WpPointerWarpV1>,
         render_backend: Box<dyn RenderBackend>,
         task_runner: Arc<TaskRunnerState>,
     ) -> Self {
@@ -339,6 +363,12 @@ impl WaylandState {
                 toplevel_source_manager,
             ),
             text_input_v3: TextInputV3State::new(text_input_manager),
+            ext_workspace: ExtWorkspaceState::new(ext_workspace_manager),
+            output_management: OutputManagementState::new(output_manager),
+            output_power: OutputPowerManagementState::new(output_power_manager),
+            primary_selection: PrimarySelectionState::new(primary_selection_manager),
+            ext_data_control: ExtDataControlState::new(ext_data_control_manager),
+            pointer_warp: PointerWarpState::new(pointer_warp),
             surfaces: SurfaceManager::new(),
             render_backend,
             engine: None,
@@ -990,6 +1020,151 @@ impl WaylandState {
                 self.handle_text_input_v3_hide_input_panel(response_handle)
             }
             "textInputV3Destroy" => self.handle_text_input_v3_destroy(response_handle),
+            "extWorkspaceGetInfo" => self.handle_ext_workspace_get_info(response_handle),
+            "extWorkspaceCommit" => self.handle_ext_workspace_commit(response_handle),
+            "extWorkspaceStop" => self.handle_ext_workspace_stop(response_handle),
+            "extWorkspaceDestroyGroup" => {
+                self.handle_ext_workspace_destroy_group(call.args, response_handle)
+            }
+            "extWorkspaceCreateWorkspace" => {
+                self.handle_ext_workspace_create_workspace(call.args, response_handle)
+            }
+            "extWorkspaceDestroyWorkspace" => {
+                self.handle_ext_workspace_destroy_workspace(call.args, response_handle)
+            }
+            "extWorkspaceActivate" => {
+                self.handle_ext_workspace_activate(call.args, response_handle)
+            }
+            "extWorkspaceDeactivate" => {
+                self.handle_ext_workspace_deactivate(call.args, response_handle)
+            }
+            "extWorkspaceAssign" => self.handle_ext_workspace_assign(call.args, response_handle),
+            "extWorkspaceRemove" => self.handle_ext_workspace_remove(call.args, response_handle),
+            "outputManagementGetInfo" => self.handle_output_management_get_info(response_handle),
+            "outputManagementStop" => self.handle_output_management_stop(response_handle),
+            "outputManagementDestroyHead" => {
+                self.handle_output_management_destroy_head(call.args, response_handle)
+            }
+            "outputManagementDestroyMode" => {
+                self.handle_output_management_destroy_mode(call.args, response_handle)
+            }
+            "outputManagementCreateConfiguration" => {
+                self.handle_output_management_create_configuration(call.args, response_handle)
+            }
+            "outputManagementEnableHead" => {
+                self.handle_output_management_enable_head(call.args, response_handle)
+            }
+            "outputManagementDisableHead" => {
+                self.handle_output_management_disable_head(call.args, response_handle)
+            }
+            "outputManagementConfigurationApply" => {
+                self.handle_output_management_configuration_apply(call.args, response_handle)
+            }
+            "outputManagementConfigurationTest" => {
+                self.handle_output_management_configuration_test(call.args, response_handle)
+            }
+            "outputManagementConfigurationDestroy" => {
+                self.handle_output_management_configuration_destroy(call.args, response_handle)
+            }
+            "outputManagementConfigurationHeadSetMode" => self
+                .handle_output_management_configuration_head_set_mode(call.args, response_handle),
+            "outputManagementConfigurationHeadSetCustomMode" => self
+                .handle_output_management_configuration_head_set_custom_mode(
+                    call.args,
+                    response_handle,
+                ),
+            "outputManagementConfigurationHeadSetPosition" => self
+                .handle_output_management_configuration_head_set_position(
+                    call.args,
+                    response_handle,
+                ),
+            "outputManagementConfigurationHeadSetTransform" => self
+                .handle_output_management_configuration_head_set_transform(
+                    call.args,
+                    response_handle,
+                ),
+            "outputManagementConfigurationHeadSetScale" => self
+                .handle_output_management_configuration_head_set_scale(call.args, response_handle),
+            "outputManagementConfigurationHeadSetAdaptiveSync" => self
+                .handle_output_management_configuration_head_set_adaptive_sync(
+                    call.args,
+                    response_handle,
+                ),
+            "outputPowerGetInfo" => self.handle_output_power_get_info(response_handle),
+            "outputPowerGetOutputPower" => {
+                self.handle_output_power_get_output_power(call.args, response_handle)
+            }
+            "outputPowerSetMode" => self.handle_output_power_set_mode(call.args, response_handle),
+            "outputPowerDestroy" => self.handle_output_power_destroy(call.args, response_handle),
+            "outputPowerDestroyManager" => {
+                self.handle_output_power_destroy_manager(response_handle)
+            }
+            "primarySelectionGetInfo" => self.handle_primary_selection_get_info(response_handle),
+            "primarySelectionGetDevice" => {
+                self.handle_primary_selection_get_device(response_handle)
+            }
+            "primarySelectionDestroyDevice" => {
+                self.handle_primary_selection_destroy_device(response_handle)
+            }
+            "primarySelectionDestroyManager" => {
+                self.handle_primary_selection_destroy_manager(response_handle)
+            }
+            "primarySelectionCreateSource" => {
+                self.handle_primary_selection_create_source(response_handle)
+            }
+            "primarySelectionSourceOffer" => {
+                self.handle_primary_selection_source_offer(call.args, response_handle)
+            }
+            "primarySelectionSourceSetData" => {
+                self.handle_primary_selection_source_set_data(call.args, response_handle)
+            }
+            "primarySelectionSourceDestroy" => {
+                self.handle_primary_selection_source_destroy(call.args, response_handle)
+            }
+            "primarySelectionSetSelection" => {
+                self.handle_primary_selection_set_selection(call.args, response_handle)
+            }
+            "primarySelectionOfferReceive" => {
+                self.handle_primary_selection_offer_receive(call.args, response_handle)
+            }
+            "primarySelectionOfferDestroy" => {
+                self.handle_primary_selection_offer_destroy(call.args, response_handle)
+            }
+            "extDataControlGetInfo" => self.handle_ext_data_control_get_info(response_handle),
+            "extDataControlGetDevice" => self.handle_ext_data_control_get_device(response_handle),
+            "extDataControlDestroyDevice" => {
+                self.handle_ext_data_control_destroy_device(response_handle)
+            }
+            "extDataControlDestroyManager" => {
+                self.handle_ext_data_control_destroy_manager(response_handle)
+            }
+            "extDataControlCreateSource" => {
+                self.handle_ext_data_control_create_source(response_handle)
+            }
+            "extDataControlSourceOffer" => {
+                self.handle_ext_data_control_source_offer(call.args, response_handle)
+            }
+            "extDataControlSourceSetData" => {
+                self.handle_ext_data_control_source_set_data(call.args, response_handle)
+            }
+            "extDataControlSourceDestroy" => {
+                self.handle_ext_data_control_source_destroy(call.args, response_handle)
+            }
+            "extDataControlSetSelection" => {
+                self.handle_ext_data_control_set_selection(call.args, response_handle)
+            }
+            "extDataControlSetPrimarySelection" => {
+                self.handle_ext_data_control_set_primary_selection(call.args, response_handle)
+            }
+            "extDataControlOfferReceive" => {
+                self.handle_ext_data_control_offer_receive(call.args, response_handle)
+            }
+            "extDataControlOfferDestroy" => {
+                self.handle_ext_data_control_offer_destroy(call.args, response_handle)
+            }
+            "pointerWarpGetInfo" => self.handle_pointer_warp_get_info(response_handle),
+            "pointerWarpWarp" => self.handle_pointer_warp_warp(call.args, response_handle),
+            "pointerWarpDestroy" => self.handle_pointer_warp_destroy(response_handle),
             "setScrollSpeedMultiplier" | "setScrollMultiplier" => {
                 self.handle_set_scroll_speed_multiplier(call.args, response_handle)
             }
@@ -2345,6 +2520,30 @@ impl WaylandState {
                 },
             );
             self.current_data_control_source = Some(source);
+        } else if let (Some(manager), Some(device)) = (
+            &self.ext_data_control.manager,
+            &self.ext_data_control.device,
+        ) {
+            let id = self.ext_data_control.next_object_id;
+            self.ext_data_control.next_object_id += 1;
+            let source = manager.create_data_source(
+                &self.qh,
+                crate::ext_data_control::ExtDataControlSourceData {
+                    id,
+                    mime_data: mime_data.clone(),
+                },
+            );
+            for mime in mime_data.lock().unwrap().keys() {
+                source.offer(mime.clone());
+            }
+            device.set_selection(Some(&source));
+            self.ext_data_control.sources.insert(
+                id,
+                crate::ext_data_control::ExtDataControlSourceState {
+                    source,
+                    mime_data: mime_data.clone(),
+                },
+            );
         }
 
         if let (Some(manager), Some(device)) = (&self.data_device_manager, &self.data_device) {
@@ -2385,6 +2584,17 @@ impl WaylandState {
             return read_pipe_bytes(read_fd);
         }
 
+        if let Some(offer) = &self.ext_data_control.current_offer
+            && let Some((read_fd, write_fd)) = create_pipe()
+        {
+            offer.receive(mime.to_string(), unsafe {
+                BorrowedFd::borrow_raw(write_fd)
+            });
+            unsafe { libc::close(write_fd) };
+            let _ = self.conn.flush();
+            return read_pipe_bytes(read_fd);
+        }
+
         if let Some(offer_id) = self.current_selection_offer_id
             && let Some(state) = self.data_offers.get(&offer_id)
             && let Some((read_fd, write_fd)) = create_pipe()
@@ -2407,6 +2617,12 @@ impl WaylandState {
                 .map(|data| data.mime_types.lock().unwrap().clone())
                 .unwrap_or_default();
         }
+        if let Some(offer) = &self.ext_data_control.current_offer {
+            return offer
+                .data::<crate::ext_data_control::ExtDataControlOfferData>()
+                .map(|data| data.mime_types.lock().unwrap().clone())
+                .unwrap_or_default();
+        }
         if let Some(offer_id) = self.current_selection_offer_id
             && let Some(state) = self.data_offers.get(&offer_id)
         {
@@ -2416,9 +2632,21 @@ impl WaylandState {
     }
 
     pub fn primary_clipboard_mime_types(&self) -> Vec<String> {
+        if let Some(offer) = &self.primary_selection.current_offer {
+            return offer
+                .data::<crate::primary_selection::PrimaryOfferData>()
+                .map(|data| data.mime_types.lock().unwrap().clone())
+                .unwrap_or_default();
+        }
         if let Some(offer) = &self.primary_data_control_offer {
             return offer
                 .data::<DataControlOfferData>()
+                .map(|data| data.mime_types.lock().unwrap().clone())
+                .unwrap_or_default();
+        }
+        if let Some(offer) = &self.ext_data_control.primary_offer {
+            return offer
+                .data::<crate::ext_data_control::ExtDataControlOfferData>()
                 .map(|data| data.mime_types.lock().unwrap().clone())
                 .unwrap_or_default();
         }
@@ -2426,7 +2654,27 @@ impl WaylandState {
     }
 
     pub fn get_primary_clipboard_data(&mut self, mime: &str) -> Option<Vec<u8>> {
+        if let Some(offer) = &self.primary_selection.current_offer
+            && let Some((read_fd, write_fd)) = create_pipe()
+        {
+            offer.receive(mime.to_string(), unsafe {
+                BorrowedFd::borrow_raw(write_fd)
+            });
+            unsafe { libc::close(write_fd) };
+            let _ = self.conn.flush();
+            return read_pipe_bytes(read_fd);
+        }
         if let Some(offer) = &self.primary_data_control_offer
+            && let Some((read_fd, write_fd)) = create_pipe()
+        {
+            offer.receive(mime.to_string(), unsafe {
+                BorrowedFd::borrow_raw(write_fd)
+            });
+            unsafe { libc::close(write_fd) };
+            let _ = self.conn.flush();
+            return read_pipe_bytes(read_fd);
+        }
+        if let Some(offer) = &self.ext_data_control.primary_offer
             && let Some((read_fd, write_fd)) = create_pipe()
         {
             offer.receive(mime.to_string(), unsafe {
@@ -3092,7 +3340,7 @@ impl WaylandState {
         self.respond_ok(response_handle);
     }
 
-    fn output_proxy(&self, output_id: i64) -> Option<wl_output::WlOutput> {
+    pub(crate) fn output_proxy(&self, output_id: i64) -> Option<wl_output::WlOutput> {
         self.output_state
             .outputs()
             .find(|o| self.output_state.info(o).map(|i| i.id as i64) == Some(output_id))
@@ -5663,6 +5911,8 @@ impl SeatHandler for WaylandState {
             self.data_control_device = Some(dcm.get_data_device(&seat, qh, ()));
         }
         self.seat = Some(seat.clone());
+        self.ensure_primary_selection_device(qh);
+        self.ensure_ext_data_control_device(qh);
         self.create_text_input_v3(qh, &seat);
         self.emit_seat_info(&seat);
     }
@@ -7115,7 +7365,10 @@ wayland_client::delegate_noop!(WaylandState: ignore XdgActivationV1);
 wayland_client::delegate_noop!(WaylandState: ignore ExtSessionLockManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ZwlrScreencopyManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ZwlrDataControlManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore ExtDataControlManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore ZwpPrimarySelectionDeviceManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ZwlrGammaControlManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore ZwlrOutputPowerManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ExtIdleNotifierV1);
 wayland_client::delegate_noop!(WaylandState: ignore ZwpIdleInhibitManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ExtImageCopyCaptureManagerV1);

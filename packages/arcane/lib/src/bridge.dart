@@ -1246,4 +1246,387 @@ class ShellBridge {
   Future<void> textInputV3DestroyManager() async {
     await _channel.invokeMethod('textInputV3DestroyManager');
   }
+
+  Future<Map<String, dynamic>> extWorkspaceGetInfo() async {
+    final result = await _channel.invokeMethod<Map>('extWorkspaceGetInfo');
+    return result == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(result);
+  }
+
+  Future<void> extWorkspaceCommit() async {
+    await _channel.invokeMethod('extWorkspaceCommit');
+  }
+
+  Future<void> extWorkspaceStop() async {
+    await _channel.invokeMethod('extWorkspaceStop');
+  }
+
+  Future<void> extWorkspaceDestroyGroup(int groupId) async {
+    await _channel.invokeMethod('extWorkspaceDestroyGroup', {
+      'groupId': groupId,
+    });
+  }
+
+  Future<void> extWorkspaceCreateWorkspace(int groupId, String name) async {
+    await _channel.invokeMethod('extWorkspaceCreateWorkspace', {
+      'groupId': groupId,
+      'name': name,
+    });
+  }
+
+  Future<void> extWorkspaceDestroyWorkspace(int workspaceId) async {
+    await _channel.invokeMethod('extWorkspaceDestroyWorkspace', {
+      'workspaceId': workspaceId,
+    });
+  }
+
+  Future<void> extWorkspaceActivate(int workspaceId) async {
+    await _channel.invokeMethod('extWorkspaceActivate', {
+      'workspaceId': workspaceId,
+    });
+  }
+
+  Future<void> extWorkspaceDeactivate(int workspaceId) async {
+    await _channel.invokeMethod('extWorkspaceDeactivate', {
+      'workspaceId': workspaceId,
+    });
+  }
+
+  Future<void> extWorkspaceAssign(int workspaceId, int groupId) async {
+    await _channel.invokeMethod('extWorkspaceAssign', {
+      'workspaceId': workspaceId,
+      'groupId': groupId,
+    });
+  }
+
+  Future<void> extWorkspaceRemove(int workspaceId) async {
+    await _channel.invokeMethod('extWorkspaceRemove', {
+      'workspaceId': workspaceId,
+    });
+  }
+
+  Future<Map<String, dynamic>> outputManagementGetInfo() async {
+    final result = await _channel.invokeMethod<Map>('outputManagementGetInfo');
+    return result == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(result);
+  }
+
+  Future<void> outputManagementStop() async {
+    await _channel.invokeMethod('outputManagementStop');
+  }
+
+  Future<void> outputManagementDestroyHead(int headId) async {
+    await _channel.invokeMethod('outputManagementDestroyHead', {
+      'headId': headId,
+    });
+  }
+
+  Future<void> outputManagementDestroyMode(int modeId) async {
+    await _channel.invokeMethod('outputManagementDestroyMode', {
+      'modeId': modeId,
+    });
+  }
+
+  Future<int> outputManagementCreateConfiguration(int serial) async {
+    final result = await _channel.invokeMethod<int>(
+        'outputManagementCreateConfiguration', {'serial': serial});
+    return result ?? 0;
+  }
+
+  Future<int> outputManagementEnableHead(
+      int configurationId, int headId) async {
+    final result =
+        await _channel.invokeMethod<int>('outputManagementEnableHead', {
+      'configurationId': configurationId,
+      'headId': headId,
+    });
+    return result ?? 0;
+  }
+
+  Future<void> outputManagementDisableHead(
+      int configurationId, int headId) async {
+    await _channel.invokeMethod('outputManagementDisableHead', {
+      'configurationId': configurationId,
+      'headId': headId,
+    });
+  }
+
+  Future<void> outputManagementConfigurationApply(int configurationId) async {
+    await _channel.invokeMethod('outputManagementConfigurationApply', {
+      'configurationId': configurationId,
+    });
+  }
+
+  Future<void> outputManagementConfigurationTest(int configurationId) async {
+    await _channel.invokeMethod('outputManagementConfigurationTest', {
+      'configurationId': configurationId,
+    });
+  }
+
+  Future<void> outputManagementConfigurationDestroy(int configurationId) async {
+    await _channel.invokeMethod('outputManagementConfigurationDestroy', {
+      'configurationId': configurationId,
+    });
+  }
+
+  Future<void> outputManagementConfigurationHeadSetMode(
+      int configurationHeadId, int modeId) async {
+    await _channel.invokeMethod('outputManagementConfigurationHeadSetMode', {
+      'configurationHeadId': configurationHeadId,
+      'modeId': modeId,
+    });
+  }
+
+  Future<void> outputManagementConfigurationHeadSetCustomMode(
+    int configurationHeadId, {
+    required int width,
+    required int height,
+    int refresh = 0,
+  }) async {
+    await _channel
+        .invokeMethod('outputManagementConfigurationHeadSetCustomMode', {
+      'configurationHeadId': configurationHeadId,
+      'width': width,
+      'height': height,
+      'refresh': refresh,
+    });
+  }
+
+  Future<void> outputManagementConfigurationHeadSetPosition(
+      int configurationHeadId, int x, int y) async {
+    await _channel
+        .invokeMethod('outputManagementConfigurationHeadSetPosition', {
+      'configurationHeadId': configurationHeadId,
+      'x': x,
+      'y': y,
+    });
+  }
+
+  Future<void> outputManagementConfigurationHeadSetTransform(
+      int configurationHeadId, int transform) async {
+    await _channel
+        .invokeMethod('outputManagementConfigurationHeadSetTransform', {
+      'configurationHeadId': configurationHeadId,
+      'transform': transform,
+    });
+  }
+
+  Future<void> outputManagementConfigurationHeadSetScale(
+      int configurationHeadId, double scale) async {
+    await _channel.invokeMethod('outputManagementConfigurationHeadSetScale', {
+      'configurationHeadId': configurationHeadId,
+      'scale': scale,
+    });
+  }
+
+  Future<void> outputManagementConfigurationHeadSetAdaptiveSync(
+      int configurationHeadId, int state) async {
+    await _channel
+        .invokeMethod('outputManagementConfigurationHeadSetAdaptiveSync', {
+      'configurationHeadId': configurationHeadId,
+      'state': state,
+    });
+  }
+
+  Future<Map<String, dynamic>> outputPowerGetInfo() async {
+    final result = await _channel.invokeMethod<Map>('outputPowerGetInfo');
+    return result == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(result);
+  }
+
+  Future<int> outputPowerGetOutputPower(int outputId) async {
+    final result = await _channel
+        .invokeMethod<int>('outputPowerGetOutputPower', {'outputId': outputId});
+    return result ?? 0;
+  }
+
+  Future<void> outputPowerSetMode(int powerId, int mode) async {
+    await _channel.invokeMethod('outputPowerSetMode', {
+      'powerId': powerId,
+      'mode': mode,
+    });
+  }
+
+  Future<void> outputPowerDestroy(int powerId) async {
+    await _channel.invokeMethod('outputPowerDestroy', {
+      'powerId': powerId,
+    });
+  }
+
+  Future<void> outputPowerDestroyManager() async {
+    await _channel.invokeMethod('outputPowerDestroyManager');
+  }
+
+  Future<Map<String, dynamic>> primarySelectionGetInfo() async {
+    final result = await _channel.invokeMethod<Map>('primarySelectionGetInfo');
+    return result == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(result);
+  }
+
+  Future<void> primarySelectionGetDevice() async {
+    await _channel.invokeMethod('primarySelectionGetDevice');
+  }
+
+  Future<void> primarySelectionDestroyDevice() async {
+    await _channel.invokeMethod('primarySelectionDestroyDevice');
+  }
+
+  Future<void> primarySelectionDestroyManager() async {
+    await _channel.invokeMethod('primarySelectionDestroyManager');
+  }
+
+  Future<int> primarySelectionCreateSource() async {
+    final result =
+        await _channel.invokeMethod<int>('primarySelectionCreateSource');
+    return result ?? 0;
+  }
+
+  Future<void> primarySelectionSourceOffer(
+      int sourceId, String mimeType) async {
+    await _channel.invokeMethod('primarySelectionSourceOffer', {
+      'sourceId': sourceId,
+      'mimeType': mimeType,
+    });
+  }
+
+  Future<void> primarySelectionSourceSetData(
+      int sourceId, String mimeType, Uint8List bytes) async {
+    await _channel.invokeMethod('primarySelectionSourceSetData', {
+      'sourceId': sourceId,
+      'mimeType': mimeType,
+      'bytes': bytes,
+    });
+  }
+
+  Future<void> primarySelectionSourceDestroy(int sourceId) async {
+    await _channel.invokeMethod('primarySelectionSourceDestroy', {
+      'sourceId': sourceId,
+    });
+  }
+
+  Future<void> primarySelectionSetSelection(int? sourceId,
+      {required int serial}) async {
+    await _channel.invokeMethod('primarySelectionSetSelection', {
+      if (sourceId != null) 'sourceId': sourceId,
+      'serial': serial,
+    });
+  }
+
+  Future<Uint8List?> primarySelectionOfferReceive(
+      int offerId, String mimeType) async {
+    return await _channel
+        .invokeMethod<Uint8List>('primarySelectionOfferReceive', {
+      'offerId': offerId,
+      'mimeType': mimeType,
+    });
+  }
+
+  Future<void> primarySelectionOfferDestroy(int offerId) async {
+    await _channel.invokeMethod('primarySelectionOfferDestroy', {
+      'offerId': offerId,
+    });
+  }
+
+  Future<Map<String, dynamic>> extDataControlGetInfo() async {
+    final result = await _channel.invokeMethod<Map>('extDataControlGetInfo');
+    return result == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(result);
+  }
+
+  Future<void> extDataControlGetDevice() async {
+    await _channel.invokeMethod('extDataControlGetDevice');
+  }
+
+  Future<void> extDataControlDestroyDevice() async {
+    await _channel.invokeMethod('extDataControlDestroyDevice');
+  }
+
+  Future<void> extDataControlDestroyManager() async {
+    await _channel.invokeMethod('extDataControlDestroyManager');
+  }
+
+  Future<int> extDataControlCreateSource() async {
+    final result =
+        await _channel.invokeMethod<int>('extDataControlCreateSource');
+    return result ?? 0;
+  }
+
+  Future<void> extDataControlSourceOffer(int sourceId, String mimeType) async {
+    await _channel.invokeMethod('extDataControlSourceOffer', {
+      'sourceId': sourceId,
+      'mimeType': mimeType,
+    });
+  }
+
+  Future<void> extDataControlSourceSetData(
+      int sourceId, String mimeType, Uint8List bytes) async {
+    await _channel.invokeMethod('extDataControlSourceSetData', {
+      'sourceId': sourceId,
+      'mimeType': mimeType,
+      'bytes': bytes,
+    });
+  }
+
+  Future<void> extDataControlSourceDestroy(int sourceId) async {
+    await _channel.invokeMethod('extDataControlSourceDestroy', {
+      'sourceId': sourceId,
+    });
+  }
+
+  Future<void> extDataControlSetSelection(int? sourceId) async {
+    await _channel.invokeMethod('extDataControlSetSelection', {
+      if (sourceId != null) 'sourceId': sourceId,
+    });
+  }
+
+  Future<void> extDataControlSetPrimarySelection(int? sourceId) async {
+    await _channel.invokeMethod('extDataControlSetPrimarySelection', {
+      if (sourceId != null) 'sourceId': sourceId,
+    });
+  }
+
+  Future<Uint8List?> extDataControlOfferReceive(
+      int offerId, String mimeType) async {
+    return await _channel
+        .invokeMethod<Uint8List>('extDataControlOfferReceive', {
+      'offerId': offerId,
+      'mimeType': mimeType,
+    });
+  }
+
+  Future<void> extDataControlOfferDestroy(int offerId) async {
+    await _channel.invokeMethod('extDataControlOfferDestroy', {
+      'offerId': offerId,
+    });
+  }
+
+  Future<Map<String, dynamic>> pointerWarpGetInfo() async {
+    final result = await _channel.invokeMethod<Map>('pointerWarpGetInfo');
+    return result == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(result);
+  }
+
+  Future<void> pointerWarpWarp(
+    int viewId,
+    double x,
+    double y, {
+    int? serial,
+  }) async {
+    await _channel.invokeMethod('pointerWarpWarp', {
+      'viewId': viewId,
+      'x': x,
+      'y': y,
+      if (serial != null) 'serial': serial,
+    });
+  }
+
+  Future<void> pointerWarpDestroy() async {
+    await _channel.invokeMethod('pointerWarpDestroy');
+  }
 }

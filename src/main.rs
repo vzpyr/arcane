@@ -5,7 +5,9 @@ pub mod clipboard;
 pub mod constants;
 pub mod engine;
 pub mod env;
+pub mod ext_data_control;
 pub mod ext_foreign_toplevel;
+pub mod ext_workspace;
 pub mod foreign_toplevel;
 pub mod gamma;
 pub mod idle;
@@ -14,7 +16,11 @@ pub mod input;
 pub mod ipc;
 pub mod logging;
 pub mod manifest;
+pub mod output_management;
+pub mod output_power_management;
 pub mod outputs;
+pub mod pointer_warp;
+pub mod primary_selection;
 pub mod reload;
 pub mod render;
 pub mod sdk;
@@ -48,8 +54,14 @@ use crate::flutter_sys::*;
 use crate::render::create_render_backend;
 use crate::validation::{validate_build, validate_run};
 use crate::wayland::WaylandState;
+use wayland_protocols::ext::data_control::v1::client::ext_data_control_manager_v1::ExtDataControlManagerV1;
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
 use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
+use wayland_protocols::ext::workspace::v1::client::ext_workspace_manager_v1::ExtWorkspaceManagerV1;
+use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
+use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
+use wayland_protocols_wlr::output_management::v1::client::zwlr_output_manager_v1::ZwlrOutputManagerV1;
+use wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1;
 use wayland_protocols::ext::image_capture_source::v1::client::{
     ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
     ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
@@ -530,6 +542,16 @@ fn run_command(command: Commands) -> Result<(), String> {
                 globals.bind(&qh, 1..=1, ()).ok();
             let text_input_manager: Option<ZwpTextInputManagerV3> =
                 globals.bind(&qh, 1..=2, ()).ok();
+            let ext_workspace_manager: Option<ExtWorkspaceManagerV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
+            let output_manager: Option<ZwlrOutputManagerV1> = globals.bind(&qh, 1..=4, ()).ok();
+            let output_power_manager: Option<ZwlrOutputPowerManagerV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
+            let primary_selection_manager: Option<ZwpPrimarySelectionDeviceManagerV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
+            let ext_data_control_manager: Option<ExtDataControlManagerV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
+            let pointer_warp: Option<WpPointerWarpV1> = globals.bind(&qh, 1..=1, ()).ok();
             let background_effect_state = BackgroundEffectState::new(&globals, &qh);
             let registry_state = RegistryState::new(&globals);
 
@@ -607,6 +629,12 @@ fn run_command(command: Commands) -> Result<(), String> {
                 output_source_manager,
                 toplevel_source_manager,
                 text_input_manager,
+                ext_workspace_manager,
+                output_manager,
+                output_power_manager,
+                primary_selection_manager,
+                ext_data_control_manager,
+                pointer_warp,
                 render_backend,
                 task_runner.clone(),
             ));

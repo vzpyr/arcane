@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'bridge.dart';
+import 'ext_data_control.dart';
+import 'primary_selection.dart';
 
 class ClipboardOfferEvent {
   final int offerId;
@@ -320,6 +322,8 @@ class GlobalClipboard {
   }
 
   Future<void> writePrimary(String mimeType, Uint8List bytes) async {
+    if (await _writePrimarySelection(mimeType, bytes)) return;
+    if (await _writeExtPrimarySelection(mimeType, bytes)) return;
     final sourceId = await ShellBridge.instance.dataControlCreateSource();
     await ShellBridge.instance.dataControlSourceOffer(sourceId, mimeType);
     await ShellBridge.instance
@@ -329,13 +333,17 @@ class GlobalClipboard {
 
   Future<void> writePrimaryText(String text) async {
     final bytes = Uint8List.fromList(utf8.encode(text));
-    final sourceId = await ShellBridge.instance.dataControlCreateSource();
-    for (final mime in const [
+    const mimes = [
       'text/plain;charset=utf-8',
       'text/plain',
       'UTF8_STRING',
       'STRING',
-    ]) {
+    ];
+    final data = {for (final mime in mimes) mime: bytes};
+    if (await _writePrimarySelectionMimes(data)) return;
+    if (await _writeExtPrimarySelectionMimes(data)) return;
+    final sourceId = await ShellBridge.instance.dataControlCreateSource();
+    for (final mime in mimes) {
       await ShellBridge.instance.dataControlSourceOffer(sourceId, mime);
       await ShellBridge.instance
           .dataControlSourceSetData(sourceId, mime, bytes);
@@ -343,8 +351,63 @@ class GlobalClipboard {
     await ShellBridge.instance.dataControlSetPrimarySelection(sourceId);
   }
 
-  Future<void> clearPrimary() =>
-      ShellBridge.instance.dataControlSetPrimarySelection(null);
+  Future<void> clearPrimary() async {
+    if (!PrimarySelection.instance.isInitialized) {
+      await PrimarySelection.instance.refresh();
+    }
+    if (PrimarySelection.instance.supported) {
+      await PrimarySelection.instance.setSelection(null, serial: 0);
+      return;
+    }
+    if (!ExtDataControl.instance.isInitialized) {
+      await ExtDataControl.instance.refresh();
+    }
+    if (ExtDataControl.instance.supported) {
+      await ExtDataControl.instance.setPrimarySelection(null);
+      return;
+    }
+    await ShellBridge.instance.dataControlSetPrimarySelection(null);
+  }
+
+  Future<bool> _writePrimarySelection(String mimeType, Uint8List bytes) async {
+    return _writePrimarySelectionMimes({mimeType: bytes});
+  }
+
+  Future<bool> _writePrimarySelectionMimes(Map<String, Uint8List> data) async {
+    if (!PrimarySelection.instance.isInitialized) {
+      await PrimarySelection.instance.refresh();
+    }
+    if (!PrimarySelection.instance.supported) return false;
+    final source = await PrimarySelection.instance.createSource();
+    if (source == null) return false;
+    for (final entry in data.entries) {
+      await source.offer(entry.key);
+      await source.setData(entry.key, entry.value);
+    }
+    await PrimarySelection.instance.setSelection(source.sourceId, serial: 0);
+    return true;
+  }
+
+  Future<bool> _writeExtPrimarySelection(
+      String mimeType, Uint8List bytes) async {
+    return _writeExtPrimarySelectionMimes({mimeType: bytes});
+  }
+
+  Future<bool> _writeExtPrimarySelectionMimes(
+      Map<String, Uint8List> data) async {
+    if (!ExtDataControl.instance.isInitialized) {
+      await ExtDataControl.instance.refresh();
+    }
+    if (!ExtDataControl.instance.supported) return false;
+    final source = await ExtDataControl.instance.createSource();
+    if (source == null) return false;
+    for (final entry in data.entries) {
+      await source.offer(entry.key);
+      await source.setData(entry.key, entry.value);
+    }
+    await ExtDataControl.instance.setPrimarySelection(source.sourceId);
+    return true;
+  }
 
   Stream<ClipboardOfferEvent> get onOffer => ShellBridge.instance
       .onEventNamed('dataControlOffer.offer')

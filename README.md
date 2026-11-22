@@ -29,7 +29,12 @@
 - input regions (`wl_surface.set_input_region`): `InputRegion` widget that allow clicks and touches to pass through transparent headroom to underlying windows
 - foreign toplevels (`zwlr_foreign_toplevel_manager_v1`): track and control running desktop windows
 - gamma controls (`zwlr_gamma_control_manager_v1`): hardware gamma adjustments and color temperature calculation (kelvin to rgb ramps)
-- system clipboard (`zwlr_data_control_manager_v1`/`wl_data_device_manager`): global clipboard read/write
+- system clipboard (`zwlr_data_control_manager_v1`/`ext_data_control_v1`/`wl_data_device_manager`): global clipboard read/write
+- primary selection (`zwp_primary_selection_unstable_v1`): middle-click primary selection sources, offers, and serial-aware selection
+- workspaces (`ext_workspace_v1`): list, activate, deactivate, assign, create, and remove compositor workspaces and groups
+- output management (`zwlr_output_management_v1`): enumerate heads and modes, then test or apply custom modes, positions, transforms, scale, and adaptive sync
+- output power management (`zwlr_output_power_management_v1`): per-output on/off power modes
+- pointer warp (`wp_pointer_warp_v1`): request surface-local pointer repositioning using the active pointer and enter serial
 - screencopy (`zwlr_screencopy_manager_v1`): capture display frames
 - image copy capture (`ext_image_copy_capture_v1`/`ext_image_capture_source_v1`): capture outputs and foreign toplevels into shm buffers
 - foreign toplevel list (`ext_foreign_toplevel_list_v1`): minimal toplevel handles for capture and identification
