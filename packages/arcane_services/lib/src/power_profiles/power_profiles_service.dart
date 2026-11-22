@@ -72,31 +72,56 @@ class PowerProfilesState {
         version = null;
 }
 
+class _PowerProfilesTarget {
+  final String busName;
+  final String interfaceName;
+  final DBusObjectPath objectPath;
+
+  const _PowerProfilesTarget({
+    required this.busName,
+    required this.interfaceName,
+    required this.objectPath,
+  });
+}
+
 class PowerProfilesService {
   PowerProfilesService({ArcaneBus? bus}) : _bus = bus ?? ArcaneBus();
 
-  static const busName = 'net.hadess.PowerProfiles';
-  static const interfaceName = 'net.hadess.PowerProfiles';
-  static const _objectPath =
-      DBusObjectPath.unchecked('/net/hadess/PowerProfiles');
+  static const upowerBusName = 'org.freedesktop.UPower.PowerProfiles';
+  static const upowerInterfaceName = 'org.freedesktop.UPower.PowerProfiles';
+  static const hadessBusName = 'net.hadess.PowerProfiles';
+  static const hadessInterfaceName = 'net.hadess.PowerProfiles';
+  static const busName = hadessBusName;
+  static const interfaceName = hadessInterfaceName;
+
+  static const _upowerTarget = _PowerProfilesTarget(
+    busName: upowerBusName,
+    interfaceName: upowerInterfaceName,
+    objectPath:
+        DBusObjectPath.unchecked('/org/freedesktop/UPower/PowerProfiles'),
+  );
+
+  static const _hadessTarget = _PowerProfilesTarget(
+    busName: hadessBusName,
+    interfaceName: hadessInterfaceName,
+    objectPath: DBusObjectPath.unchecked('/net/hadess/PowerProfiles'),
+  );
 
   final ArcaneBus _bus;
   final StreamController<PowerProfilesState> _controller =
       StreamController<PowerProfilesState>.broadcast();
+  final List<StreamSubscription<bool>> _nameSubscriptions = [];
 
-  late final DBusRemoteObject _object = DBusRemoteObject(
-    _bus.system,
-    name: busName,
-    path: _objectPath,
-  );
-
+  DBusRemoteObject? _object;
+  _PowerProfilesTarget? _target;
   StreamSubscription<DBusPropertiesChangedSignal>? _subscription;
-  StreamSubscription<bool>? _nameSubscription;
   PowerProfilesState _state = const PowerProfilesState.empty();
   bool _started = false;
   bool _available = false;
   bool _refreshing = false;
   bool _pendingRefresh = false;
+  bool _resolving = false;
+  bool _pendingResolve = false;
 
   PowerProfilesState get state => _state;
 
@@ -112,6 +137,12 @@ class PowerProfilesService {
 
   String? get version => _state.version;
 
+  String? get activeBusName => _target?.busName;
+
+  String? get activeInterfaceName => _target?.interfaceName;
+
+  String? get activeObjectPath => _target?.objectPath.value;
+
   Stream<PowerProfilesState> get onChanged => _controller.stream;
 
   bool get isAvailable => _available;
@@ -119,26 +150,98 @@ class PowerProfilesService {
   Future<void> start() async {
     if (_started) return;
     _started = true;
-    _available = await _bus.hasSystemName(busName);
-    _nameSubscription = _bus.watchSystemName(busName, (present) {
-      _available = present;
-      if (present) {
-        _scheduleRefresh();
-      } else {
-        _state = const PowerProfilesState.empty();
-        if (!_controller.isClosed) _controller.add(_state);
-      }
-    });
-    _subscription = _object.propertiesChanged.listen(
-      (signal) => _scheduleRefresh(),
-      onError: (Object error) {},
+    _nameSubscriptions.add(
+      _bus.watchSystemName(upowerBusName, (_) {
+        unawaited(_scheduleResolve());
+      }),
     );
-    if (_available) await refresh();
+    _nameSubscriptions.add(
+      _bus.watchSystemName(hadessBusName, (_) {
+        unawaited(_scheduleResolve());
+      }),
+    );
+    await _scheduleResolve();
+  }
+
+  Future<void> _scheduleResolve() async {
+    if (_resolving) {
+      _pendingResolve = true;
+      return;
+    }
+    _resolving = true;
+    try {
+      do {
+        _pendingResolve = false;
+        await _resolveTarget();
+      } while (_pendingResolve);
+    } finally {
+      _resolving = false;
+    }
+  }
+
+  Future<void> _resolveTarget() async {
+    if (!_started) return;
+    final hasUpower = await _bus.hasSystemName(upowerBusName);
+    if (!_started) return;
+    final hasHadess =
+        hasUpower ? false : await _bus.hasSystemName(hadessBusName);
+    if (!_started) return;
+    final target = hasUpower
+        ? _upowerTarget
+        : hasHadess
+            ? _hadessTarget
+            : null;
+    if (target == null) {
+      await _clearTarget();
+      return;
+    }
+    if (_target?.busName != target.busName || _object == null) {
+      await _subscription?.cancel();
+      if (!_started) return;
+      _subscription = null;
+      _target = target;
+      final object = DBusRemoteObject(
+        _bus.system,
+        name: target.busName,
+        path: target.objectPath,
+      );
+      _object = object;
+      _subscription = object.propertiesChanged.listen(
+        (signal) {
+          if (signal.propertiesInterface == target.interfaceName) {
+            _scheduleRefresh();
+          }
+        },
+        onError: (Object error) {},
+      );
+    } else {
+      _target = target;
+    }
+    _available = true;
+    await refresh();
+  }
+
+  Future<void> _clearTarget() async {
+    await _subscription?.cancel();
+    _subscription = null;
+    _object = null;
+    _target = null;
+    _available = false;
+    _state = const PowerProfilesState.empty();
+    if (!_controller.isClosed) _controller.add(_state);
   }
 
   Future<void> refresh() async {
+    final target = _target;
+    final object = _object;
+    if (target == null || object == null) {
+      _state = const PowerProfilesState.empty();
+      if (!_controller.isClosed) _controller.add(_state);
+      return;
+    }
     try {
-      final values = await _object.getAllProperties(interfaceName);
+      final values = await object.getAllProperties(target.interfaceName);
+      if (!identical(target, _target)) return;
       _state = PowerProfilesState(
         activeProfile: stringValue(values['ActiveProfile']) ?? '',
         performanceDegraded: stringValue(values['PerformanceDegraded']),
@@ -152,15 +255,21 @@ class PowerProfilesService {
         version: stringValue(values['Version']),
       );
     } on DBusMethodResponseException {
+      if (!identical(target, _target)) return;
       _state = const PowerProfilesState.empty();
     }
     if (!_controller.isClosed) _controller.add(_state);
   }
 
   Future<void> setActiveProfile(String profile) async {
-    ensureServiceAvailable(_available, busName);
-    await _object.setProperty(
-      interfaceName,
+    final target = _target;
+    final object = _object;
+    ensureServiceAvailable(
+      _available && target != null && object != null,
+      target?.busName ?? busName,
+    );
+    await object!.setProperty(
+      target!.interfaceName,
       'ActiveProfile',
       DBusString(profile),
     );
@@ -172,9 +281,14 @@ class PowerProfilesService {
     required String reason,
     required String applicationId,
   }) async {
-    ensureServiceAvailable(_available, busName);
-    final reply = await _object.callMethod(
-      interfaceName,
+    final target = _target;
+    final object = _object;
+    ensureServiceAvailable(
+      _available && target != null && object != null,
+      target?.busName ?? busName,
+    );
+    final reply = await object!.callMethod(
+      target!.interfaceName,
       'HoldProfile',
       [DBusString(profile), DBusString(reason), DBusString(applicationId)],
       replySignature: DBusSignature('u'),
@@ -186,9 +300,14 @@ class PowerProfilesService {
   }
 
   Future<void> releaseProfile(int id) async {
-    ensureServiceAvailable(_available, busName);
-    await _object.callMethod(
-      interfaceName,
+    final target = _target;
+    final object = _object;
+    ensureServiceAvailable(
+      _available && target != null && object != null,
+      target?.busName ?? busName,
+    );
+    await object!.callMethod(
+      target!.interfaceName,
       'ReleaseProfile',
       [DBusUint32(id)],
     );
@@ -219,10 +338,16 @@ class PowerProfilesService {
   Future<void> stop() async {
     if (!_started) return;
     _started = false;
-    await _nameSubscription?.cancel();
-    _nameSubscription = null;
+    _pendingResolve = false;
+    for (final subscription in _nameSubscriptions) {
+      await subscription.cancel();
+    }
+    _nameSubscriptions.clear();
     await _subscription?.cancel();
     _subscription = null;
+    _object = null;
+    _target = null;
+    _available = false;
   }
 
   Future<void> dispose() async {
