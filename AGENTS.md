@@ -57,32 +57,55 @@ arcane/
 │       ├── egl.rs            # EGL / GLES backend (wayland-egl)
 │       └── shm.rs            # Software fallback backend (wl_shm)
 └── packages/
-    └── arcane/               # Flutter package exposed to shell applications
-        └── lib/
-            ├── arcane.dart           # Public exports
-            └── src/
-                ├── bridge.dart        # ShellBridge MethodChannel communication
-                ├── types.dart         # WlOutput, WlEdges, WlLayer, WlKeyboardInteractivity
-                ├── layer_surface.dart # LayerSurface widget (zwlr_layer_shell_v1)
-                ├── window_surface.dart# WindowSurface widget (xdg_toplevel)
-                ├── popup_surface.dart # PopupSurface widget (xdg_popup via xdg_positioner)
-                ├── lock_surface.dart  # LockSurface widget (ext_session_lock_v1)
-                ├── input_region.dart  # InputRegion and hit-test boundary widgets
-                ├── blur_region.dart   # BlurRegion background blur widget
-                ├── clipboard.dart     # GlobalClipboard, data device, data control
-                ├── gamma.dart         # GammaController and color temperature
-                ├── foreign_toplevel.dart # ForeignToplevelManager for taskbars and docks
-                ├── keyboard.dart      # Keyboard focus, key, modifier, keymap, repeat streams
-                ├── seat.dart          # Seat name and capability stream
-                ├── surface.dart       # Surface enter/leave/transform/scale streams
-                ├── session_lock.dart  # Session lock manager and lock events
-                ├── activation.dart    # XDG activation token objects
-                ├── cursor_shape.dart  # Cursor shape device objects
-                ├── background_effect.dart # Background blur capabilities and effects
-                ├── drag_area.dart     # WindowDragArea interactive move handle
-                ├── screencopy.dart    # Screencopy protocol bindings
-                ├── headroom_helper.dart# Headroom margin and click-through helper
-                └── shell_outputs.dart # Multi-display InheritedWidget
+    ├── arcane/               # Flutter package exposed to shell applications
+    │   └── lib/
+    │       ├── arcane.dart           # Public exports
+    │       └── src/
+    │           ├── bridge.dart        # ShellBridge MethodChannel communication
+    │           ├── types.dart         # WlOutput, WlEdges, WlLayer, WlKeyboardInteractivity
+    │           ├── layer_surface.dart # LayerSurface widget (zwlr_layer_shell_v1)
+    │           ├── window_surface.dart# WindowSurface widget (xdg_toplevel)
+    │           ├── popup_surface.dart # PopupSurface widget (xdg_popup via xdg_positioner)
+    │           ├── lock_surface.dart  # LockSurface widget (ext_session_lock_v1)
+    │           ├── input_region.dart  # InputRegion and hit-test boundary widgets
+    │           ├── blur_region.dart   # BlurRegion background blur widget
+    │           ├── clipboard.dart     # GlobalClipboard, data device, data control
+    │           ├── gamma.dart         # GammaController and color temperature
+    │           ├── foreign_toplevel.dart # ForeignToplevelManager for taskbars and docks
+    │           ├── keyboard.dart      # Keyboard focus, key, modifier, keymap, repeat streams
+    │           ├── seat.dart          # Seat name and capability stream
+    │           ├── surface.dart       # Surface enter/leave/transform/scale streams
+    │           ├── session_lock.dart  # Session lock manager and lock events
+    │           ├── activation.dart    # XDG activation token objects
+    │           ├── cursor_shape.dart  # Cursor shape device objects
+    │           ├── background_effect.dart # Background blur capabilities and effects
+    │           ├── drag_area.dart     # WindowDragArea interactive move handle
+    │           ├── screencopy.dart    # Screencopy protocol bindings
+    │           ├── headroom_helper.dart# Headroom margin and click-through helper
+    │           └── shell_outputs.dart # Multi-display InheritedWidget
+    ├── arcane_services/      # Pure-Dart desktop services package
+    │   └── lib/
+    │       ├── arcane_services.dart   # Public exports
+    │       └── src/
+    │           ├── core/                # Shared bus and value helpers
+    │           ├── accounts/            # org.freedesktop.Accounts
+    │           ├── appearance/          # XDG desktop portal appearance
+    │           ├── audio/               # pw-dump nodes and wpctl control
+    │           ├── bluetooth/           # org.bluez
+    │           ├── brightness/          # sysfs backlights
+    │           ├── logind/              # org.freedesktop.login1 including inhibitors
+    │           ├── mpris/               # org.mpris.MediaPlayer2
+    │           ├── network/             # org.freedesktop.NetworkManager
+    │           ├── notifications/       # org.freedesktop.Notifications
+    │           ├── polkit/              # PolicyKit authority client and authentication agent
+    │           ├── power_profiles/      # net.hadess.PowerProfiles
+    │           ├── system/              # /proc, /sys, df system stats
+    │           ├── tray/                # StatusNotifierWatcher, StatusNotifierItem, DBusMenu
+    │           └── upower/              # org.freedesktop.UPower
+    ├── arcane_apps/          # .desktop entries, icon themes, launching, URL opening
+    ├── arcane_pam/           # libpam authentication over FFI
+    ├── arcane_wallpaper/     # Flutter wallpaper library, controller, and background layer
+    └── arcane_weather/       # provider-agnostic weather and geocoding
 ```
 
 ---
@@ -141,6 +164,9 @@ Most of this section is **not** an exception list. It records where protocol var
 ### 6.1 Actual non-protocol policy
 
 - **`setScrollSpeedMultiplier`**: Host-side pointer axis multiplier. It is not a Wayland protocol request. It is kept so a shell can change wheel/trackpad speed globally, including third-party Flutter scrollables. The Dart-only equivalent is a custom `ScrollController` whose `createScrollPosition` returns a `ScrollPositionWithSingleContext` overriding `pointerScroll(delta)`; `ScrollPhysics` does not affect pointer-scroll deltas. Do not add per-scrollable speed logic to the host; this method is the single global policy knob.
+- **Desktop services**: `packages/arcane_services` is the pure-Dart home for MPRIS, BlueZ, NetworkManager, UPower, PowerProfiles, notifications, StatusNotifierItem/DBusMenu, PipeWire audio nodes and capture indicators, brightness, appearance, AccountsService, logind (including inhibitors), polkit, system info, GPU stats, and system stats. It is not a host protocol surface and must never move into Rust. Every service is constructed and started independently; there is no aggregate class. Optional, experimental services live in `arcane_services_extra`.
+- **App layer**: `.desktop` parsing, icon theme lookup, and launching live in `packages/arcane_apps` because they are shell-facing libraries, not D-Bus services. They must not move into the Rust host.
+- **Auth and shell extras**: PAM lives in `packages/arcane_pam` because it is a native FFI dependency. Wallpaper lives in `packages/arcane_wallpaper` because it is Flutter shell state plus a background layer surface. Weather lives in `packages/arcane_weather` because it is a provider-agnostic HTTP service. None of these belong in the Rust host.
 
 ### 6.2 Convenience APIs over protocol APIs
 
@@ -228,3 +254,14 @@ Before declaring a protocol complete:
 - Confirm that every field is present in both the Rust serialization and the Dart parser.
 - Run `cargo clippy -- -D warnings`, `cargo fmt --check`, `dart format --set-exit-if-changed`, `flutter analyze`, and `arcane build`.
 - Manual testing only. Never simulate cursor movement or dispatch compositor actions.
+
+---
+
+## 8. Service Scope & Boundary Rules
+
+- **Core scope**: `packages/arcane_services` only ships pure-Dart services that are (1) required for a standard desktop shell (bar, tray, notifications, quick settings, OSD, lock screen, power menu, auth prompt), (2) clients, agents, or shell-owned providers (never XDG desktop portal backends), and (3) live-verified against a real daemon.
+- **No aggregate**: there is no aggregate class. Every service is constructed independently and nothing starts on import.
+- **One concern, one module**: no duplicate backends for the same subsystem.
+- **Sibling packages**: native FFI, Flutter-dependent, HTTP, and non-daemon libraries live in their own sibling packages (`arcane_pam`, `arcane_wallpaper`, `arcane_weather`, `arcane_apps`).
+- **Out of scope**: everything outside this scope (control-center daemons, software centers, hardware niche daemons, portal backends) is strictly out of scope for this repository. Users can use `ArcaneBus` directly or `arcane_services_extra`.
+- **Consumer requirement**: never add a new service module without a named shell widget consumer.

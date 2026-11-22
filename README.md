@@ -19,6 +19,12 @@
 - single-threaded event loop: orchestrated on a single thread using `calloop`, bridging engine task runners, wayland event dispatching, and rendering without locking or synchronization overhead
 - compositor protocols: broad protocol-level coverage exposed directly to dart, with every request, event, and field available
 
+### services
+- typed desktop services: optional pure-dart [`arcane_services`](packages/arcane_services) package covering mpris, bluetooth, notifications, system tray, networkmanager, upower, power profiles, pipewire audio and capture indicators, brightness, appearance, accounts, logind including inhibitors, polkit, system info, gpu stats, and system stats without adding anything to the rust host
+- extra services: separate [`arcane_services_extra`](../arcane_services_extra) package for optional, experimental daemons such as modemmanager, packagekit, fwupd, udisks2, and systemd units
+- app layer: optional [`arcane_apps`](packages/arcane_apps) package for `.desktop` entries, icon theme lookup, application launching, URL opening, and file manager reveal
+- shell-facing extras: optional [`arcane_wallpaper`](packages/arcane_wallpaper) (background-layer wallpaper library, crop, per-output assignments), [`arcane_weather`](packages/arcane_weather) (provider-agnostic forecasts), and [`arcane_pam`](packages/arcane_pam) (libpam authentication) packages
+
 ### surface types
 - LayerSurface (`zwlr_layer_shell_v1`): for bars, docks, panels, and launchers with custom layers, anchors, margins, exclusive zones, and keyboard interactivity modes
 - WindowSurface (`xdg_shell`): for normal desktop windows and control centers with configurable min/max bounds, decorations, and interactive drag areas
