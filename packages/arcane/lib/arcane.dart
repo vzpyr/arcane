@@ -32,3 +32,4 @@ export 'src/output_power_management.dart';
 export 'src/primary_selection.dart';
 export 'src/ext_data_control.dart';
 export 'src/pointer_warp.dart';
+export 'src/keyboard_shortcuts_inhibit.dart';

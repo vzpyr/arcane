@@ -233,6 +233,7 @@ pub fn recreate_engine(
     for view_id in view_ids {
         state.surfaces.remove(view_id);
         state.render_backend.destroy_surface(view_id);
+        state.cleanup_keyboard_shortcuts_inhibitors(view_id);
     }
     let _ = state.conn.flush();
 

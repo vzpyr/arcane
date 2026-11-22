@@ -14,6 +14,7 @@ pub mod idle;
 pub mod image_capture;
 pub mod input;
 pub mod ipc;
+pub mod keyboard_shortcuts_inhibit;
 pub mod logging;
 pub mod manifest;
 pub mod output_management;
@@ -71,6 +72,7 @@ use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
@@ -532,6 +534,8 @@ fn run_command(command: Commands) -> Result<(), String> {
             let idle_notifier: Option<ExtIdleNotifierV1> = globals.bind(&qh, 1..=2, ()).ok();
             let idle_inhibit_manager: Option<ZwpIdleInhibitManagerV1> =
                 globals.bind(&qh, 1..=1, ()).ok();
+            let keyboard_shortcuts_inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
             let ext_foreign_toplevel_list: Option<ExtForeignToplevelListV1> =
                 globals.bind(&qh, 1..=1, ()).ok();
             let image_capture_manager: Option<ExtImageCopyCaptureManagerV1> =
@@ -624,6 +628,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                 foreign_toplevel_manager,
                 idle_notifier,
                 idle_inhibit_manager,
+                keyboard_shortcuts_inhibit_manager,
                 ext_foreign_toplevel_list,
                 image_capture_manager,
                 output_source_manager,

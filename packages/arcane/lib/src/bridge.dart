@@ -1712,6 +1712,33 @@ class ShellBridge {
     await _invoke('pointerWarpDestroy');
   }
 
+  Future<Map<String, dynamic>> keyboardShortcutsInhibitGetInfo() async {
+    final result = await _invoke<Map>('keyboardShortcutsInhibitGetInfo');
+    return result == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(result);
+  }
+
+  Future<int> keyboardShortcutsInhibitInhibitShortcuts(int viewId) async {
+    final result = await _invoke<int>(
+      'keyboardShortcutsInhibitInhibitShortcuts',
+      {
+        'viewId': viewId,
+      },
+    );
+    return result ?? 0;
+  }
+
+  Future<void> keyboardShortcutsInhibitDestroyInhibitor(int inhibitorId) async {
+    await _invoke('keyboardShortcutsInhibitDestroyInhibitor', {
+      'inhibitorId': inhibitorId,
+    });
+  }
+
+  Future<void> keyboardShortcutsInhibitDestroyManager() async {
+    await _invoke('keyboardShortcutsInhibitDestroyManager');
+  }
+
   bool _disposed = false;
 
   Future<void> dispose() async {

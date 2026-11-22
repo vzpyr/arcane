@@ -58,6 +58,7 @@ use crate::gamma::{GammaControlData, GammaManager, OutputGammaState, write_gamma
 use crate::idle::IdleState;
 use crate::image_capture::ImageCaptureState;
 use crate::input::{InputState, TextInputState, byte_to_utf16_offset, utf16_to_byte_offset};
+use crate::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState;
 use crate::output_management::OutputManagementState;
 use crate::output_power_management::OutputPowerManagementState;
 use crate::outputs::{
@@ -96,6 +97,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
 };
 use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
 use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
@@ -226,6 +228,7 @@ pub struct WaylandState {
     pub gamma_manager: GammaManager,
     pub foreign_toplevel_manager: ForeignToplevelManager,
     pub idle: IdleState,
+    pub keyboard_shortcuts_inhibit: KeyboardShortcutsInhibitState,
     pub ext_foreign_toplevel: ExtForeignToplevelListState,
     pub image_capture: ImageCaptureState,
     pub text_input_v3: TextInputV3State,
@@ -288,6 +291,7 @@ impl WaylandState {
         foreign_toplevel_manager: Option<ZwlrForeignToplevelManagerV1>,
         idle_notifier: Option<ExtIdleNotifierV1>,
         idle_inhibit_manager: Option<ZwpIdleInhibitManagerV1>,
+        keyboard_shortcuts_inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
         ext_foreign_toplevel_list: Option<ExtForeignToplevelListV1>,
         image_capture_manager: Option<ExtImageCopyCaptureManagerV1>,
         output_source_manager: Option<ExtOutputImageCaptureSourceManagerV1>,
@@ -356,6 +360,9 @@ impl WaylandState {
             gamma_manager: GammaManager::new(gamma_control_manager),
             foreign_toplevel_manager: ForeignToplevelManager::new(foreign_toplevel_manager),
             idle: IdleState::new(idle_notifier, idle_inhibit_manager),
+            keyboard_shortcuts_inhibit: KeyboardShortcutsInhibitState::new(
+                keyboard_shortcuts_inhibit_manager,
+            ),
             ext_foreign_toplevel: ExtForeignToplevelListState::new(ext_foreign_toplevel_list),
             image_capture: ImageCaptureState::new(
                 image_capture_manager,
@@ -406,6 +413,7 @@ impl WaylandState {
 
     pub fn shutdown(&mut self) {
         self.request_exit();
+        self.destroy_all_keyboard_shortcuts_inhibitors();
         self.surfaces.clear();
         if let Some(engine) = self.engine.take() {
             drop(engine);
@@ -1165,6 +1173,18 @@ impl WaylandState {
             "pointerWarpGetInfo" => self.handle_pointer_warp_get_info(response_handle),
             "pointerWarpWarp" => self.handle_pointer_warp_warp(call.args, response_handle),
             "pointerWarpDestroy" => self.handle_pointer_warp_destroy(response_handle),
+            "keyboardShortcutsInhibitGetInfo" => {
+                self.handle_keyboard_shortcuts_inhibit_get_info(response_handle)
+            }
+            "keyboardShortcutsInhibitInhibitShortcuts" => {
+                self.handle_keyboard_shortcuts_inhibit_inhibit_shortcuts(call.args, response_handle)
+            }
+            "keyboardShortcutsInhibitDestroyInhibitor" => {
+                self.handle_keyboard_shortcuts_inhibit_destroy_inhibitor(call.args, response_handle)
+            }
+            "keyboardShortcutsInhibitDestroyManager" => {
+                self.handle_keyboard_shortcuts_inhibit_destroy_manager(response_handle)
+            }
             "setScrollSpeedMultiplier" | "setScrollMultiplier" => {
                 self.handle_set_scroll_speed_multiplier(call.args, response_handle)
             }
@@ -2165,6 +2185,7 @@ impl WaylandState {
                 engine.remove_view(view_id);
             }
             self.render_backend.destroy_surface(view_id);
+            self.cleanup_keyboard_shortcuts_inhibitors(view_id);
             self.surfaces.remove(view_id);
         }
         self.flush_vsync();
@@ -4238,6 +4259,7 @@ impl WaylandState {
                 engine.remove_view(view_id);
             }
             self.render_backend.destroy_surface(view_id);
+            self.cleanup_keyboard_shortcuts_inhibitors(view_id);
             self.flush_vsync();
             crate::logging::debug(
                 "Destroyed surface",
@@ -5884,6 +5906,7 @@ impl OutputHandler for WaylandState {
                     engine.remove_view(view_id);
                 }
                 self.render_backend.destroy_surface(view_id);
+                self.cleanup_keyboard_shortcuts_inhibitors(view_id);
                 self.flush_vsync();
             }
         }
@@ -6668,6 +6691,7 @@ impl LayerShellHandler for WaylandState {
                 engine.remove_view(view_id);
             }
             self.render_backend.destroy_surface(view_id);
+            self.cleanup_keyboard_shortcuts_inhibitors(view_id);
             self.surfaces.remove(view_id);
             self.flush_vsync();
         }
@@ -7371,6 +7395,7 @@ wayland_client::delegate_noop!(WaylandState: ignore ZwlrGammaControlManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ZwlrOutputPowerManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ExtIdleNotifierV1);
 wayland_client::delegate_noop!(WaylandState: ignore ZwpIdleInhibitManagerV1);
+wayland_client::delegate_noop!(WaylandState: ignore ZwpKeyboardShortcutsInhibitManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ExtImageCopyCaptureManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ExtOutputImageCaptureSourceManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore ExtForeignToplevelImageCaptureSourceManagerV1);
