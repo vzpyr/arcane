@@ -609,7 +609,12 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
     };
 
     let sdk_root_ref = sdk_info.as_ref().map(|s| s.sdk_root.as_path());
-    let engine_dir = match crate::sdk::ensure_engine_for_revision(&engine_rev, sdk_root_ref) {
+    let is_aot = matches!(detected_mode, Some(Mode::Aot));
+    let engine_dir = match if is_aot {
+        crate::sdk::ensure_release_engine_for_revision(&engine_rev, sdk_root_ref)
+    } else {
+        crate::sdk::ensure_engine_for_revision(&engine_rev, sdk_root_ref)
+    } {
         Ok(dir) => dir,
         Err(e) => {
             errors.push(ValidationError::new("Engine fetch failed", "engine", e));
@@ -617,12 +622,17 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
         }
     };
 
-    if let Err(e) = crate::flutter_sys::load(&engine_dir.join("libflutter_engine.so")) {
+    let load_result = if is_aot {
+        crate::flutter_sys::load_release(&engine_dir.join(crate::sdk::RELEASE_ENGINE_LIB))
+    } else {
+        crate::flutter_sys::load(&engine_dir.join("libflutter_engine.so"))
+    };
+    if let Err(e) = load_result {
         errors.push(ValidationError::new("Engine load failed", "engine", e));
         return Err(errors);
     }
 
-    if detected_mode == Some(Mode::Aot) && !crate::env::is_aot_supported() {
+    if is_aot && !crate::env::is_aot_supported() {
         errors.push(ValidationError::new(
             "AOT mode is not supported by the currently loaded Flutter engine",
             "engine",

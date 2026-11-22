@@ -92,6 +92,119 @@ pub fn get_sdk_engine_revision(flutter_bin: &Path, sdk_root: &Path) -> Result<St
     Ok(rev.trim().to_string())
 }
 
+pub const RELEASE_ENGINE_LIB: &str = "libflutter_linux_gtk.so";
+
+pub fn ensure_release_engine_for_revision(
+    engine_revision: &str,
+    sdk_root: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let cache_dir = crate::env::cache_dir()
+        .join("engines")
+        .join(format!("{}-release", engine_revision));
+    let engine_path = cache_dir.join(RELEASE_ENGINE_LIB);
+    let icu_path = cache_dir.join("icudtl.dat");
+
+    if engine_path.exists() && icu_path.exists() {
+        return Ok(cache_dir);
+    }
+
+    std::fs::create_dir_all(&cache_dir).map_err(|e| {
+        format!(
+            "Failed to create release engine cache directory {}: {}",
+            cache_dir.display(),
+            e
+        )
+    })?;
+
+    if !engine_path.exists() {
+        let sdk_engine = sdk_root
+            .filter(|root| {
+                std::fs::read_to_string(root.join("bin/internal/engine.version"))
+                    .map(|version| version.trim() == engine_revision)
+                    .unwrap_or(false)
+            })
+            .map(|root| {
+                root.join("bin/cache/artifacts/engine/linux-x64-release")
+                    .join(RELEASE_ENGINE_LIB)
+            })
+            .filter(|path| path.is_file());
+
+        if let Some(sdk_engine) = sdk_engine {
+            crate::logging::info(
+                "Copying release Flutter engine from SDK",
+                Some("engine"),
+                Some(&format!("revision: {}", engine_revision)),
+            );
+            std::fs::copy(&sdk_engine, &engine_path).map_err(|e| {
+                format!(
+                    "Failed to copy release Flutter engine from {}: {}",
+                    sdk_engine.display(),
+                    e
+                )
+            })?;
+        } else {
+            crate::logging::info(
+                "Fetching matching release Flutter engine",
+                Some("engine"),
+                Some(&format!("revision: {}", engine_revision)),
+            );
+
+            let url = format!(
+                "https://storage.googleapis.com/flutter_infra_release/flutter/{}/linux-x64-release/linux-x64-flutter-gtk.zip",
+                engine_revision
+            );
+            let zip_dest = cache_dir.join("release-gtk.zip");
+            let response = ureq::get(&url).call().map_err(|e| {
+                format!(
+                    "Failed to download release Flutter engine for revision {}: {}",
+                    engine_revision, e
+                )
+            })?;
+            let mut reader = response.into_reader();
+            let mut file = std::fs::File::create(&zip_dest)
+                .map_err(|e| format!("Failed to create temporary archive: {}", e))?;
+            std::io::copy(&mut reader, &mut file)
+                .map_err(|e| format!("Failed to write downloaded engine: {}", e))?;
+
+            let file = std::fs::File::open(&zip_dest)
+                .map_err(|e| format!("Failed to open release engine archive: {}", e))?;
+            let mut archive = zip::ZipArchive::new(file)
+                .map_err(|e| format!("Failed to read release engine archive: {}", e))?;
+            let mut entry = archive.by_name(RELEASE_ENGINE_LIB).map_err(|e| {
+                format!(
+                    "Release engine archive is missing {}: {}",
+                    RELEASE_ENGINE_LIB, e
+                )
+            })?;
+            let mut out = std::fs::File::create(&engine_path)
+                .map_err(|e| format!("Failed to create release engine file: {}", e))?;
+            std::io::copy(&mut entry, &mut out)
+                .map_err(|e| format!("Failed to extract release engine: {}", e))?;
+            let _ = std::fs::remove_file(&zip_dest);
+        }
+    }
+
+    if !icu_path.exists() {
+        let sdk_icu = sdk_root
+            .map(|root| root.join("bin/cache/artifacts/engine/linux-x64/icudtl.dat"))
+            .filter(|path| path.is_file());
+
+        if let Some(sdk_icu) = sdk_icu {
+            std::fs::copy(&sdk_icu, &icu_path).map_err(|e| {
+                format!("Failed to copy ICU data from {}: {}", sdk_icu.display(), e)
+            })?;
+        } else {
+            let debug_dir = ensure_engine_for_revision(engine_revision, sdk_root)?;
+            std::fs::copy(debug_dir.join("icudtl.dat"), &icu_path)
+                .map_err(|e| format!("Failed to copy ICU data into release cache: {}", e))?;
+        }
+    }
+
+    let _ = std::fs::write(cache_dir.join("engine.version"), engine_revision);
+
+    Ok(cache_dir)
+}
+
 pub fn ensure_engine_for_revision(
     engine_revision: &str,
     sdk_root: Option<&Path>,

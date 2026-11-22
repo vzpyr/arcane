@@ -433,9 +433,30 @@ pub fn trigger_aot_reload(
         return Err(err);
     }
 
+    let assets_dir = if bundle_dir.join("flutter_assets").exists() {
+        bundle_dir.join("flutter_assets")
+    } else {
+        bundle_dir.to_path_buf()
+    };
+    let aot_lib_path = if bundle_dir.join("app.so").exists() {
+        bundle_dir.join("app.so")
+    } else {
+        bundle_dir.join("lib/libapp.so")
+    };
+    let icu_data_path = if bundle_dir.join("icudtl.dat").exists() {
+        bundle_dir.join("icudtl.dat")
+    } else {
+        PathBuf::from(&engine_config.icu_data_path)
+    };
+
+    let mut reload_config = engine_config.clone();
+    reload_config.assets_path = assets_dir.to_string_lossy().into_owned();
+    reload_config.aot_lib_path = Some(aot_lib_path.to_string_lossy().into_owned());
+    reload_config.icu_data_path = icu_data_path.to_string_lossy().into_owned();
+
     recreate_engine(
         state,
-        engine_config,
+        &reload_config,
         renderer_config,
         compositor,
         platform_message_callback,

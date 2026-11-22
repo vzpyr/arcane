@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::constants::{FLUTTER_ASSEMBLE_DEBUG_ARGS, FLUTTER_ASSEMBLE_RELEASE_ARGS};
+use crate::constants::FLUTTER_ASSEMBLE_RELEASE_ARGS;
 use crate::manifest::BundleManifest;
 use crate::validation::ValidatedBuildArgs;
 
@@ -138,17 +138,20 @@ pub fn execute_build(args: &ValidatedBuildArgs) -> Result<BuildSummary, String> 
         Some(&format!("output: {}", output_dir.display())),
     );
 
-    let engine_dir = crate::sdk::ensure_engine_for_revision(
+    let engine_dir = crate::sdk::ensure_release_engine_for_revision(
         &args.sdk_info.engine_revision,
         Some(&args.sdk_info.sdk_root),
     )?;
-    let _ = crate::flutter_sys::load(&engine_dir.join("libflutter_engine.so"));
+    let _ = crate::flutter_sys::load_release(&engine_dir.join(crate::sdk::RELEASE_ENGINE_LIB));
 
-    let build_args = if crate::env::is_aot_supported() {
-        FLUTTER_ASSEMBLE_RELEASE_ARGS
-    } else {
-        FLUTTER_ASSEMBLE_DEBUG_ARGS
-    };
+    if !crate::env::is_aot_supported() {
+        return Err(
+            "AOT build requires an AOT-capable Flutter release engine; the release engine could not be loaded"
+                .to_string(),
+        );
+    }
+
+    let build_args = FLUTTER_ASSEMBLE_RELEASE_ARGS;
 
     let mut cmd = std::process::Command::new(&args.sdk_info.flutter_bin);
     for arg in build_args {

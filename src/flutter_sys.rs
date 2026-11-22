@@ -2030,10 +2030,136 @@ pub struct FlutterEngineProcTable {
 
 pub struct FlutterApi {
     _lib: libloading::Library,
+    _gobject: Option<libloading::Library>,
     pub procs: FlutterEngineProcTable,
 }
 
 static FLUTTER_API: std::sync::OnceLock<FlutterApi> = std::sync::OnceLock::new();
+
+struct StderrGuard {
+    saved: i32,
+    null_fd: i32,
+}
+
+impl StderrGuard {
+    fn new() -> Option<Self> {
+        unsafe {
+            let saved = libc::dup(2);
+            if saved < 0 {
+                return None;
+            }
+            let null_fd = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+            if null_fd < 0 {
+                libc::close(saved);
+                return None;
+            }
+            if libc::dup2(null_fd, 2) < 0 {
+                libc::close(null_fd);
+                libc::close(saved);
+                return None;
+            }
+            Some(Self { saved, null_fd })
+        }
+    }
+}
+
+impl Drop for StderrGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::dup2(self.saved, 2);
+            libc::close(self.saved);
+            libc::close(self.null_fd);
+        }
+    }
+}
+
+pub fn load_release(lib_path: &std::path::Path) -> Result<(), String> {
+    if FLUTTER_API.get().is_some() {
+        return Ok(());
+    }
+    let lib = unsafe { libloading::Library::new(lib_path) }.map_err(|e| {
+        format!(
+            "Failed to load Flutter release engine library from {}: {}",
+            lib_path.display(),
+            e
+        )
+    })?;
+    let _stderr_guard = StderrGuard::new();
+    let project_new: libloading::Symbol<unsafe extern "C" fn() -> *mut ::std::os::raw::c_void> =
+        unsafe { lib.get(b"fl_dart_project_new\0") }.map_err(|e| {
+            format!(
+                "Symbol fl_dart_project_new not found in {}: {}",
+                lib_path.display(),
+                e
+            )
+        })?;
+    let engine_new: libloading::Symbol<
+        unsafe extern "C" fn(*mut ::std::os::raw::c_void) -> *mut ::std::os::raw::c_void,
+    > = unsafe { lib.get(b"fl_engine_new_headless\0") }.map_err(|e| {
+        format!(
+            "Symbol fl_engine_new_headless not found in {}: {}",
+            lib_path.display(),
+            e
+        )
+    })?;
+
+    let project = unsafe { project_new() };
+    if project.is_null() {
+        return Err("fl_dart_project_new returned null".to_string());
+    }
+    let engine = unsafe { engine_new(project) };
+    if engine.is_null() {
+        return Err("fl_engine_new_headless returned null".to_string());
+    }
+
+    let expected_size = std::mem::size_of::<FlutterEngineProcTable>();
+    let mut found = None;
+    for offset in (0..512).step_by(8) {
+        let value = unsafe { *((engine as *const u8).add(offset) as *const usize) };
+        if value != expected_size {
+            continue;
+        }
+        let table =
+            unsafe { &*((engine as *const u8).add(offset) as *const FlutterEngineProcTable) };
+        if table.Initialize.is_some()
+            && table.CreateAOTData.is_some()
+            && table.RunsAOTCompiledDartCode.is_some()
+        {
+            found = Some(*table);
+            break;
+        }
+    }
+    let procs = found.ok_or_else(|| {
+        "Unable to locate FlutterEngineProcTable in the release engine".to_string()
+    })?;
+
+    let supports_aot = unsafe { (procs.RunsAOTCompiledDartCode.unwrap())() };
+    if !supports_aot {
+        return Err(format!(
+            "Release engine at {} does not support AOT compiled Dart code",
+            lib_path.display()
+        ));
+    }
+
+    let gobject = unsafe { libloading::Library::new("libgobject-2.0.so.0") }.ok();
+    if let Some(gobject) = &gobject
+        && let Ok(unref) = unsafe {
+            gobject.get::<unsafe extern "C" fn(*mut ::std::os::raw::c_void)>(b"g_object_unref\0")
+        }
+    {
+        unsafe {
+            unref(engine);
+            unref(project);
+        }
+    }
+
+    let _ = FLUTTER_API.set(FlutterApi {
+        _lib: lib,
+        _gobject: gobject,
+        procs,
+    });
+    Ok(())
+}
 
 pub fn load(lib_path: &std::path::Path) -> Result<(), String> {
     if FLUTTER_API.get().is_some() {
@@ -2066,7 +2192,11 @@ pub fn load(lib_path: &std::path::Path) -> Result<(), String> {
             result
         ));
     }
-    let _ = FLUTTER_API.set(FlutterApi { _lib: lib, procs });
+    let _ = FLUTTER_API.set(FlutterApi {
+        _lib: lib,
+        _gobject: None,
+        procs,
+    });
     Ok(())
 }
 
