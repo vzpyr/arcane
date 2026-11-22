@@ -59,6 +59,12 @@ class OutputPower {
 class OutputPowerManager {
   static final OutputPowerManager instance = OutputPowerManager._();
 
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  void _track(StreamSubscription<dynamic> subscription) {
+    _subscriptions.add(subscription);
+  }
+
   final Map<int, OutputPowerInfo> _outputs = {};
   final StreamController<OutputPowerModeEvent> _modeController =
       StreamController<OutputPowerModeEvent>.broadcast();
@@ -70,7 +76,8 @@ class OutputPowerManager {
   bool _initialized = false;
 
   OutputPowerManager._() {
-    ShellBridge.instance.onEventNamed('outputPower.mode').listen((event) {
+    _track(
+        ShellBridge.instance.onEventNamed('outputPower.mode').listen((event) {
       final powerId = (event.data?['powerId'] as num?)?.toInt() ?? 0;
       final mode = (event.data?['mode'] as num?)?.toInt() ?? 0;
       final current = _outputs[powerId];
@@ -82,12 +89,13 @@ class OutputPowerManager {
         );
       }
       _modeController.add(OutputPowerModeEvent(powerId: powerId, mode: mode));
-    });
-    ShellBridge.instance.onEventNamed('outputPower.failed').listen((event) {
+    }));
+    _track(
+        ShellBridge.instance.onEventNamed('outputPower.failed').listen((event) {
       final powerId = (event.data?['powerId'] as num?)?.toInt() ?? 0;
       _outputs.remove(powerId);
       _failedController.add(powerId);
-    });
+    }));
     unawaited(refresh());
   }
 
@@ -138,5 +146,14 @@ class OutputPowerManager {
     await ShellBridge.instance.outputPowerDestroyManager();
     _outputs.clear();
     _supported = false;
+  }
+
+  Future<void> dispose() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    _subscriptions.clear();
+    await _modeController.close();
+    await _failedController.close();
   }
 }

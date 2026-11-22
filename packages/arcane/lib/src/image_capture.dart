@@ -212,6 +212,12 @@ class ImageCaptureCursorPosition {
 class ImageCaptureManager {
   static final ImageCaptureManager instance = ImageCaptureManager._();
 
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  void _track(StreamSubscription<dynamic> subscription) {
+    _subscriptions.add(subscription);
+  }
+
   final StreamController<ImageCaptureBufferSize> _bufferSizeController =
       StreamController<ImageCaptureBufferSize>.broadcast();
   final StreamController<ImageCaptureShmFormat> _shmFormatController =
@@ -251,54 +257,54 @@ class ImageCaptureManager {
 
   ImageCaptureManager._() {
     final bridge = ShellBridge.instance;
-    bridge.onEventNamed('imageCapture.bufferSize').listen((event) {
+    _track(bridge.onEventNamed('imageCapture.bufferSize').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _bufferSizeController.add(ImageCaptureBufferSize(
         sessionId: (data['sessionId'] as num?)?.toInt() ?? 0,
         width: (data['width'] as num?)?.toInt() ?? 0,
         height: (data['height'] as num?)?.toInt() ?? 0,
       ));
-    });
-    bridge.onEventNamed('imageCapture.shmFormat').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.shmFormat').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _shmFormatController.add(ImageCaptureShmFormat(
         sessionId: (data['sessionId'] as num?)?.toInt() ?? 0,
         format: (data['format'] as num?)?.toInt() ?? 0,
       ));
-    });
-    bridge.onEventNamed('imageCapture.dmabufDevice').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.dmabufDevice').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _dmabufDeviceController.add(ImageCaptureDmabufDevice(
         sessionId: (data['sessionId'] as num?)?.toInt() ?? 0,
         device: data['device'] as Uint8List? ?? Uint8List(0),
       ));
-    });
-    bridge.onEventNamed('imageCapture.dmabufFormat').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.dmabufFormat').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _dmabufFormatController.add(ImageCaptureDmabufFormat(
         sessionId: (data['sessionId'] as num?)?.toInt() ?? 0,
         format: (data['format'] as num?)?.toInt() ?? 0,
         modifiers: data['modifiers'] as Uint8List? ?? Uint8List(0),
       ));
-    });
-    bridge.onEventNamed('imageCapture.sessionDone').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.sessionDone').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _sessionDoneController.add((data['sessionId'] as num?)?.toInt() ?? 0);
-    });
-    bridge.onEventNamed('imageCapture.sessionStopped').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.sessionStopped').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _sessionStoppedController.add(ImageCaptureSessionStopped(
         sessionId: (data['sessionId'] as num?)?.toInt() ?? 0,
       ));
-    });
-    bridge.onEventNamed('imageCapture.frameTransform').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.frameTransform').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _frameTransformController.add(ImageCaptureFrameTransform(
         frameId: (data['frameId'] as num?)?.toInt() ?? 0,
         transform: (data['transform'] as num?)?.toInt() ?? 0,
       ));
-    });
-    bridge.onEventNamed('imageCapture.frameDamage').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.frameDamage').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _frameDamageController.add(ImageCaptureFrameDamage(
         frameId: (data['frameId'] as num?)?.toInt() ?? 0,
@@ -307,8 +313,10 @@ class ImageCaptureManager {
         width: (data['width'] as num?)?.toInt() ?? 0,
         height: (data['height'] as num?)?.toInt() ?? 0,
       ));
-    });
-    bridge.onEventNamed('imageCapture.framePresentationTime').listen((event) {
+    }));
+    _track(bridge
+        .onEventNamed('imageCapture.framePresentationTime')
+        .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _framePresentationController.add(ImageCaptureFramePresentationTime(
         frameId: (data['frameId'] as num?)?.toInt() ?? 0,
@@ -316,42 +324,42 @@ class ImageCaptureManager {
         tvSecLo: (data['tvSecLo'] as num?)?.toInt() ?? 0,
         tvNsec: (data['tvNsec'] as num?)?.toInt() ?? 0,
       ));
-    });
-    bridge.onEventNamed('imageCapture.frameReady').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.frameReady').listen((event) {
       _frameReadyController.add(ImageCaptureFrameReady.fromMap(
           event.data ?? const <String, dynamic>{}));
-    });
-    bridge.onEventNamed('imageCapture.frameFailed').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.frameFailed').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _frameFailedController.add(ImageCaptureFrameFailed(
         frameId: (data['frameId'] as num?)?.toInt() ?? 0,
         reason: (data['reason'] as num?)?.toInt() ?? 0,
       ));
-    });
-    bridge.onEventNamed('imageCapture.cursorEnter').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.cursorEnter').listen((event) {
       _cursorEnterController
           .add((event.data?['cursorSessionId'] as num?)?.toInt() ?? 0);
-    });
-    bridge.onEventNamed('imageCapture.cursorLeave').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.cursorLeave').listen((event) {
       _cursorLeaveController
           .add((event.data?['cursorSessionId'] as num?)?.toInt() ?? 0);
-    });
-    bridge.onEventNamed('imageCapture.cursorPosition').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.cursorPosition').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _cursorPositionController.add(ImageCaptureCursorPosition(
         cursorSessionId: (data['cursorSessionId'] as num?)?.toInt() ?? 0,
         x: (data['x'] as num?)?.toInt() ?? 0,
         y: (data['y'] as num?)?.toInt() ?? 0,
       ));
-    });
-    bridge.onEventNamed('imageCapture.cursorHotspot').listen((event) {
+    }));
+    _track(bridge.onEventNamed('imageCapture.cursorHotspot').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _cursorHotspotController.add(ImageCaptureCursorPosition(
         cursorSessionId: (data['cursorSessionId'] as num?)?.toInt() ?? 0,
         x: (data['x'] as num?)?.toInt() ?? 0,
         y: (data['y'] as num?)?.toInt() ?? 0,
       ));
-    });
+    }));
     unawaited(refresh());
   }
 
@@ -520,6 +528,28 @@ class ImageCaptureManager {
     } finally {
       await session.destroy();
     }
+  }
+
+  Future<void> dispose() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    _subscriptions.clear();
+    await _bufferSizeController.close();
+    await _shmFormatController.close();
+    await _dmabufDeviceController.close();
+    await _dmabufFormatController.close();
+    await _sessionDoneController.close();
+    await _sessionStoppedController.close();
+    await _frameTransformController.close();
+    await _frameDamageController.close();
+    await _framePresentationController.close();
+    await _frameReadyController.close();
+    await _frameFailedController.close();
+    await _cursorEnterController.close();
+    await _cursorLeaveController.close();
+    await _cursorPositionController.close();
+    await _cursorHotspotController.close();
   }
 }
 

@@ -35,9 +35,11 @@ class ScreenSnapshot {
   factory ScreenSnapshot.fromMap(Map<dynamic, dynamic> map) {
     final rawDamage = map['damage'] as List? ?? const [];
     return ScreenSnapshot(
-      width: (map['width'] as num).toInt(),
-      height: (map['height'] as num).toInt(),
-      pixels: map['pixels'] as Uint8List,
+      width: (map['width'] as num?)?.toInt() ?? 0,
+      height: (map['height'] as num?)?.toInt() ?? 0,
+      pixels: map['pixels'] is Uint8List
+          ? map['pixels'] as Uint8List
+          : Uint8List(0),
       format: (map['format'] as num?)?.toInt() ?? 0,
       formatName: map['formatName'] as String? ?? 'unknown',
       flags: (map['flags'] as num?)?.toInt() ?? 0,
@@ -45,14 +47,14 @@ class ScreenSnapshot {
       tvSecHi: (map['tvSecHi'] as num?)?.toInt() ?? 0,
       tvSecLo: (map['tvSecLo'] as num?)?.toInt() ?? 0,
       tvNsec: (map['tvNsec'] as num?)?.toInt() ?? 0,
-      damage: rawDamage
-          .map((e) => Rect.fromLTWH(
-                ((e as Map)['x'] as num).toDouble(),
-                (e['y'] as num).toDouble(),
-                (e['width'] as num).toDouble(),
-                (e['height'] as num).toDouble(),
-              ))
-          .toList(growable: false),
+      damage: rawDamage.whereType<Map>().map((e) {
+        return Rect.fromLTWH(
+          (e['x'] as num?)?.toDouble() ?? 0,
+          (e['y'] as num?)?.toDouble() ?? 0,
+          (e['width'] as num?)?.toDouble() ?? 0,
+          (e['height'] as num?)?.toDouble() ?? 0,
+        );
+      }).toList(growable: false),
     );
   }
 

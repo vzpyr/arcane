@@ -21,9 +21,10 @@ class ExtWorkspaceGroup {
     return ExtWorkspaceGroup(
       groupId: (map['groupId'] as num?)?.toInt() ?? 0,
       capabilities: (map['capabilities'] as num?)?.toInt() ?? 0,
-      outputIds: rawOutputs.map((value) => (value as num).toInt()).toList(),
+      outputIds:
+          rawOutputs.whereType<num>().map((value) => value.toInt()).toList(),
       workspaceIds:
-          rawWorkspaces.map((value) => (value as num).toInt()).toList(),
+          rawWorkspaces.whereType<num>().map((value) => value.toInt()).toList(),
     );
   }
 
@@ -77,8 +78,10 @@ class ExtWorkspace {
       workspaceId: (map['workspaceId'] as num?)?.toInt() ?? 0,
       id: map['id'] as String?,
       name: map['name'] as String?,
-      coordinates:
-          rawCoordinates.map((value) => (value as num).toInt()).toList(),
+      coordinates: rawCoordinates
+          .whereType<num>()
+          .map((value) => value.toInt())
+          .toList(),
       state: (map['state'] as num?)?.toInt() ?? 0,
       capabilities: (map['capabilities'] as num?)?.toInt() ?? 0,
     );
@@ -141,6 +144,12 @@ class ExtWorkspaceEvent {
 class ExtWorkspaceManager {
   static final ExtWorkspaceManager instance = ExtWorkspaceManager._();
 
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  void _track(StreamSubscription<dynamic> subscription) {
+    _subscriptions.add(subscription);
+  }
+
   final Map<int, ExtWorkspaceGroup> _groups = {};
   final Map<int, ExtWorkspace> _workspaces = {};
   final StreamController<int> _groupAddedController =
@@ -188,24 +197,27 @@ class ExtWorkspaceManager {
   bool _initialized = false;
 
   ExtWorkspaceManager._() {
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extWorkspace.workspaceGroup')
         .listen((event) {
       final groupId = (event.data?['groupId'] as num?)?.toInt() ?? 0;
       _groups.putIfAbsent(groupId, () => ExtWorkspaceGroup(groupId: groupId));
       _groupAddedController.add(groupId);
       _groupsChangedController.add(groups);
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('extWorkspace.workspace').listen((event) {
+    _track(ShellBridge.instance
+        .onEventNamed('extWorkspace.workspace')
+        .listen((event) {
       final workspaceId = (event.data?['workspaceId'] as num?)?.toInt() ?? 0;
       _workspaces.putIfAbsent(
           workspaceId, () => ExtWorkspace(workspaceId: workspaceId));
       _workspaceAddedController.add(workspaceId);
       _workspacesChangedController.add(workspaces);
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('extWorkspace.done').listen((event) {
+    _track(
+        ShellBridge.instance.onEventNamed('extWorkspace.done').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       final rawGroups = data['groups'] as List? ?? const [];
       final rawWorkspaces = data['workspaces'] as List? ?? const [];
@@ -226,12 +238,13 @@ class ExtWorkspaceManager {
       );
       _groupsChangedController.add(groups);
       _workspacesChangedController.add(workspaces);
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('extWorkspace.finished').listen((_) {
+    _track(
+        ShellBridge.instance.onEventNamed('extWorkspace.finished').listen((_) {
       _finished = true;
       _finishedController.add(null);
-    });
+    }));
 
     _listenGroupFields();
     _listenWorkspaceFields();
@@ -246,7 +259,7 @@ class ExtWorkspaceManager {
       'workspaceEnter',
       'workspaceLeave',
     ]) {
-      ShellBridge.instance
+      _track(ShellBridge.instance
           .onEventNamed('extWorkspaceGroup.$name')
           .listen((event) {
         final data = event.data ?? const <String, dynamic>{};
@@ -256,16 +269,16 @@ class ExtWorkspaceManager {
         _groups[groupId] = _applyGroupField(current, name, data);
         _groupsChangedController.add(groups);
         _emitGroupEvent(name, data);
-      });
+      }));
     }
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extWorkspaceGroup.removed')
         .listen((event) {
       final groupId = (event.data?['groupId'] as num?)?.toInt() ?? 0;
       _groups.remove(groupId);
       _groupRemovedController.add(groupId);
       _groupsChangedController.add(groups);
-    });
+    }));
   }
 
   ExtWorkspaceGroup _applyGroupField(
@@ -333,7 +346,7 @@ class ExtWorkspaceManager {
       'state',
       'capabilities',
     ]) {
-      ShellBridge.instance
+      _track(ShellBridge.instance
           .onEventNamed('extWorkspaceHandle.$name')
           .listen((event) {
         final data = event.data ?? const <String, dynamic>{};
@@ -343,16 +356,16 @@ class ExtWorkspaceManager {
         _workspaces[workspaceId] = _applyWorkspaceField(current, name, data);
         _workspacesChangedController.add(workspaces);
         _emitWorkspaceEvent(name, data);
-      });
+      }));
     }
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extWorkspaceHandle.removed')
         .listen((event) {
       final workspaceId = (event.data?['workspaceId'] as num?)?.toInt() ?? 0;
       _workspaces.remove(workspaceId);
       _workspaceRemovedController.add(workspaceId);
       _workspacesChangedController.add(workspaces);
-    });
+    }));
   }
 
   ExtWorkspace _applyWorkspaceField(
@@ -385,7 +398,8 @@ class ExtWorkspaceManager {
           workspaceId: workspace.workspaceId,
           id: workspace.id,
           name: workspace.name,
-          coordinates: raw.map((value) => (value as num).toInt()).toList(),
+          coordinates:
+              raw.whereType<num>().map((value) => value.toInt()).toList(),
           state: workspace.state,
           capabilities: workspace.capabilities,
         );
@@ -445,7 +459,8 @@ class ExtWorkspaceManager {
       id: data['id'] as String?,
       name: data['name'] as String?,
       coordinates: rawCoordinates
-          ?.map((value) => (value as num).toInt())
+          ?.whereType<num>()
+          .map((value) => value.toInt())
           .toList(growable: false),
       state: (data['state'] as num?)?.toInt(),
       capabilities: (data['capabilities'] as num?)?.toInt(),
@@ -534,5 +549,30 @@ class ExtWorkspaceManager {
 
   Future<void> stop() async {
     await ShellBridge.instance.extWorkspaceStop();
+  }
+
+  Future<void> dispose() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    _subscriptions.clear();
+    await _groupAddedController.close();
+    await _workspaceAddedController.close();
+    await _groupRemovedController.close();
+    await _workspaceRemovedController.close();
+    await _doneController.close();
+    await _finishedController.close();
+    await _groupsChangedController.close();
+    await _workspacesChangedController.close();
+    await _groupCapabilitiesController.close();
+    await _groupOutputEnterController.close();
+    await _groupOutputLeaveController.close();
+    await _groupWorkspaceEnterController.close();
+    await _groupWorkspaceLeaveController.close();
+    await _workspaceIdController.close();
+    await _workspaceNameController.close();
+    await _workspaceCoordinatesController.close();
+    await _workspaceStateController.close();
+    await _workspaceCapabilitiesController.close();
   }
 }

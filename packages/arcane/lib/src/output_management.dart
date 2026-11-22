@@ -59,7 +59,7 @@ class OutputHead {
       model: map['model'] as String?,
       serialNumber: map['serialNumber'] as String?,
       adaptiveSync: (map['adaptiveSync'] as num?)?.toInt(),
-      modeIds: rawModes.map((value) => (value as num).toInt()).toList(),
+      modeIds: rawModes.whereType<num>().map((value) => value.toInt()).toList(),
     );
   }
 
@@ -215,6 +215,12 @@ class OutputManagementDone {
 class OutputManager {
   static final OutputManager instance = OutputManager._();
 
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  void _track(StreamSubscription<dynamic> subscription) {
+    _subscriptions.add(subscription);
+  }
+
   final Map<int, OutputHead> _heads = {};
   final Map<int, OutputMode> _modes = {};
   final StreamController<int> _headAddedController =
@@ -276,14 +282,18 @@ class OutputManager {
   bool _initialized = false;
 
   OutputManager._() {
-    ShellBridge.instance.onEventNamed('outputManagement.head').listen((event) {
+    _track(ShellBridge.instance
+        .onEventNamed('outputManagement.head')
+        .listen((event) {
       final headId = (event.data?['headId'] as num?)?.toInt() ?? 0;
       _heads.putIfAbsent(headId, () => OutputHead(headId: headId));
       _headAddedController.add(headId);
       _headsChangedController.add(heads);
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('outputManagement.done').listen((event) {
+    _track(ShellBridge.instance
+        .onEventNamed('outputManagement.done')
+        .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       final serial = (data['serial'] as num?)?.toInt() ?? 0;
       final raw = data['heads'] as List? ?? const [];
@@ -297,51 +307,53 @@ class OutputManager {
       final done = OutputManagementDone(serial: serial, heads: heads);
       _doneController.add(done);
       _headsChangedController.add(heads);
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('outputManagementHead.finished')
         .listen((event) {
       final headId = (event.data?['headId'] as num?)?.toInt() ?? 0;
       _heads.remove(headId);
       _headFinishedController.add(headId);
       _headsChangedController.add(heads);
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('outputManagementMode.finished')
         .listen((event) {
       final modeId = (event.data?['modeId'] as num?)?.toInt() ?? 0;
       _modes.remove(modeId);
       _modeFinishedController.add(modeId);
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('outputManagement.finished').listen((_) {
+    _track(ShellBridge.instance
+        .onEventNamed('outputManagement.finished')
+        .listen((_) {
       _finished = true;
       _heads.clear();
       _modes.clear();
       _headsChangedController.add(heads);
       _finishedController.add(null);
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('outputManagementConfiguration.succeeded')
         .listen((event) {
       _configurationSucceededController
           .add(Map<String, dynamic>.from(event.data ?? const {}));
-    });
-    ShellBridge.instance
+    }));
+    _track(ShellBridge.instance
         .onEventNamed('outputManagementConfiguration.failed')
         .listen((event) {
       _configurationFailedController
           .add(Map<String, dynamic>.from(event.data ?? const {}));
-    });
-    ShellBridge.instance
+    }));
+    _track(ShellBridge.instance
         .onEventNamed('outputManagementConfiguration.cancelled')
         .listen((event) {
       _configurationCancelledController
           .add(Map<String, dynamic>.from(event.data ?? const {}));
-    });
+    }));
 
     _listenHeadFields();
     _listenModeFields();
@@ -351,7 +363,7 @@ class OutputManager {
   void _listenHeadFields() {
     const names = _headEventNames;
     for (final name in names) {
-      ShellBridge.instance
+      _track(ShellBridge.instance
           .onEventNamed('outputManagementHead.$name')
           .listen((event) {
         final data = event.data ?? const <String, dynamic>{};
@@ -361,7 +373,7 @@ class OutputManager {
         _heads[headId] = _applyHeadField(current, name, data);
         _headsChangedController.add(heads);
         _headEventControllers[name]?.add(Map<String, dynamic>.from(data));
-      });
+      }));
     }
   }
 
@@ -466,7 +478,7 @@ class OutputManager {
   }
 
   void _listenModeFields() {
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('outputManagementMode.size')
         .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
@@ -481,8 +493,8 @@ class OutputManager {
         preferred: current.preferred,
       );
       _modeEventControllers['size']?.add(Map<String, dynamic>.from(data));
-    });
-    ShellBridge.instance
+    }));
+    _track(ShellBridge.instance
         .onEventNamed('outputManagementMode.refresh')
         .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
@@ -497,8 +509,8 @@ class OutputManager {
         preferred: current.preferred,
       );
       _modeEventControllers['refresh']?.add(Map<String, dynamic>.from(data));
-    });
-    ShellBridge.instance
+    }));
+    _track(ShellBridge.instance
         .onEventNamed('outputManagementMode.preferred')
         .listen((event) {
       final modeId = (event.data?['modeId'] as num?)?.toInt() ?? 0;
@@ -513,7 +525,7 @@ class OutputManager {
       );
       _modeEventControllers['preferred']
           ?.add(Map<String, dynamic>.from(event.data ?? const {}));
-    });
+    }));
   }
 
   bool get supported => _supported;
@@ -611,5 +623,21 @@ class OutputManager {
 
   Future<void> stop() async {
     await ShellBridge.instance.outputManagementStop();
+  }
+
+  Future<void> dispose() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    _subscriptions.clear();
+    await _headAddedController.close();
+    await _headFinishedController.close();
+    await _modeFinishedController.close();
+    await _doneController.close();
+    await _headsChangedController.close();
+    await _configurationSucceededController.close();
+    await _configurationFailedController.close();
+    await _configurationCancelledController.close();
+    await _finishedController.close();
   }
 }

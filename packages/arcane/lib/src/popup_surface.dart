@@ -56,6 +56,8 @@ class PopupSurfaceController {
   void attach(int viewId) => _viewId = viewId;
   void detach() => _viewId = null;
 
+  void dispose() => detach();
+
   Future<void> grab(int serial) async {
     final id = _viewId;
     if (id == null) return;
@@ -190,7 +192,6 @@ class _PopupSurfaceState extends State<PopupSurface>
     WidgetsBinding.instance.addObserver(this);
     _closeSub = ShellBridge.instance.onWindowCloseRequested.listen((viewId) {
       if (viewId == _viewId) {
-        debugPrint('PopupSurface: dismiss requested for viewId=$_viewId');
         widget.onDismissed?.call();
       }
     });
@@ -236,10 +237,7 @@ class _PopupSurfaceState extends State<PopupSurface>
 
   Future<void> _createPopup(int parentViewId) async {
     final cfg = _makeConfig(parentViewId);
-    debugPrint(
-        'PopupSurface: creating popup parentViewId=$parentViewId config=$cfg');
     final viewId = await ShellBridge.instance.createPopup(cfg);
-    debugPrint('PopupSurface: created popup viewId=$viewId');
     if (!mounted) {
       ShellBridge.instance.destroySurface(viewId);
       return;
@@ -254,8 +252,6 @@ class _PopupSurfaceState extends State<PopupSurface>
   void _resolveView() {
     if (_viewId == null) return;
     final view = PlatformDispatcher.instance.view(id: _viewId!);
-    debugPrint(
-        'PopupSurface._resolveView viewId=$_viewId found view=$view (all views: ${PlatformDispatcher.instance.views.map((v) => v.viewId).toList()})');
     if (view != null) {
       if (mounted) {
         setState(() {
@@ -278,7 +274,6 @@ class _PopupSurfaceState extends State<PopupSurface>
     _closeSub?.cancel();
     widget.controller?.detach();
     if (_viewId != null) {
-      debugPrint('PopupSurface: disposing viewId=$_viewId');
       ShellBridge.instance.destroySurface(_viewId!);
     }
     _registry?.dispose();

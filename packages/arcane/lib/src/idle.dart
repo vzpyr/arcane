@@ -55,6 +55,12 @@ class IdleNotificationInfo {
 class IdleManager {
   static final IdleManager instance = IdleManager._();
 
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  void _track(StreamSubscription<dynamic> subscription) {
+    _subscriptions.add(subscription);
+  }
+
   final StreamController<int> _idledController =
       StreamController<int>.broadcast();
   final StreamController<int> _resumedController =
@@ -67,14 +73,14 @@ class IdleManager {
   bool _initialized = false;
 
   IdleManager._() {
-    ShellBridge.instance.onEventNamed('idle.idled').listen((event) {
+    _track(ShellBridge.instance.onEventNamed('idle.idled').listen((event) {
       final id = (event.data?['notificationId'] as num?)?.toInt() ?? 0;
       _idledController.add(id);
-    });
-    ShellBridge.instance.onEventNamed('idle.resumed').listen((event) {
+    }));
+    _track(ShellBridge.instance.onEventNamed('idle.resumed').listen((event) {
       final id = (event.data?['notificationId'] as num?)?.toInt() ?? 0;
       _resumedController.add(id);
-    });
+    }));
     unawaited(refresh());
   }
 
@@ -139,5 +145,14 @@ class IdleManager {
   Future<void> destroyInhibitManager() async {
     await ShellBridge.instance.idleDestroyInhibitManager();
     _inhibitSupported = false;
+  }
+
+  Future<void> dispose() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    _subscriptions.clear();
+    await _idledController.close();
+    await _resumedController.close();
   }
 }

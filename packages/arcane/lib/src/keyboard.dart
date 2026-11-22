@@ -116,11 +116,13 @@ class Keyboard {
           viewId: (data['viewId'] as num?)?.toInt() ?? 0,
           serial: (data['serial'] as num?)?.toInt() ?? 0,
           rawKeys: (data['rawKeys'] as List?)
-                  ?.map((e) => (e as num).toInt())
+                  ?.whereType<num>()
+                  .map((e) => e.toInt())
                   .toList(growable: false) ??
               const [],
           keysyms: (data['keysyms'] as List?)
-                  ?.map((e) => (e as num).toInt())
+                  ?.whereType<num>()
+                  .map((e) => e.toInt())
                   .toList(growable: false) ??
               const [],
         );

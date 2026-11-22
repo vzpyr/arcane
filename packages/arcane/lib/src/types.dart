@@ -76,9 +76,9 @@ class WlOutputMode {
   });
 
   factory WlOutputMode.fromMap(Map<dynamic, dynamic> map) => WlOutputMode(
-        width: (map['width'] as num).toInt(),
-        height: (map['height'] as num).toInt(),
-        refreshMilliHz: (map['refreshMilliHz'] as num).toInt(),
+        width: (map['width'] as num?)?.toInt() ?? 0,
+        height: (map['height'] as num?)?.toInt() ?? 0,
+        refreshMilliHz: (map['refreshMilliHz'] as num?)?.toInt() ?? 0,
         current: map['current'] as bool? ?? false,
         preferred: map['preferred'] as bool? ?? false,
       );
@@ -148,7 +148,7 @@ class WlOutput {
     final logicalSize = map['logicalSize'] as Map?;
     final modes = map['modes'] as List?;
     return WlOutput(
-      id: (map['id'] as num).toInt(),
+      id: (map['id'] as num?)?.toInt() ?? 0,
       name: map['name'] as String?,
       description: map['description'] as String?,
       make: map['make'] as String? ?? '',
@@ -156,14 +156,14 @@ class WlOutput {
       location: location == null
           ? Offset.zero
           : Offset(
-              (location['x'] as num).toDouble(),
-              (location['y'] as num).toDouble(),
+              (location['x'] as num?)?.toDouble() ?? 0,
+              (location['y'] as num?)?.toDouble() ?? 0,
             ),
       physicalSize: physical == null
           ? Size.zero
           : Size(
-              (physical['width'] as num).toDouble(),
-              (physical['height'] as num).toDouble(),
+              (physical['width'] as num?)?.toDouble() ?? 0,
+              (physical['height'] as num?)?.toDouble() ?? 0,
             ),
       subpixel: (map['subpixel'] as num?)?.toInt() ?? 0,
       subpixelName: map['subpixelName'] as String? ?? 'unknown',
@@ -173,19 +173,20 @@ class WlOutput {
       modes: modes == null
           ? const []
           : modes
-              .map((e) => WlOutputMode.fromMap(e as Map))
+              .whereType<Map>()
+              .map(WlOutputMode.fromMap)
               .toList(growable: false),
       logicalPosition: logicalPosition == null
           ? null
           : Offset(
-              (logicalPosition['x'] as num).toDouble(),
-              (logicalPosition['y'] as num).toDouble(),
+              (logicalPosition['x'] as num?)?.toDouble() ?? 0,
+              (logicalPosition['y'] as num?)?.toDouble() ?? 0,
             ),
       logicalSize: logicalSize == null
           ? null
           : Size(
-              (logicalSize['width'] as num).toDouble(),
-              (logicalSize['height'] as num).toDouble(),
+              (logicalSize['width'] as num?)?.toDouble() ?? 0,
+              (logicalSize['height'] as num?)?.toDouble() ?? 0,
             ),
     );
   }

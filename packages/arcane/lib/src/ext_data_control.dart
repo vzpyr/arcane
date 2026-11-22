@@ -70,6 +70,12 @@ class ExtDataControlOfferInfo {
 class ExtDataControl {
   static final ExtDataControl instance = ExtDataControl._();
 
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  void _track(StreamSubscription<dynamic> subscription) {
+    _subscriptions.add(subscription);
+  }
+
   final Map<int, ExtDataControlOfferInfo> _offers = {};
   final StreamController<int> _dataOfferController =
       StreamController<int>.broadcast();
@@ -94,7 +100,7 @@ class ExtDataControl {
   bool _initialized = false;
 
   ExtDataControl._() {
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extDataControl.dataOffer')
         .listen((event) {
       final offerId = (event.data?['offerId'] as num?)?.toInt() ?? 0;
@@ -103,25 +109,25 @@ class ExtDataControl {
         () => ExtDataControlOfferInfo(offerId: offerId),
       );
       _dataOfferController.add(offerId);
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extDataControl.selection')
         .listen((event) {
       final offerId = (event.data?['offerId'] as num?)?.toInt();
       _currentOfferId = offerId;
       _selectionController.add(offerId);
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extDataControl.primarySelection')
         .listen((event) {
       final offerId = (event.data?['offerId'] as num?)?.toInt();
       _primaryOfferId = offerId;
       _primarySelectionController.add(offerId);
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extDataControlOffer.offer')
         .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
@@ -135,29 +141,31 @@ class ExtDataControl {
             : [...current.mimeTypes, mimeType],
       );
       _offerController.add(Map<String, dynamic>.from(data));
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extDataControlSource.send')
         .listen((event) {
       _sourceSendController
           .add(Map<String, dynamic>.from(event.data ?? const {}));
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extDataControlSource.cancelled')
         .listen((event) {
       _sourceCancelledController
           .add(Map<String, dynamic>.from(event.data ?? const {}));
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('extDataControl.finished').listen((_) {
+    _track(ShellBridge.instance
+        .onEventNamed('extDataControl.finished')
+        .listen((_) {
       _currentOfferId = null;
       _primaryOfferId = null;
       _offers.clear();
       _deviceCreated = false;
       _finishedController.add(null);
-    });
+    }));
 
     unawaited(refresh());
   }
@@ -237,5 +245,19 @@ class ExtDataControl {
   ExtDataControlOffer? offer(int offerId) {
     if (!_offers.containsKey(offerId)) return null;
     return ExtDataControlOffer(offerId);
+  }
+
+  Future<void> dispose() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    _subscriptions.clear();
+    await _dataOfferController.close();
+    await _selectionController.close();
+    await _primarySelectionController.close();
+    await _offerController.close();
+    await _sourceSendController.close();
+    await _sourceCancelledController.close();
+    await _finishedController.close();
   }
 }

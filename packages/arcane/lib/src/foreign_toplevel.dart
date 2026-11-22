@@ -61,11 +61,11 @@ class ForeignToplevel {
     final rawOutputs = map['outputIds'] as List? ?? [];
     final rawState = map['state'] as List? ?? [];
     return ForeignToplevel(
-      handleId: (map['handleId'] as num).toInt(),
+      handleId: (map['handleId'] as num?)?.toInt() ?? 0,
       title: map['title'] as String? ?? '',
       appId: map['appId'] as String? ?? '',
-      outputIds: rawOutputs.map((e) => (e as num).toInt()).toList(),
-      state: rawState.map((e) => (e as num).toInt()).toList(),
+      outputIds: rawOutputs.whereType<num>().map((e) => e.toInt()).toList(),
+      state: rawState.whereType<num>().map((e) => e.toInt()).toList(),
       maximized: map['maximized'] as bool? ?? false,
       minimized: map['minimized'] as bool? ?? false,
       activated: map['activated'] as bool? ?? false,
@@ -155,6 +155,12 @@ class ForeignToplevel {
 class ForeignToplevelManager {
   static final ForeignToplevelManager instance = ForeignToplevelManager._();
 
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  void _track(StreamSubscription<dynamic> subscription) {
+    _subscriptions.add(subscription);
+  }
+
   final Map<int, ForeignToplevel> _cachedToplevels = {};
   final StreamController<ForeignToplevel> _updatedController =
       StreamController<ForeignToplevel>.broadcast();
@@ -184,12 +190,16 @@ class ForeignToplevelManager {
   bool _initialized = false;
 
   ForeignToplevelManager._() {
-    ShellBridge.instance.onEventNamed('foreignToplevel.added').listen((event) {
+    _track(ShellBridge.instance
+        .onEventNamed('foreignToplevel.added')
+        .listen((event) {
       final handleId = (event.data?['handleId'] as num?)?.toInt() ?? 0;
       _addedController.add(handleId);
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('foreignToplevel.title').listen((event) {
+    _track(ShellBridge.instance
+        .onEventNamed('foreignToplevel.title')
+        .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       final handleId = (data['handleId'] as num?)?.toInt() ?? 0;
       final title = data['title'] as String? ?? '';
@@ -209,9 +219,11 @@ class ForeignToplevelManager {
         ));
       }
       _titleController.add(data);
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('foreignToplevel.appId').listen((event) {
+    _track(ShellBridge.instance
+        .onEventNamed('foreignToplevel.appId')
+        .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       final handleId = (data['handleId'] as num?)?.toInt() ?? 0;
       final appId = data['appId'] as String? ?? '';
@@ -231,9 +243,9 @@ class ForeignToplevelManager {
         ));
       }
       _appIdController.add(data);
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('foreignToplevel.outputEnter')
         .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
@@ -256,9 +268,9 @@ class ForeignToplevelManager {
       }
       _outputEnterController.add(
           ForeignToplevelOutputEvent(handleId: handleId, outputId: outputId));
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('foreignToplevel.outputLeave')
         .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
@@ -281,13 +293,16 @@ class ForeignToplevelManager {
       }
       _outputLeaveController.add(
           ForeignToplevelOutputEvent(handleId: handleId, outputId: outputId));
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('foreignToplevel.state').listen((event) {
+    _track(ShellBridge.instance
+        .onEventNamed('foreignToplevel.state')
+        .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       final handleId = (data['handleId'] as num?)?.toInt() ?? 0;
       final state = (data['state'] as List?)
-              ?.map((e) => (e as num).toInt())
+              ?.whereType<num>()
+              .map((e) => e.toInt())
               .toList(growable: false) ??
           const <int>[];
       final current = _cachedToplevels[handleId];
@@ -307,9 +322,11 @@ class ForeignToplevelManager {
       }
       _stateController
           .add(ForeignToplevelStateEvent(handleId: handleId, state: state));
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('foreignToplevel.parent').listen((event) {
+    _track(ShellBridge.instance
+        .onEventNamed('foreignToplevel.parent')
+        .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       final handleId = (data['handleId'] as num?)?.toInt() ?? 0;
       final parentHandleId = (data['parentHandleId'] as num?)?.toInt();
@@ -332,27 +349,33 @@ class ForeignToplevelManager {
         handleId: handleId,
         parentHandleId: parentHandleId,
       ));
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('foreignToplevel.done').listen((event) {
+    _track(ShellBridge.instance
+        .onEventNamed('foreignToplevel.done')
+        .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       final toplevel = ForeignToplevel.fromMap(data);
       _cache(toplevel);
       _doneController.add(toplevel);
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('foreignToplevel.closed').listen((event) {
+    _track(ShellBridge.instance
+        .onEventNamed('foreignToplevel.closed')
+        .listen((event) {
       final handleId = (event.data?['handleId'] as num?)?.toInt() ?? 0;
       _cachedToplevels.remove(handleId);
       _closedController.add(handleId);
       _toplevelsChangedController.add(toplevels);
-    });
+    }));
 
-    ShellBridge.instance.onEventNamed('foreignToplevel.finished').listen((_) {
+    _track(ShellBridge.instance
+        .onEventNamed('foreignToplevel.finished')
+        .listen((_) {
       _cachedToplevels.clear();
       _finishedController.add(null);
       _toplevelsChangedController.add(toplevels);
-    });
+    }));
   }
 
   void _cache(ForeignToplevel toplevel) {
@@ -397,4 +420,23 @@ class ForeignToplevelManager {
   }
 
   bool get isInitialized => _initialized;
+
+  Future<void> dispose() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    _subscriptions.clear();
+    await _updatedController.close();
+    await _closedController.close();
+    await _toplevelsChangedController.close();
+    await _addedController.close();
+    await _titleController.close();
+    await _appIdController.close();
+    await _outputEnterController.close();
+    await _outputLeaveController.close();
+    await _stateController.close();
+    await _parentController.close();
+    await _doneController.close();
+    await _finishedController.close();
+  }
 }

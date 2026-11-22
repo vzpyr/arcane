@@ -18,7 +18,7 @@ class ExtForeignToplevel {
 
   factory ExtForeignToplevel.fromMap(Map<dynamic, dynamic> map) {
     return ExtForeignToplevel(
-      handleId: (map['handleId'] as num).toInt(),
+      handleId: (map['handleId'] as num?)?.toInt() ?? 0,
       title: map['title'] as String?,
       appId: map['appId'] as String?,
       identifier: map['identifier'] as String?,
@@ -55,6 +55,12 @@ class ExtForeignToplevel {
 class ExtForeignToplevelList {
   static final ExtForeignToplevelList instance = ExtForeignToplevelList._();
 
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  void _track(StreamSubscription<dynamic> subscription) {
+    _subscriptions.add(subscription);
+  }
+
   final Map<int, ExtForeignToplevel> _cache = {};
   final StreamController<int> _addedController =
       StreamController<int>.broadcast();
@@ -80,15 +86,15 @@ class ExtForeignToplevelList {
   bool _initialized = false;
 
   ExtForeignToplevelList._() {
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extForeignToplevel.toplevel')
         .listen((event) {
       final id = (event.data?['handleId'] as num?)?.toInt() ?? 0;
       _cache.putIfAbsent(id, () => ExtForeignToplevel(handleId: id));
       _addedController.add(id);
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extForeignToplevel.title')
         .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
@@ -103,9 +109,9 @@ class ExtForeignToplevelList {
         );
       }
       _titleController.add(Map<String, dynamic>.from(data));
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extForeignToplevel.appId')
         .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
@@ -120,9 +126,9 @@ class ExtForeignToplevelList {
         );
       }
       _appIdController.add(Map<String, dynamic>.from(data));
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extForeignToplevel.identifier')
         .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
@@ -137,9 +143,9 @@ class ExtForeignToplevelList {
         );
       }
       _identifierController.add(Map<String, dynamic>.from(data));
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extForeignToplevel.done')
         .listen((event) {
       final toplevel = ExtForeignToplevel.fromMap(event.data ?? const {});
@@ -147,23 +153,23 @@ class ExtForeignToplevelList {
       _doneController.add(toplevel);
       _updatedController.add(toplevel);
       _changedController.add(toplevels);
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extForeignToplevel.closed')
         .listen((event) {
       final id = (event.data?['handleId'] as num?)?.toInt() ?? 0;
       _cache.remove(id);
       _closedController.add(id);
       _changedController.add(toplevels);
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('extForeignToplevel.finished')
         .listen((_) {
       _finished = true;
       _finishedController.add(null);
-    });
+    }));
     unawaited(refresh());
   }
 
@@ -208,5 +214,21 @@ class ExtForeignToplevelList {
     _cache.clear();
     _finished = false;
     _changedController.add(toplevels);
+  }
+
+  Future<void> dispose() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    _subscriptions.clear();
+    await _addedController.close();
+    await _doneController.close();
+    await _updatedController.close();
+    await _closedController.close();
+    await _titleController.close();
+    await _appIdController.close();
+    await _identifierController.close();
+    await _finishedController.close();
+    await _changedController.close();
   }
 }

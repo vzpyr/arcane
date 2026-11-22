@@ -53,6 +53,8 @@ class WindowSurfaceController {
   void attach(int viewId) => _viewId = viewId;
   void detach() => _viewId = null;
 
+  void dispose() => detach();
+
   Future<void> setTitle(String title) async {
     final id = _viewId;
     if (id == null) return;
@@ -164,8 +166,8 @@ class WindowSurfaceController {
           suggestedBounds: bounds == null
               ? null
               : Size(
-                  (bounds['width'] as num).toDouble(),
-                  (bounds['height'] as num).toDouble(),
+                  (bounds['width'] as num?)?.toDouble() ?? 0,
+                  (bounds['height'] as num?)?.toDouble() ?? 0,
                 ),
           decorationMode: data['decorationMode'] as String? ?? 'client',
           stateBits: (data['stateBits'] as num?)?.toInt() ?? 0,

@@ -70,6 +70,12 @@ class PrimarySelectionOfferInfo {
 class PrimarySelection {
   static final PrimarySelection instance = PrimarySelection._();
 
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  void _track(StreamSubscription<dynamic> subscription) {
+    _subscriptions.add(subscription);
+  }
+
   final Map<int, PrimarySelectionOfferInfo> _offers = {};
   final StreamController<int> _dataOfferController =
       StreamController<int>.broadcast();
@@ -91,7 +97,7 @@ class PrimarySelection {
   bool _initialized = false;
 
   PrimarySelection._() {
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('primarySelection.dataOffer')
         .listen((event) {
       final offerId = (event.data?['offerId'] as num?)?.toInt() ?? 0;
@@ -100,17 +106,17 @@ class PrimarySelection {
         () => PrimarySelectionOfferInfo(offerId: offerId),
       );
       _dataOfferController.add(offerId);
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('primarySelection.selection')
         .listen((event) {
       final offerId = (event.data?['offerId'] as num?)?.toInt();
       _currentOfferId = offerId;
       _selectionController.add(offerId);
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('primarySelectionOffer.offer')
         .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
@@ -124,21 +130,21 @@ class PrimarySelection {
             : [...current.mimeTypes, mimeType],
       );
       _offerController.add(Map<String, dynamic>.from(data));
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('primarySelectionSource.send')
         .listen((event) {
       _sourceSendController
           .add(Map<String, dynamic>.from(event.data ?? const {}));
-    });
+    }));
 
-    ShellBridge.instance
+    _track(ShellBridge.instance
         .onEventNamed('primarySelectionSource.cancelled')
         .listen((event) {
       _sourceCancelledController
           .add(Map<String, dynamic>.from(event.data ?? const {}));
-    });
+    }));
 
     unawaited(refresh());
   }
@@ -218,5 +224,18 @@ class PrimarySelection {
   PrimarySelectionOffer? offer(int offerId) {
     if (!_offers.containsKey(offerId)) return null;
     return PrimarySelectionOffer(offerId);
+  }
+
+  Future<void> dispose() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    _subscriptions.clear();
+    await _dataOfferController.close();
+    await _selectionController.close();
+    await _offerController.close();
+    await _sourceSendController.close();
+    await _sourceCancelledController.close();
+    await _finishedController.close();
   }
 }

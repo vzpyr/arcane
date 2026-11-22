@@ -123,6 +123,12 @@ class TextInputV3State {
 class TextInputV3 {
   static final TextInputV3 instance = TextInputV3._();
 
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  void _track(StreamSubscription<dynamic> subscription) {
+    _subscriptions.add(subscription);
+  }
+
   final StreamController<TextInputV3EnterEvent> _enterController =
       StreamController<TextInputV3EnterEvent>.broadcast();
   final StreamController<TextInputV3LeaveEvent> _leaveController =
@@ -148,61 +154,63 @@ class TextInputV3 {
 
   TextInputV3._() {
     final bridge = ShellBridge.instance;
-    bridge.onEventNamed('textInputV3.enter').listen((event) {
+    _track(bridge.onEventNamed('textInputV3.enter').listen((event) {
       _enterController.add(TextInputV3EnterEvent(
         viewId: (event.data?['viewId'] as num?)?.toInt(),
       ));
-    });
-    bridge.onEventNamed('textInputV3.leave').listen((event) {
+    }));
+    _track(bridge.onEventNamed('textInputV3.leave').listen((event) {
       _leaveController.add(TextInputV3LeaveEvent(
         viewId: (event.data?['viewId'] as num?)?.toInt(),
       ));
-    });
-    bridge.onEventNamed('textInputV3.preedit').listen((event) {
+    }));
+    _track(bridge.onEventNamed('textInputV3.preedit').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _preeditController.add(TextInputV3PreeditEvent(
         text: data['text'] as String?,
         cursorBegin: (data['cursorBegin'] as num?)?.toInt() ?? -1,
         cursorEnd: (data['cursorEnd'] as num?)?.toInt() ?? -1,
       ));
-    });
-    bridge.onEventNamed('textInputV3.commit').listen((event) {
+    }));
+    _track(bridge.onEventNamed('textInputV3.commit').listen((event) {
       _commitController.add(TextInputV3CommitEvent(
         text: event.data?['text'] as String?,
       ));
-    });
-    bridge.onEventNamed('textInputV3.deleteSurroundingText').listen((event) {
+    }));
+    _track(bridge
+        .onEventNamed('textInputV3.deleteSurroundingText')
+        .listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _deleteController.add(TextInputV3DeleteSurroundingTextEvent(
         beforeLength: (data['beforeLength'] as num?)?.toInt() ?? 0,
         afterLength: (data['afterLength'] as num?)?.toInt() ?? 0,
       ));
-    });
-    bridge.onEventNamed('textInputV3.done').listen((event) {
+    }));
+    _track(bridge.onEventNamed('textInputV3.done').listen((event) {
       _doneController.add(TextInputV3DoneEvent(
         serial: (event.data?['serial'] as num?)?.toInt() ?? 0,
       ));
-    });
-    bridge.onEventNamed('textInputV3.action').listen((event) {
+    }));
+    _track(bridge.onEventNamed('textInputV3.action').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _actionController.add(TextInputV3ActionEvent(
         action: (data['action'] as num?)?.toInt() ?? 0,
         serial: (data['serial'] as num?)?.toInt() ?? 0,
       ));
-    });
-    bridge.onEventNamed('textInputV3.language').listen((event) {
+    }));
+    _track(bridge.onEventNamed('textInputV3.language').listen((event) {
       _languageController.add(TextInputV3LanguageEvent(
         language: event.data?['language'] as String? ?? '',
       ));
-    });
-    bridge.onEventNamed('textInputV3.preeditHint').listen((event) {
+    }));
+    _track(bridge.onEventNamed('textInputV3.preeditHint').listen((event) {
       final data = event.data ?? const <String, dynamic>{};
       _preeditHintController.add(TextInputV3PreeditHintEvent(
         start: (data['start'] as num?)?.toInt() ?? 0,
         end: (data['end'] as num?)?.toInt() ?? 0,
         hint: (data['hint'] as num?)?.toInt() ?? 0,
       ));
-    });
+    }));
     unawaited(refresh());
   }
 
@@ -268,4 +276,20 @@ class TextInputV3 {
 
   Future<void> destroyManager() =>
       ShellBridge.instance.textInputV3DestroyManager();
+
+  Future<void> dispose() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    _subscriptions.clear();
+    await _enterController.close();
+    await _leaveController.close();
+    await _preeditController.close();
+    await _commitController.close();
+    await _deleteController.close();
+    await _doneController.close();
+    await _actionController.close();
+    await _languageController.close();
+    await _preeditHintController.close();
+  }
 }

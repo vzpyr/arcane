@@ -31,6 +31,8 @@ class LayerSurfaceController {
   void attach(int viewId) => _viewId = viewId;
   void detach() => _viewId = null;
 
+  void dispose() => detach();
+
   Future<void> setLayer(WlLayer layer) async {
     final id = _viewId;
     if (id == null) return;
@@ -165,7 +167,6 @@ class _LayerSurfaceState extends State<LayerSurface>
   Future<void> _createSurface() async {
     final generation = ++_generation;
     final viewId = await ShellBridge.instance.createLayerSurface(_makeConfig());
-    debugPrint('LayerSurface._createSurface viewId=$viewId');
     if (!mounted || generation != _generation) {
       ShellBridge.instance.destroySurface(viewId);
       return;
@@ -204,8 +205,6 @@ class _LayerSurfaceState extends State<LayerSurface>
   void _resolveView() {
     if (_viewId == null) return;
     final view = PlatformDispatcher.instance.view(id: _viewId!);
-    debugPrint(
-        'LayerSurface._resolveView viewId=$_viewId found view=$view (all views: ${PlatformDispatcher.instance.views.map((v) => v.viewId).toList()})');
     if (view != null) {
       if (mounted) {
         setState(() {
