@@ -186,6 +186,7 @@ pub struct WaylandState {
     pub session_lock_manager: Option<ExtSessionLockManagerV1>,
     pub active_lock: Option<ExtSessionLockV1>,
     pub active_lock_id: Option<u64>,
+    pub lock_locked: bool,
     pub next_lock_id: u64,
     pub screencopy_manager: Option<ZwlrScreencopyManagerV1>,
     pub active_screencopies: HashMap<u32, ScreencopyFrameState>,
@@ -301,6 +302,7 @@ impl WaylandState {
             session_lock_manager,
             active_lock: None,
             active_lock_id: None,
+            lock_locked: false,
             next_lock_id: 1,
             screencopy_manager,
             active_screencopies: HashMap::new(),
@@ -1768,7 +1770,7 @@ impl WaylandState {
         &mut self,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
-        let Some(manager) = &self.session_lock_manager else {
+        let Some(manager) = self.session_lock_manager.clone() else {
             if let Some(engine) = &self.engine {
                 let err = StandardMethodCodec::encode_error_envelope(
                     "UNSUPPORTED",
@@ -1781,22 +1783,34 @@ impl WaylandState {
         };
 
         if self.active_lock.is_some() {
-            if let Some(engine) = &self.engine {
-                let err = StandardMethodCodec::encode_error_envelope(
-                    "ALREADY_LOCKED",
-                    "A session lock is already active",
-                    &Value::Null,
-                );
-                engine.send_platform_message_response(response_handle, &err);
+            if self.lock_locked {
+                if let Some(engine) = &self.engine {
+                    let err = StandardMethodCodec::encode_error_envelope(
+                        "ALREADY_LOCKED",
+                        "A session lock is already active",
+                        &Value::Null,
+                    );
+                    engine.send_platform_message_response(response_handle, &err);
+                }
+                return;
             }
-            return;
+            if let Some(lock) = self.active_lock.take() {
+                self.cleanup_lock_surfaces();
+                lock.unlock_and_destroy();
+                self.active_lock_id = None;
+                self.lock_locked = false;
+                let _ = self.conn.flush();
+                crate::logging::info("Destroyed stale session lock", Some("lock"), None);
+            }
         }
 
+        crate::logging::info("Acquiring session lock", Some("lock"), None);
         let lock = manager.lock(&self.qh, ());
         let lock_id = self.next_lock_id;
         self.next_lock_id += 1;
         self.active_lock = Some(lock);
         self.active_lock_id = Some(lock_id);
+        self.lock_locked = false;
         if let Some(engine) = &self.engine
             && !response_handle.is_null()
         {
@@ -1805,6 +1819,11 @@ impl WaylandState {
         }
         self.flush_vsync();
         let _ = self.conn.flush();
+        crate::logging::info(
+            "Session lock requested",
+            Some("lock"),
+            Some(&format!("lock_id: {}", lock_id)),
+        );
     }
 
     fn handle_destroy_session_lock(
@@ -1813,9 +1832,11 @@ impl WaylandState {
     ) {
         if let Some(lock) = self.active_lock.take() {
             self.cleanup_lock_surfaces();
-            lock.destroy();
+            lock.unlock_and_destroy();
             self.active_lock_id = None;
+            self.lock_locked = false;
             let _ = self.conn.flush();
+            crate::logging::info("Destroyed session lock", Some("lock"), None);
         }
         if let Some(engine) = &self.engine
             && !response_handle.is_null()
@@ -1919,6 +1940,7 @@ impl WaylandState {
             let lock_id = self.active_lock_id.take().unwrap_or(0);
             self.cleanup_lock_surfaces();
             lock.unlock_and_destroy();
+            self.lock_locked = false;
             self.emit(
                 "sessionLock.unlocked",
                 Value::Map(vec![(
@@ -1932,6 +1954,11 @@ impl WaylandState {
                 engine.send_platform_message("arcane", &encoded);
             }
             let _ = self.conn.flush();
+            crate::logging::info(
+                "Unlocked session lock",
+                Some("lock"),
+                Some(&format!("lock_id: {}", lock_id)),
+            );
         }
 
         if let Some(engine) = &self.engine
@@ -7624,6 +7651,7 @@ impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
                     None,
                 );
                 let lock_id = state.active_lock_id.unwrap_or(0);
+                state.lock_locked = true;
                 state.emit(
                     "sessionLock.locked",
                     Value::Map(vec![(
@@ -7644,6 +7672,7 @@ impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
                 state.cleanup_lock_surfaces();
                 state.active_lock = None;
                 state.active_lock_id = None;
+                state.lock_locked = false;
                 state.emit(
                     "sessionLock.finished",
                     Value::Map(vec![(

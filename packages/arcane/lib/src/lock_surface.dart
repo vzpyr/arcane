@@ -20,6 +20,8 @@ class LockSurface extends StatefulWidget {
 class _LockSurfaceState extends State<LockSurface> with WidgetsBindingObserver {
   int? _viewId;
   FlutterView? _view;
+  int _resolveAttempts = 0;
+  bool _failed = false;
 
   @override
   void initState() {
@@ -36,18 +38,26 @@ class _LockSurfaceState extends State<LockSurface> with WidgetsBindingObserver {
   }
 
   Future<void> _createSurface() async {
-    final viewId =
-        await ShellBridge.instance.createLockSurface(widget.output?.id ?? 0);
-    if (!mounted) {
-      ShellBridge.instance.destroySurface(viewId);
-      return;
+    try {
+      final viewId = await ShellBridge.instance
+          .createLockSurface(widget.output?.id ?? 0)
+          .timeout(const Duration(seconds: 3));
+      if (!mounted) {
+        ShellBridge.instance.destroySurface(viewId);
+        return;
+      }
+      _viewId = viewId;
+      _resolveAttempts = 0;
+      _resolveView();
+    } catch (_) {
+      if (!mounted || _failed) return;
+      _failed = true;
+      await ShellBridge.instance.unlockSession();
     }
-    _viewId = viewId;
-    _resolveView();
   }
 
   void _resolveView() {
-    if (_viewId == null) return;
+    if (_viewId == null || _failed) return;
     final view = PlatformDispatcher.instance.view(id: _viewId!);
     if (view != null) {
       if (mounted) {
@@ -56,6 +66,12 @@ class _LockSurfaceState extends State<LockSurface> with WidgetsBindingObserver {
         });
       }
     } else {
+      _resolveAttempts++;
+      if (_resolveAttempts > 120) {
+        _failed = true;
+        ShellBridge.instance.unlockSession();
+        return;
+      }
       WidgetsBinding.instance.scheduleFrame();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _view == null) {
