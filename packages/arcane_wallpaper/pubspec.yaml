@@ -1,0 +1,13 @@
+name: arcane_wallpaper
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+  flutter: '>=3.10.0'
+
+dependencies:
+  arcane:
+    path: ../arcane
+  flutter:
+    sdk: flutter
