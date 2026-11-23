@@ -228,7 +228,7 @@ class ShellBridge {
 
   Future<T?> _invoke<T>(String method, [dynamic arguments]) async {
     try {
-      return await _invoke<T>(method, arguments);
+      return await _channel.invokeMethod<T>(method, arguments);
     } on ArcaneBridgeException {
       rethrow;
     } on MissingPluginException catch (error) {

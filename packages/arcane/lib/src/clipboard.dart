@@ -168,6 +168,10 @@ class DataDevice {
   Stream<DataDeviceEvent> get onMotion => _events('dataDevice.motion');
   Stream<DataDeviceEvent> get onDrop => _events('dataDevice.drop');
   Stream<DataDeviceEvent> get onSelection => _events('dataDevice.selection');
+  Stream<int> get onDataOffer => ShellBridge.instance
+      .onEventNamed('dataOffer')
+      .where((event) => (event.data?['deviceId'] as num?)?.toInt() == deviceId)
+      .map((event) => (event.data?['offerId'] as num?)?.toInt() ?? 0);
 }
 
 class DataOffer {
@@ -430,4 +434,8 @@ class GlobalClipboard {
 
   Stream<void> get onFinished =>
       ShellBridge.instance.onEventNamed('dataControl.finished').map((_) {});
+
+  Stream<int> get onDataOffer => ShellBridge.instance
+      .onEventNamed('dataControlOffer')
+      .map((event) => (event.data?['offerId'] as num?)?.toInt() ?? 0);
 }
