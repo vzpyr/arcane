@@ -8,6 +8,7 @@ import 'package:ffi/ffi.dart';
 import 'libc_bindings.dart';
 import 'pipewire_bindings.dart';
 import 'pipewire_exceptions.dart';
+import 'pipewire_graph_models.dart';
 import 'pipewire_models.dart';
 import 'pipewire_worker.dart';
 
@@ -46,6 +47,12 @@ class PipewireService {
   List<PipewireNode> get recordingStreams => _state.recordingStreams;
 
   List<PipewireNode> get videoStreams => _state.videoStreams;
+
+  List<PipewireDevice> get devices => _state.devices;
+
+  List<PipewirePort> get ports => _state.ports;
+
+  List<PipewireLink> get links => _state.links;
 
   PipewireNode? get defaultSink => _state.defaultSink;
 
@@ -148,6 +155,45 @@ class PipewireService {
   Future<void> setDefaultSink(PipewireNode node) => setDefault(node);
 
   Future<void> setDefaultSource(PipewireNode node) => setDefault(node);
+
+  Future<void> setDeviceProfile(int deviceId, int profileIndex) =>
+      _command('setDeviceProfile', {
+        'deviceId': deviceId,
+        'profileIndex': profileIndex,
+      });
+
+  Future<void> setDeviceRoute(
+    int deviceId,
+    int routeIndex,
+    int deviceRouteId,
+  ) =>
+      _command('setDeviceRoute', {
+        'deviceId': deviceId,
+        'routeIndex': routeIndex,
+        'deviceRouteId': deviceRouteId,
+      });
+
+  Future<void> createLink(int outputPortId, int inputPortId) =>
+      _command('createLink', {
+        'outputPortId': outputPortId,
+        'inputPortId': inputPortId,
+      });
+
+  Future<void> destroyLink(int linkId) =>
+      _command('destroyLink', {'linkId': linkId});
+
+  Future<void> setMetadataProperty(
+    int subjectId,
+    String key,
+    String? type,
+    String? value,
+  ) =>
+      _command('setMetadataProperty', {
+        'subjectId': subjectId,
+        'key': key,
+        'type': type,
+        'value': value,
+      });
 
   PipewireNode? nodeById(int id) {
     for (final node in [

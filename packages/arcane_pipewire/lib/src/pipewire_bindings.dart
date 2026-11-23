@@ -10,10 +10,16 @@ const int spaIoErr = 1 << 2;
 const int spaIoHup = 1 << 3;
 
 const int spaParamProps = 2;
+const int spaParamEnumProfile = 8;
+const int spaParamProfile = 9;
+const int spaParamEnumRoute = 12;
+const int spaParamRoute = 13;
 const int spaParamInfoRead = 1 << 1;
 
 const int spaTypeObject = 15;
 const int spaTypeObjectProps = 0x40002;
+const int spaTypeObjectParamProfile = 0x40007;
+const int spaTypeObjectParamRoute = 0x40009;
 
 const int spaPropVolume = 0x10003;
 const int spaPropMute = 0x10004;
@@ -21,6 +27,9 @@ const int spaPropChannelVolumes = 0x10008;
 const int spaPropChannelMap = 0x1000b;
 
 const String pipewireNodeInterface = 'PipeWire:Interface:Node';
+const String pipewireDeviceInterface = 'PipeWire:Interface:Device';
+const String pipewirePortInterface = 'PipeWire:Interface:Port';
+const String pipewireLinkInterface = 'PipeWire:Interface:Link';
 const String pipewireMetadataInterface = 'PipeWire:Interface:Metadata';
 
 final class SpaDictItem extends Struct {
@@ -182,6 +191,93 @@ final class PwNodeEvents extends Struct {
   external Pointer<NativeFunction<PwNodeParamNative>> param;
 }
 
+final class PwDeviceInfo extends Struct {
+  @Uint32()
+  external int id;
+
+  @Uint64()
+  external int changeMask;
+
+  external Pointer<SpaDict> props;
+
+  external Pointer<SpaParamInfo> params;
+
+  @Uint32()
+  external int nParams;
+}
+
+final class PwDeviceEvents extends Struct {
+  @Uint32()
+  external int version;
+
+  external Pointer<NativeFunction<PwDeviceInfoNative>> info;
+
+  external Pointer<NativeFunction<PwDeviceParamNative>> param;
+}
+
+final class PwPortInfo extends Struct {
+  @Uint32()
+  external int id;
+
+  @Int32()
+  external int direction;
+
+  @Uint64()
+  external int changeMask;
+
+  external Pointer<SpaDict> props;
+
+  external Pointer<SpaParamInfo> params;
+
+  @Uint32()
+  external int nParams;
+}
+
+final class PwPortEvents extends Struct {
+  @Uint32()
+  external int version;
+
+  external Pointer<NativeFunction<PwPortInfoNative>> info;
+
+  external Pointer<NativeFunction<PwPortParamNative>> param;
+}
+
+final class PwLinkInfo extends Struct {
+  @Uint32()
+  external int id;
+
+  @Uint32()
+  external int outputNodeId;
+
+  @Uint32()
+  external int outputPortId;
+
+  @Uint32()
+  external int inputNodeId;
+
+  @Uint32()
+  external int inputPortId;
+
+  @Uint64()
+  external int changeMask;
+
+  @Int32()
+  external int state;
+
+  external Pointer<Utf8> error;
+
+  external Pointer<SpaPod> format;
+
+  external Pointer<SpaDict> props;
+}
+
+final class PwLinkEvents extends Struct {
+  @Uint32()
+  external int version;
+
+  external Pointer<NativeFunction<PwLinkInfoNative>> info;
+}
+
 final class PwCoreEvents extends Struct {
   @Uint32()
   external int version;
@@ -265,6 +361,39 @@ typedef PwNodeParamNative = Void Function(
   Uint32 index,
   Uint32 next,
   Pointer<SpaPod> param,
+);
+
+typedef PwDeviceInfoNative = Void Function(
+  Pointer<Void> data,
+  Pointer<PwDeviceInfo> info,
+);
+
+typedef PwDeviceParamNative = Void Function(
+  Pointer<Void> data,
+  Int32 seq,
+  Uint32 id,
+  Uint32 index,
+  Uint32 next,
+  Pointer<SpaPod> param,
+);
+
+typedef PwPortInfoNative = Void Function(
+  Pointer<Void> data,
+  Pointer<PwPortInfo> info,
+);
+
+typedef PwPortParamNative = Void Function(
+  Pointer<Void> data,
+  Int32 seq,
+  Uint32 id,
+  Uint32 index,
+  Uint32 next,
+  Pointer<SpaPod> param,
+);
+
+typedef PwLinkInfoNative = Void Function(
+  Pointer<Void> data,
+  Pointer<PwLinkInfo> info,
 );
 
 typedef PwCoreInfoNative = Void Function(
@@ -577,6 +706,120 @@ typedef _PwNodeSetParamDart = int Function(
   Pointer<SpaPod> param,
 );
 
+typedef _PwDeviceAddListenerNative = Int32 Function(
+  Pointer<Void> device,
+  Pointer<SpaHook> listener,
+  Pointer<PwDeviceEvents> events,
+  Pointer<Void> data,
+);
+
+typedef _PwDeviceAddListenerDart = int Function(
+  Pointer<Void> device,
+  Pointer<SpaHook> listener,
+  Pointer<PwDeviceEvents> events,
+  Pointer<Void> data,
+);
+
+typedef _PwDeviceSubscribeParamsNative = Int32 Function(
+  Pointer<Void> device,
+  Pointer<Uint32> ids,
+  Uint32 nIds,
+);
+
+typedef _PwDeviceSubscribeParamsDart = int Function(
+  Pointer<Void> device,
+  Pointer<Uint32> ids,
+  int nIds,
+);
+
+typedef _PwDeviceEnumParamsNative = Int32 Function(
+  Pointer<Void> device,
+  Int32 seq,
+  Uint32 id,
+  Uint32 start,
+  Uint32 num,
+  Pointer<SpaPod> filter,
+);
+
+typedef _PwDeviceEnumParamsDart = int Function(
+  Pointer<Void> device,
+  int seq,
+  int id,
+  int start,
+  int num,
+  Pointer<SpaPod> filter,
+);
+
+typedef _PwDeviceSetParamNative = Int32 Function(
+  Pointer<Void> device,
+  Uint32 id,
+  Uint32 flags,
+  Pointer<SpaPod> param,
+);
+
+typedef _PwDeviceSetParamDart = int Function(
+  Pointer<Void> device,
+  int id,
+  int flags,
+  Pointer<SpaPod> param,
+);
+
+typedef _PwPortAddListenerNative = Int32 Function(
+  Pointer<Void> port,
+  Pointer<SpaHook> listener,
+  Pointer<PwPortEvents> events,
+  Pointer<Void> data,
+);
+
+typedef _PwPortAddListenerDart = int Function(
+  Pointer<Void> port,
+  Pointer<SpaHook> listener,
+  Pointer<PwPortEvents> events,
+  Pointer<Void> data,
+);
+
+typedef _PwLinkAddListenerNative = Int32 Function(
+  Pointer<Void> link,
+  Pointer<SpaHook> listener,
+  Pointer<PwLinkEvents> events,
+  Pointer<Void> data,
+);
+
+typedef _PwLinkAddListenerDart = int Function(
+  Pointer<Void> link,
+  Pointer<SpaHook> listener,
+  Pointer<PwLinkEvents> events,
+  Pointer<Void> data,
+);
+
+typedef _PwCoreCreateObjectNative = Pointer<Void> Function(
+  Pointer<Void> core,
+  Pointer<Utf8> factoryName,
+  Pointer<Utf8> type,
+  Uint32 version,
+  Pointer<SpaDict> props,
+  IntPtr userDataSize,
+);
+
+typedef _PwCoreCreateObjectDart = Pointer<Void> Function(
+  Pointer<Void> core,
+  Pointer<Utf8> factoryName,
+  Pointer<Utf8> type,
+  int version,
+  Pointer<SpaDict> props,
+  int userDataSize,
+);
+
+typedef _PwRegistryDestroyNative = Int32 Function(
+  Pointer<Void> registry,
+  Uint32 id,
+);
+
+typedef _PwRegistryDestroyDart = int Function(
+  Pointer<Void> registry,
+  int id,
+);
+
 typedef _PwProxyDestroyNative = Void Function(Pointer<Void> proxy);
 
 typedef _PwProxyDestroyDart = void Function(Pointer<Void> proxy);
@@ -762,6 +1005,40 @@ class PipewireBindings {
     'pw_node_set_param',
   );
 
+  late final _PwDeviceAddListenerDart _pwDeviceAddListener = _library
+      .lookupFunction<_PwDeviceAddListenerNative, _PwDeviceAddListenerDart>(
+          'pw_device_add_listener');
+
+  late final _PwDeviceSubscribeParamsDart _pwDeviceSubscribeParams =
+      _library.lookupFunction<_PwDeviceSubscribeParamsNative,
+          _PwDeviceSubscribeParamsDart>('pw_device_subscribe_params');
+
+  late final _PwDeviceEnumParamsDart _pwDeviceEnumParams = _library
+      .lookupFunction<_PwDeviceEnumParamsNative, _PwDeviceEnumParamsDart>(
+          'pw_device_enum_params');
+
+  late final _PwDeviceSetParamDart _pwDeviceSetParam =
+      _library.lookupFunction<_PwDeviceSetParamNative, _PwDeviceSetParamDart>(
+    'pw_device_set_param',
+  );
+
+  late final _PwPortAddListenerDart _pwPortAddListener =
+      _library.lookupFunction<_PwPortAddListenerNative, _PwPortAddListenerDart>(
+          'pw_port_add_listener');
+
+  late final _PwLinkAddListenerDart _pwLinkAddListener =
+      _library.lookupFunction<_PwLinkAddListenerNative, _PwLinkAddListenerDart>(
+          'pw_link_add_listener');
+
+  late final _PwCoreCreateObjectDart _pwCoreCreateObject = _library
+      .lookupFunction<_PwCoreCreateObjectNative, _PwCoreCreateObjectDart>(
+          'pw_core_create_object');
+
+  late final _PwRegistryDestroyDart _pwRegistryDestroy =
+      _library.lookupFunction<_PwRegistryDestroyNative, _PwRegistryDestroyDart>(
+    'pw_registry_destroy',
+  );
+
   late final _PwProxyDestroyDart _pwProxyDestroy =
       _library.lookupFunction<_PwProxyDestroyNative, _PwProxyDestroyDart>(
     'pw_proxy_destroy',
@@ -893,6 +1170,122 @@ class PipewireBindings {
 
   int nodeSetParam(Pointer<Void> node, int id, Pointer<SpaPod> param) =>
       _pwNodeSetParam(node, id, 0, param);
+
+  int deviceAddListener(
+    Pointer<Void> device,
+    Pointer<SpaHook> hook,
+    Pointer<PwDeviceEvents> events,
+    int id,
+  ) =>
+      _pwDeviceAddListener(
+        device,
+        hook,
+        events,
+        Pointer<Void>.fromAddress(id),
+      );
+
+  int deviceSubscribeParams(Pointer<Void> device, List<int> ids) {
+    if (ids.isEmpty) return 0;
+    final pointer = calloc<Uint32>(ids.length);
+    try {
+      for (var index = 0; index < ids.length; index++) {
+        pointer[index] = ids[index];
+      }
+      return _pwDeviceSubscribeParams(device, pointer, ids.length);
+    } finally {
+      calloc.free(pointer);
+    }
+  }
+
+  int deviceEnumParams(Pointer<Void> device, int seq, int id) =>
+      _pwDeviceEnumParams(device, seq, id, 0, 0xffffffff, nullptr);
+
+  int deviceSetParam(
+    Pointer<Void> device,
+    int id,
+    Pointer<SpaPod> param,
+  ) =>
+      _pwDeviceSetParam(device, id, 0, param);
+
+  int portAddListener(
+    Pointer<Void> port,
+    Pointer<SpaHook> hook,
+    Pointer<PwPortEvents> events,
+    int id,
+  ) =>
+      _pwPortAddListener(
+        port,
+        hook,
+        events,
+        Pointer<Void>.fromAddress(id),
+      );
+
+  int linkAddListener(
+    Pointer<Void> link,
+    Pointer<SpaHook> hook,
+    Pointer<PwLinkEvents> events,
+    int id,
+  ) =>
+      _pwLinkAddListener(
+        link,
+        hook,
+        events,
+        Pointer<Void>.fromAddress(id),
+      );
+
+  Pointer<Void> coreCreateObject(
+    Pointer<Void> core,
+    String factoryName,
+    String type,
+    int version,
+    Map<String, String> props,
+  ) {
+    final factoryPointer = factoryName.toNativeUtf8();
+    final typePointer = type.toNativeUtf8();
+    final keys = <Pointer<Utf8>>[];
+    final values = <Pointer<Utf8>>[];
+    final items = calloc<SpaDictItem>(props.length);
+    final dict = calloc<SpaDict>();
+    try {
+      var index = 0;
+      for (final entry in props.entries) {
+        final key = entry.key.toNativeUtf8();
+        final value = entry.value.toNativeUtf8();
+        keys.add(key);
+        values.add(value);
+        (items + index).ref
+          ..key = key
+          ..value = value;
+        index++;
+      }
+      dict.ref
+        ..flags = 0
+        ..nItems = props.length
+        ..items = items;
+      return _pwCoreCreateObject(
+        core,
+        factoryPointer,
+        typePointer,
+        version,
+        dict,
+        0,
+      );
+    } finally {
+      for (final pointer in keys) {
+        malloc.free(pointer);
+      }
+      for (final pointer in values) {
+        malloc.free(pointer);
+      }
+      calloc.free(items);
+      calloc.free(dict);
+      malloc.free(factoryPointer);
+      malloc.free(typePointer);
+    }
+  }
+
+  int registryDestroy(Pointer<Void> registry, int id) =>
+      _pwRegistryDestroy(registry, id);
 
   void proxyDestroy(Pointer<Void> proxy) => _pwProxyDestroy(proxy);
 

@@ -1,3 +1,5 @@
+import 'pipewire_graph_models.dart';
+
 class PipewireNode {
   const PipewireNode({
     required this.id,
@@ -15,6 +17,7 @@ class PipewireNode {
     required this.isDefault,
     required this.mediaRole,
     required this.capturesSink,
+    this.properties = const {},
   });
 
   final int id;
@@ -32,6 +35,7 @@ class PipewireNode {
   final bool isDefault;
   final String mediaRole;
   final bool capturesSink;
+  final Map<String, String> properties;
 
   String get objectPath => '$id';
 
@@ -74,6 +78,9 @@ class PipewireState {
     required this.defaultSource,
     required this.coreVersion,
     required this.hostName,
+    this.devices = const [],
+    this.ports = const [],
+    this.links = const [],
   });
 
   const PipewireState.empty()
@@ -85,7 +92,10 @@ class PipewireState {
         defaultSink = null,
         defaultSource = null,
         coreVersion = '',
-        hostName = '';
+        hostName = '',
+        devices = const [],
+        ports = const [],
+        links = const [];
 
   final List<PipewireNode> sinks;
   final List<PipewireNode> sources;
@@ -96,6 +106,9 @@ class PipewireState {
   final PipewireNode? defaultSource;
   final String coreVersion;
   final String hostName;
+  final List<PipewireDevice> devices;
+  final List<PipewirePort> ports;
+  final List<PipewireLink> links;
 
   bool get isMicrophoneInUse => recordingStreams.any(
         (node) => node.isRunning && node.isMicrophoneCapture,

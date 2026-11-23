@@ -7,6 +7,7 @@ import 'package:ffi/ffi.dart';
 import 'libc_bindings.dart';
 import 'pipewire_bindings.dart';
 import 'pipewire_exceptions.dart';
+import 'pipewire_graph_models.dart';
 import 'pipewire_models.dart';
 import 'pipewire_pod.dart';
 
@@ -37,8 +38,10 @@ class _NodeRecord {
   String mediaRole = '';
   bool capturesSink = false;
   bool subscribed = false;
+  Map<String, String> properties = const {};
 
   void applyProps(Map<String, String> props) {
+    properties = {...properties, ...props};
     if (props.containsKey('node.name')) name = props['node.name']!;
     if (props.containsKey('node.description')) {
       description = props['node.description']!;
@@ -81,6 +84,151 @@ class _NodeRecord {
       isDefault: isDefault,
       mediaRole: mediaRole,
       capturesSink: capturesSink,
+      properties: Map.unmodifiable(properties),
+    );
+  }
+}
+
+class _DeviceRecord {
+  _DeviceRecord(this.id, this.device, this.hook);
+
+  final int id;
+  final Pointer<Void> device;
+  final Pointer<SpaHook> hook;
+
+  Map<String, String> properties = const {};
+  String name = '';
+  String description = '';
+  String mediaClass = '';
+  final List<PipewireProfile> profiles = [];
+  PipewireProfile? activeProfile;
+  final List<PipewireRoute> routes = [];
+  final List<PipewireRoute> activeRoutes = [];
+  bool subscribed = false;
+
+  void applyProps(Map<String, String> props) {
+    properties = {...properties, ...props};
+    if (props.containsKey('device.name')) name = props['device.name']!;
+    if (props.containsKey('device.description')) {
+      description = props['device.description']!;
+    }
+    if (props.containsKey('media.class')) mediaClass = props['media.class']!;
+  }
+
+  void upsertProfile(PipewireProfile profile) {
+    final index = profiles.indexWhere((item) => item.index == profile.index);
+    if (index >= 0) {
+      profiles[index] = profile;
+    } else {
+      profiles.add(profile);
+    }
+    profiles.sort((left, right) => left.index.compareTo(right.index));
+  }
+
+  void upsertRoute(PipewireRoute route) {
+    final index = routes.indexWhere((item) => item.index == route.index);
+    if (index >= 0) {
+      routes[index] = route;
+    } else {
+      routes.add(route);
+    }
+    routes.sort((left, right) => left.index.compareTo(right.index));
+  }
+
+  void upsertActiveRoute(PipewireRoute route) {
+    final index = activeRoutes.indexWhere((item) => item.index == route.index);
+    if (index >= 0) {
+      activeRoutes[index] = route;
+    } else {
+      activeRoutes.add(route);
+    }
+    activeRoutes.sort((left, right) => left.index.compareTo(right.index));
+  }
+
+  PipewireDevice toModel() {
+    return PipewireDevice(
+      id: id,
+      name: name,
+      description: description,
+      mediaClass: mediaClass,
+      properties: Map.unmodifiable(properties),
+      profiles: List.unmodifiable(profiles),
+      activeProfile: activeProfile,
+      routes: List.unmodifiable(routes),
+      activeRoutes: List.unmodifiable(activeRoutes),
+    );
+  }
+}
+
+class _PortRecord {
+  _PortRecord(this.id, this.port, this.hook);
+
+  final int id;
+  final Pointer<Void> port;
+  final Pointer<SpaHook> hook;
+
+  Map<String, String> properties = const {};
+  int nodeId = 0;
+  PipewireDirection direction = PipewireDirection.unknown;
+  String name = '';
+  String alias = '';
+  String channel = '';
+
+  void applyProps(Map<String, String> props) {
+    properties = {...properties, ...props};
+    final nodeIdValue = properties['node.id'];
+    if (nodeIdValue != null) {
+      nodeId = int.tryParse(nodeIdValue) ?? nodeId;
+    }
+    if (props.containsKey('port.name')) name = props['port.name']!;
+    if (props.containsKey('port.alias')) alias = props['port.alias']!;
+    if (props.containsKey('audio.channel')) {
+      channel = props['audio.channel']!;
+    } else if (props.containsKey('port.channel')) {
+      channel = props['port.channel']!;
+    }
+  }
+
+  PipewirePort toModel() {
+    return PipewirePort(
+      id: id,
+      nodeId: nodeId,
+      direction: direction,
+      name: name,
+      alias: alias,
+      channel: channel,
+      properties: Map.unmodifiable(properties),
+    );
+  }
+}
+
+class _LinkRecord {
+  _LinkRecord(this.id, this.link, this.hook);
+
+  final int id;
+  final Pointer<Void> link;
+  final Pointer<SpaHook> hook;
+
+  Map<String, String> properties = const {};
+  int outputNodeId = 0;
+  int outputPortId = 0;
+  int inputNodeId = 0;
+  int inputPortId = 0;
+  PipewireLinkState state = PipewireLinkState.unknown;
+
+  void applyProps(Map<String, String> props) {
+    properties = {...properties, ...props};
+  }
+
+  PipewireLink toModel() {
+    return PipewireLink(
+      id: id,
+      outputNodeId: outputNodeId,
+      outputPortId: outputPortId,
+      inputNodeId: inputNodeId,
+      inputPortId: inputPortId,
+      state: state,
+      properties: Map.unmodifiable(properties),
     );
   }
 }
@@ -112,6 +260,9 @@ class _PipewireWorker {
   Pointer<PwCoreEvents> _coreEvents = nullptr;
   Pointer<PwRegistryEvents> _registryEvents = nullptr;
   Pointer<PwNodeEvents> _nodeEvents = nullptr;
+  Pointer<PwDeviceEvents> _deviceEvents = nullptr;
+  Pointer<PwPortEvents> _portEvents = nullptr;
+  Pointer<PwLinkEvents> _linkEvents = nullptr;
   Pointer<PwMetadataEvents> _metadataEvents = nullptr;
 
   NativeCallable<SpaSourceIoNative>? _ioCallable;
@@ -129,9 +280,16 @@ class _PipewireWorker {
   NativeCallable<PwRegistryGlobalRemoveNative>? _registryGlobalRemoveCallable;
   NativeCallable<PwNodeInfoNative>? _nodeInfoCallable;
   NativeCallable<PwNodeParamNative>? _nodeParamCallable;
+  NativeCallable<PwDeviceInfoNative>? _deviceInfoCallable;
+  NativeCallable<PwDeviceParamNative>? _deviceParamCallable;
+  NativeCallable<PwPortInfoNative>? _portInfoCallable;
+  NativeCallable<PwLinkInfoNative>? _linkInfoCallable;
   NativeCallable<PwMetadataPropertyNative>? _metadataPropertyCallable;
 
   final Map<int, _NodeRecord> _nodes = {};
+  final Map<int, _DeviceRecord> _devices = {};
+  final Map<int, _PortRecord> _ports = {};
+  final Map<int, _LinkRecord> _links = {};
   final List<int> _pending = [];
 
   String _coreVersion = '';
@@ -224,6 +382,14 @@ class _PipewireWorker {
         NativeCallable<PwNodeInfoNative>.isolateLocal(_onNodeInfo);
     _nodeParamCallable =
         NativeCallable<PwNodeParamNative>.isolateLocal(_onNodeParam);
+    _deviceInfoCallable =
+        NativeCallable<PwDeviceInfoNative>.isolateLocal(_onDeviceInfo);
+    _deviceParamCallable =
+        NativeCallable<PwDeviceParamNative>.isolateLocal(_onDeviceParam);
+    _portInfoCallable =
+        NativeCallable<PwPortInfoNative>.isolateLocal(_onPortInfo);
+    _linkInfoCallable =
+        NativeCallable<PwLinkInfoNative>.isolateLocal(_onLinkInfo);
     _metadataPropertyCallable =
         NativeCallable<PwMetadataPropertyNative>.isolateLocal(
       _onMetadataProperty,
@@ -255,6 +421,23 @@ class _PipewireWorker {
       ..info = _nodeInfoCallable!.nativeFunction
       ..param = _nodeParamCallable!.nativeFunction;
 
+    _deviceEvents = calloc<PwDeviceEvents>();
+    _deviceEvents.ref
+      ..version = 0
+      ..info = _deviceInfoCallable!.nativeFunction
+      ..param = _deviceParamCallable!.nativeFunction;
+
+    _portEvents = calloc<PwPortEvents>();
+    _portEvents.ref
+      ..version = 0
+      ..info = _portInfoCallable!.nativeFunction
+      ..param = nullptr;
+
+    _linkEvents = calloc<PwLinkEvents>();
+    _linkEvents.ref
+      ..version = 0
+      ..info = _linkInfoCallable!.nativeFunction;
+
     _metadataEvents = calloc<PwMetadataEvents>();
     _metadataEvents.ref
       ..version = 0
@@ -270,6 +453,21 @@ class _PipewireWorker {
         _destroyNode(record);
       }
       _nodes.clear();
+      for (final record in _devices.values.toList(growable: false)) {
+        _devices.remove(record.id);
+        _destroyDevice(record);
+      }
+      _devices.clear();
+      for (final record in _ports.values.toList(growable: false)) {
+        _ports.remove(record.id);
+        _destroyPort(record);
+      }
+      _ports.clear();
+      for (final record in _links.values.toList(growable: false)) {
+        _links.remove(record.id);
+        _destroyLink(record);
+      }
+      _links.clear();
       final bindings = _bindings;
       if (bindings != null) {
         if (_ioSource != nullptr && _loop != nullptr) {
@@ -309,6 +507,12 @@ class _PipewireWorker {
     _registryEvents = nullptr;
     if (_nodeEvents != nullptr) calloc.free(_nodeEvents);
     _nodeEvents = nullptr;
+    if (_deviceEvents != nullptr) calloc.free(_deviceEvents);
+    _deviceEvents = nullptr;
+    if (_portEvents != nullptr) calloc.free(_portEvents);
+    _portEvents = nullptr;
+    if (_linkEvents != nullptr) calloc.free(_linkEvents);
+    _linkEvents = nullptr;
     if (_metadataEvents != nullptr) calloc.free(_metadataEvents);
     _metadataEvents = nullptr;
   }
@@ -344,6 +548,14 @@ class _PipewireWorker {
     _nodeInfoCallable = null;
     _nodeParamCallable?.close();
     _nodeParamCallable = null;
+    _deviceInfoCallable?.close();
+    _deviceInfoCallable = null;
+    _deviceParamCallable?.close();
+    _deviceParamCallable = null;
+    _portInfoCallable?.close();
+    _portInfoCallable = null;
+    _linkInfoCallable?.close();
+    _linkInfoCallable = null;
     _metadataPropertyCallable?.close();
     _metadataPropertyCallable = null;
   }
@@ -402,6 +614,12 @@ class _PipewireWorker {
       if (node.name == _defaultSinkName) defaultSink ??= node;
       if (node.name == _defaultSourceName) defaultSource ??= node;
     }
+    final devices = _devices.values.toList(growable: false)
+      ..sort((left, right) => left.id.compareTo(right.id));
+    final ports = _ports.values.toList(growable: false)
+      ..sort((left, right) => left.id.compareTo(right.id));
+    final links = _links.values.toList(growable: false)
+      ..sort((left, right) => left.id.compareTo(right.id));
     return PipewireState(
       sinks: List.unmodifiable(nodes.where((node) => node.isSink)),
       sources: List.unmodifiable(nodes.where((node) => node.isSource)),
@@ -414,6 +632,9 @@ class _PipewireWorker {
       defaultSource: defaultSource,
       coreVersion: _coreVersion,
       hostName: _hostName,
+      devices: List.unmodifiable(devices.map((record) => record.toModel())),
+      ports: List.unmodifiable(ports.map((record) => record.toModel())),
+      links: List.unmodifiable(links.map((record) => record.toModel())),
     );
   }
 
@@ -467,6 +688,36 @@ class _PipewireWorker {
           break;
         case 'setDefault':
           _setDefault(_asInt(command['nodeId']));
+          break;
+        case 'setDeviceProfile':
+          _setDeviceProfile(
+            _asInt(command['deviceId']),
+            _asInt(command['profileIndex']),
+          );
+          break;
+        case 'setDeviceRoute':
+          _setDeviceRoute(
+            _asInt(command['deviceId']),
+            _asInt(command['routeIndex']),
+            _asInt(command['deviceRouteId']),
+          );
+          break;
+        case 'createLink':
+          _createLink(
+            _asInt(command['outputPortId']),
+            _asInt(command['inputPortId']),
+          );
+          break;
+        case 'destroyLink':
+          _destroyLinkById(_asInt(command['linkId']));
+          break;
+        case 'setMetadataProperty':
+          _setMetadataProperty(
+            _asInt(command['subjectId']),
+            command['key'] as String,
+            command['type'] as String?,
+            command['value'] as String?,
+          );
           break;
         default:
           throw PipewireCommandException('Unknown command: $name');
@@ -560,6 +811,123 @@ class _PipewireWorker {
     }
   }
 
+  void _setDeviceProfile(int deviceId, int profileIndex) {
+    final record = _devices[deviceId];
+    if (record == null) {
+      throw PipewireCommandException('Device $deviceId not found');
+    }
+    final pod = buildProfilePod(index: profileIndex);
+    try {
+      final result =
+          _bindings!.deviceSetParam(record.device, spaParamProfile, pod);
+      if (result < 0) {
+        throw PipewireCommandException(
+          'Could not set profile $profileIndex on device $deviceId ($result)',
+        );
+      }
+    } finally {
+      malloc.free(pod);
+    }
+  }
+
+  void _setDeviceRoute(
+    int deviceId,
+    int routeIndex,
+    int deviceRouteId,
+  ) {
+    final record = _devices[deviceId];
+    if (record == null) {
+      throw PipewireCommandException('Device $deviceId not found');
+    }
+    final pod = buildRoutePod(index: routeIndex, device: deviceRouteId);
+    try {
+      final result =
+          _bindings!.deviceSetParam(record.device, spaParamRoute, pod);
+      if (result < 0) {
+        throw PipewireCommandException(
+          'Could not set route $routeIndex on device $deviceId ($result)',
+        );
+      }
+    } finally {
+      malloc.free(pod);
+    }
+  }
+
+  void _createLink(int outputPortId, int inputPortId) {
+    final output = _ports[outputPortId];
+    final input = _ports[inputPortId];
+    if (output == null) {
+      throw PipewireCommandException('Output port $outputPortId not found');
+    }
+    if (input == null) {
+      throw PipewireCommandException('Input port $inputPortId not found');
+    }
+    if (output.direction != PipewireDirection.output) {
+      throw PipewireCommandException('Port $outputPortId is not an output');
+    }
+    if (input.direction != PipewireDirection.input) {
+      throw PipewireCommandException('Port $inputPortId is not an input');
+    }
+    final bindings = _bindings;
+    if (bindings == null || _core == nullptr) {
+      throw const PipewireCommandException('PipeWire core is not available');
+    }
+    final proxy = bindings.coreCreateObject(
+      _core,
+      'link-factory',
+      pipewireLinkInterface,
+      3,
+      {
+        'link.output.port': '$outputPortId',
+        'link.input.port': '$inputPortId',
+        'link.output.node': '${output.nodeId}',
+        'link.input.node': '${input.nodeId}',
+      },
+    );
+    if (proxy == nullptr) {
+      throw const PipewireCommandException('Could not create link');
+    }
+  }
+
+  void _destroyLinkById(int linkId) {
+    final bindings = _bindings;
+    if (bindings == null || _registry == nullptr) {
+      throw const PipewireCommandException(
+          'PipeWire registry is not available');
+    }
+    final result = bindings.registryDestroy(_registry, linkId);
+    if (result < 0) {
+      throw PipewireCommandException(
+          'Could not destroy link $linkId ($result)');
+    }
+  }
+
+  void _setMetadataProperty(
+    int subjectId,
+    String key,
+    String? type,
+    String? value,
+  ) {
+    final metadata = _metadata;
+    if (metadata == nullptr) {
+      throw const PipewireCommandException(
+        'PipeWire default metadata is not available',
+      );
+    }
+    final result = _callMetadataSetProperty(
+      metadata,
+      subjectId,
+      key,
+      type,
+      value,
+    );
+    if (result < 0) {
+      throw PipewireCommandException(
+        'Could not set metadata $key on $subjectId ($result)',
+      );
+    }
+  }
+
   void _quit() {
     final bindings = _bindings;
     if (bindings == null || _mainLoop == nullptr) return;
@@ -579,6 +947,12 @@ class _PipewireWorker {
       final props = _readDict(propsPointer);
       if (type == pipewireNodeInterface) {
         _bindNode(id, props);
+      } else if (type == pipewireDeviceInterface) {
+        _bindDevice(id, props);
+      } else if (type == pipewirePortInterface) {
+        _bindPort(id, props);
+      } else if (type == pipewireLinkInterface) {
+        _bindLink(id, props);
       } else if (type == pipewireMetadataInterface) {
         if (props['metadata.name'] == 'default') {
           _bindMetadata(id);
@@ -595,6 +969,21 @@ class _PipewireWorker {
       final record = _nodes.remove(id);
       if (record != null) {
         _destroyNode(record);
+        _markDirty();
+      }
+      final device = _devices.remove(id);
+      if (device != null) {
+        _destroyDevice(device);
+        _markDirty();
+      }
+      final port = _ports.remove(id);
+      if (port != null) {
+        _destroyPort(port);
+        _markDirty();
+      }
+      final link = _links.remove(id);
+      if (link != null) {
+        _destroyLink(link);
         _markDirty();
       }
       if (id == _metadataId) {
@@ -631,6 +1020,84 @@ class _PipewireWorker {
 
   void _destroyNode(_NodeRecord record) {
     _bindings?.proxyDestroy(record.node);
+    calloc.free(record.hook);
+  }
+
+  void _bindDevice(int id, Map<String, String> props) {
+    final bindings = _bindings;
+    if (bindings == null || _registry == nullptr) return;
+    final proxy = bindings.registryBind(
+      _registry,
+      id,
+      pipewireDeviceInterface,
+      3,
+    );
+    if (proxy == nullptr) return;
+    final hook = calloc<SpaHook>();
+    final record = _DeviceRecord(id, proxy, hook)..applyProps(props);
+    _devices[id] = record;
+    final result = bindings.deviceAddListener(proxy, hook, _deviceEvents, id);
+    if (result < 0) {
+      _devices.remove(id);
+      bindings.proxyDestroy(proxy);
+      calloc.free(hook);
+    }
+  }
+
+  void _destroyDevice(_DeviceRecord record) {
+    _bindings?.proxyDestroy(record.device);
+    calloc.free(record.hook);
+  }
+
+  void _bindPort(int id, Map<String, String> props) {
+    final bindings = _bindings;
+    if (bindings == null || _registry == nullptr) return;
+    final proxy = bindings.registryBind(
+      _registry,
+      id,
+      pipewirePortInterface,
+      3,
+    );
+    if (proxy == nullptr) return;
+    final hook = calloc<SpaHook>();
+    final record = _PortRecord(id, proxy, hook)..applyProps(props);
+    _ports[id] = record;
+    final result = bindings.portAddListener(proxy, hook, _portEvents, id);
+    if (result < 0) {
+      _ports.remove(id);
+      bindings.proxyDestroy(proxy);
+      calloc.free(hook);
+    }
+  }
+
+  void _destroyPort(_PortRecord record) {
+    _bindings?.proxyDestroy(record.port);
+    calloc.free(record.hook);
+  }
+
+  void _bindLink(int id, Map<String, String> props) {
+    final bindings = _bindings;
+    if (bindings == null || _registry == nullptr) return;
+    final proxy = bindings.registryBind(
+      _registry,
+      id,
+      pipewireLinkInterface,
+      3,
+    );
+    if (proxy == nullptr) return;
+    final hook = calloc<SpaHook>();
+    final record = _LinkRecord(id, proxy, hook)..applyProps(props);
+    _links[id] = record;
+    final result = bindings.linkAddListener(proxy, hook, _linkEvents, id);
+    if (result < 0) {
+      _links.remove(id);
+      bindings.proxyDestroy(proxy);
+      calloc.free(hook);
+    }
+  }
+
+  void _destroyLink(_LinkRecord record) {
+    _bindings?.proxyDestroy(record.link);
     calloc.free(record.hook);
   }
 
@@ -771,6 +1238,113 @@ class _PipewireWorker {
     } catch (error) {
       _sendError('Node param error: $error');
     }
+  }
+
+  void _onDeviceInfo(Pointer<Void> data, Pointer<PwDeviceInfo> infoPointer) {
+    try {
+      final record = _devices[data.address];
+      if (record == null || infoPointer == nullptr) return;
+      final info = infoPointer.ref;
+      if (info.props != nullptr) {
+        record.applyProps(_readDict(info.props));
+      }
+      final readable = _readableDeviceParams(info);
+      if (!record.subscribed && readable.isNotEmpty) {
+        record.subscribed = true;
+        _bindings!.deviceSubscribeParams(record.device, readable);
+      }
+      for (final id in readable) {
+        _bindings!.deviceEnumParams(record.device, ++_sequence, id);
+      }
+      _markDirty();
+    } catch (error) {
+      _sendError('Device info error: $error');
+    }
+  }
+
+  void _onDeviceParam(
+    Pointer<Void> data,
+    int seq,
+    int id,
+    int index,
+    int next,
+    Pointer<SpaPod> param,
+  ) {
+    try {
+      final record = _devices[data.address];
+      if (record == null || param == nullptr) return;
+      if (id == spaParamEnumProfile || id == spaParamProfile) {
+        final profile = parseProfilePod(param);
+        if (profile == null) return;
+        if (id == spaParamEnumProfile) {
+          record.upsertProfile(profile);
+        } else {
+          record.activeProfile = profile;
+        }
+        _markDirty();
+      } else if (id == spaParamEnumRoute || id == spaParamRoute) {
+        final route = parseRoutePod(param);
+        if (route == null) return;
+        if (id == spaParamEnumRoute) {
+          record.upsertRoute(route);
+        } else {
+          record.upsertActiveRoute(route);
+        }
+        _markDirty();
+      }
+    } catch (error) {
+      _sendError('Device param error: $error');
+    }
+  }
+
+  void _onPortInfo(Pointer<Void> data, Pointer<PwPortInfo> infoPointer) {
+    try {
+      final record = _ports[data.address];
+      if (record == null || infoPointer == nullptr) return;
+      final info = infoPointer.ref;
+      record.direction = pipewireDirectionFromCode(info.direction);
+      if (info.props != nullptr) {
+        record.applyProps(_readDict(info.props));
+      }
+      _markDirty();
+    } catch (error) {
+      _sendError('Port info error: $error');
+    }
+  }
+
+  void _onLinkInfo(Pointer<Void> data, Pointer<PwLinkInfo> infoPointer) {
+    try {
+      final record = _links[data.address];
+      if (record == null || infoPointer == nullptr) return;
+      final info = infoPointer.ref;
+      record.outputNodeId = info.outputNodeId;
+      record.outputPortId = info.outputPortId;
+      record.inputNodeId = info.inputNodeId;
+      record.inputPortId = info.inputPortId;
+      record.state = pipewireLinkStateFromCode(info.state);
+      if (info.props != nullptr) {
+        record.applyProps(_readDict(info.props));
+      }
+      _markDirty();
+    } catch (error) {
+      _sendError('Link info error: $error');
+    }
+  }
+
+  List<int> _readableDeviceParams(PwDeviceInfo info) {
+    final result = <int>[];
+    if (info.params == nullptr || info.nParams == 0) return result;
+    for (var index = 0; index < info.nParams; index++) {
+      final param = (info.params + index).ref;
+      if ((param.flags & spaParamInfoRead) == 0) continue;
+      if (param.id == spaParamEnumProfile ||
+          param.id == spaParamProfile ||
+          param.id == spaParamEnumRoute ||
+          param.id == spaParamRoute) {
+        result.add(param.id);
+      }
+    }
+    return result;
   }
 
   void _onCoreInfo(Pointer<Void> data, Pointer<PwCoreInfo> infoPointer) {
