@@ -80,12 +80,6 @@ arcane stop
 arcane send toggle-launcher
 ```
 
-in `hyprland.conf`:
-
-```ini
-bind = $mainMod, SPACE, exec, arcane send toggle-launcher
-```
-
 ### software rendering
 
 force software rasterization via `wl_shm` if wanting to run without gpu acceleration:
