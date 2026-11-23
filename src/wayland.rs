@@ -2117,7 +2117,7 @@ impl WaylandState {
             view_id,
             ManagedSurface::Lock(LockSurfaceState {
                 lock_surface,
-                wl_surface,
+                wl_surface: wl_surface.clone(),
                 configured: false,
                 width: 0,
                 height: 0,
@@ -2130,6 +2130,7 @@ impl WaylandState {
             }),
         );
 
+        wl_surface.commit();
         let _ = self.conn.flush();
     }
 
@@ -2248,9 +2249,23 @@ impl WaylandState {
                     Some("surface"),
                     Some(&format!("view_id: {}, error: {}", view_id, e)),
                 );
+                if let Some(handle) = pending_reply
+                    && let Some(engine) = &self.engine
+                {
+                    let err = StandardMethodCodec::encode_error_envelope(
+                        "RENDER_FAILED",
+                        "Could not create lock render surface",
+                        &Value::Null,
+                    );
+                    engine.send_platform_message_response(
+                        handle as *const FlutterPlatformMessageResponseHandle,
+                        &err,
+                    );
+                }
                 return;
             }
 
+            let mut view_ready = true;
             if let Some(engine) = &self.engine {
                 let phys_w = ((w as f64) * scale).round() as usize;
                 let phys_h = ((h as f64) * scale).round() as usize;
@@ -2260,6 +2275,7 @@ impl WaylandState {
                         Some("view"),
                         Some(&format!("view_id: {}, error: {}", view_id, e)),
                     );
+                    view_ready = false;
                 } else {
                     engine.send_window_metrics(view_id, phys_w, phys_h, scale);
                 }
@@ -2268,11 +2284,24 @@ impl WaylandState {
             if let Some(handle) = pending_reply
                 && let Some(engine) = &self.engine
             {
-                let success = StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
-                engine.send_platform_message_response(
-                    handle as *const FlutterPlatformMessageResponseHandle,
-                    &success,
-                );
+                if view_ready {
+                    let success =
+                        StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
+                    engine.send_platform_message_response(
+                        handle as *const FlutterPlatformMessageResponseHandle,
+                        &success,
+                    );
+                } else {
+                    let err = StandardMethodCodec::encode_error_envelope(
+                        "VIEW_FAILED",
+                        "Could not attach lock view to engine",
+                        &Value::Null,
+                    );
+                    engine.send_platform_message_response(
+                        handle as *const FlutterPlatformMessageResponseHandle,
+                        &err,
+                    );
+                }
             }
         } else {
             let _ = self.render_backend.resize_surface(view_id, w, h, scale);
