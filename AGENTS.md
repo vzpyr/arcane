@@ -104,6 +104,7 @@ arcane/
     │           ├── tray/                # StatusNotifierWatcher, StatusNotifierItem, DBusMenu
     │           └── upower/              # org.freedesktop.UPower
     ├── arcane_apps/          # .desktop entries, icon themes, launching, URL opening
+    ├── arcane_hyprland/      # Pure-Dart Hyprland IPC client, typed events, reactive state
     ├── arcane_pam/           # libpam authentication over FFI
     ├── arcane_pipewire/      # libpipewire client over FFI, nodes, volumes, defaults
     ├── arcane_wallpaper/     # Flutter wallpaper library, controller, and background layer
@@ -271,7 +272,8 @@ Before declaring a protocol complete:
   2. **Primitive Gate**: Exposes raw PipeWire primitives (graph objects, `spa_pod` params, raw `properties` maps, raw `Float32List` PCM and peak floats). Rejects FFT, visualizer math, Cava smoothing, equalizers, and routing policy.
   3. **Single-Library Gate**: Uses `libpipewire-0.3` via Dart FFI only. Rejects `libwireplumber`, `libcava`, ALSA, JACK, and PulseAudio.
 - **Audio file playback**: Notification chimes and other audio file playback are app-level Flutter functionality (`pub.dev`), not an `arcane` service.
-- **Sibling packages**: native FFI, Flutter-dependent, HTTP, and non-daemon libraries live in their own sibling packages (`arcane_pam`, `arcane_pipewire`, `arcane_wallpaper`, `arcane_weather`, `arcane_apps`).
+- **Sibling packages**: native FFI, Flutter-dependent, HTTP, non-daemon libraries, and optional compositor IPC clients live in their own sibling packages (`arcane_pam`, `arcane_pipewire`, `arcane_wallpaper`, `arcane_weather`, `arcane_apps`, `arcane_hyprland`).
+- **Compositor IPC boundary**: `packages/arcane_hyprland` is an optional pure-Dart Hyprland unix-socket client for queries, typed events, reactive state, and escape-hatch commands. `hyprctl` subprocesses and polling timers are forbidden. Compositor-specific Wayland protocols remain out of scope for the Rust host; generic Wayland protocols belong in Arcane core.
 - **Out of scope**: everything outside this scope (control-center daemons, software centers, hardware niche daemons, portal backends) is strictly out of scope for this repository. Users can use `ArcaneBus` directly or `arcane_extra`.
 - **Consumer requirement**: never add a new service module without a named shell widget consumer.
 - **Transport hierarchy**: (1) event-driven D-Bus/IPC with zero polling timers is mandatory for all daemons; (2) native FFI lives in sibling packages when no D-Bus API exists; (3) `/proc` and `/sys` reads are allowed only where the Linux kernel has no push API, and timers never auto-start; (4) CLI subprocess wrappers are banned in core. PipeWire is FFI-only through `arcane_pipewire`.

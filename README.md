@@ -23,6 +23,7 @@
 - typed desktop services: optional pure-dart [`arcane_services`](packages/arcane_services) package covering mpris, bluetooth, notifications, system tray, networkmanager, upower, power profiles, brightness, appearance, accounts, logind including inhibitors, polkit, system info, gpu stats, and system stats without adding anything to the rust host
 - extra services: separate [`arcane_extra`](packages/arcane_extra) package for optional, experimental daemons such as modemmanager, iwd, networkd, systemd units, greetd, rtkit, suspend modes, location, file chooser, fprint, atspi, and lact
 - app layer: optional [`arcane_apps`](packages/arcane_apps) package for `.desktop` entries, icon theme lookup, application launching, URL opening, and file manager reveal
+- compositor ipc: optional pure-dart [`arcane_hyprland`](packages/arcane_hyprland) package for direct Hyprland unix-socket queries, typed events, reactive state, and escape-hatch commands without `hyprctl` subprocesses
 - shell-facing extras: optional [`arcane_wallpaper`](packages/arcane_wallpaper) (background-layer wallpaper library, crop, per-output assignments), [`arcane_weather`](packages/arcane_weather) (provider-agnostic forecasts), [`arcane_pam`](packages/arcane_pam) (libpam authentication), and [`arcane_pipewire`](packages/arcane_pipewire) (libpipewire audio graph, volumes, defaults, raw audio capture, and capture indicators) packages
 
 ### surface types
