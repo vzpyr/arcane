@@ -107,7 +107,7 @@ class TrayItem {
       _pendingRefresh = false;
       try {
         await refresh();
-      } on DBusMethodResponseException {
+      } on Object {
         _pendingRefresh = false;
       }
     }
@@ -269,15 +269,11 @@ class TrayMenu {
         DBusInt32(recursionDepth),
         DBusArray.string(propertyNames),
       ],
-      replySignature: DBusSignature('(u(ia{sv}av))'),
+      replySignature: DBusSignature('u(ia{sv}av)'),
     );
-    final value = reply.returnValues.isEmpty ? null : reply.returnValues.first;
-    final unwrapped = unwrapVariant(value);
-    if (unwrapped is! DBusStruct || unwrapped.children.length < 2) {
-      return null;
-    }
-    _revision = intValue(unwrapped.children[0]) ?? _revision;
-    return TrayMenuEntry.fromNative(nativeValue(unwrapped.children[1]));
+    if (reply.returnValues.length < 2) return null;
+    _revision = intValue(reply.returnValues[0]) ?? _revision;
+    return TrayMenuEntry.fromNative(nativeValue(reply.returnValues[1]));
   }
 
   Future<Map<int, Map<String, Object?>>> getGroupProperties(
@@ -457,7 +453,7 @@ class TrayMenu {
       _pendingRefresh = false;
       try {
         await refresh();
-      } on DBusMethodResponseException {
+      } on Object {
         _pendingRefresh = false;
       }
     }
