@@ -10,6 +10,7 @@ const int spaIoErr = 1 << 2;
 const int spaIoHup = 1 << 3;
 
 const int spaParamProps = 2;
+const int spaParamEnumFormat = 3;
 const int spaParamEnumProfile = 8;
 const int spaParamProfile = 9;
 const int spaParamEnumRoute = 12;
@@ -18,13 +19,29 @@ const int spaParamInfoRead = 1 << 1;
 
 const int spaTypeObject = 15;
 const int spaTypeObjectProps = 0x40002;
+const int spaTypeObjectFormat = 0x40003;
 const int spaTypeObjectParamProfile = 0x40007;
 const int spaTypeObjectParamRoute = 0x40009;
+
+const int spaFormatMediaType = 1;
+const int spaFormatMediaSubtype = 2;
+const int spaFormatAudioFormat = 0x10001;
+const int spaFormatAudioRate = 0x10003;
+const int spaFormatAudioChannels = 0x10004;
+const int spaMediaTypeAudio = 1;
+const int spaMediaSubtypeRaw = 1;
+const int spaAudioFormatF32Le = 0x11b;
+const int spaAudioFormatF32Be = 0x11c;
 
 const int spaPropVolume = 0x10003;
 const int spaPropMute = 0x10004;
 const int spaPropChannelVolumes = 0x10008;
 const int spaPropChannelMap = 0x1000b;
+
+const int pwDirectionInput = 0;
+const int pwStreamFlagAutoconnect = 1 << 0;
+const int pwStreamFlagMapBuffers = 1 << 2;
+const int pwIdAny = 0xffffffff;
 
 const String pipewireNodeInterface = 'PipeWire:Interface:Node';
 const String pipewireDeviceInterface = 'PipeWire:Interface:Device';
@@ -278,6 +295,95 @@ final class PwLinkEvents extends Struct {
   external Pointer<NativeFunction<PwLinkInfoNative>> info;
 }
 
+final class SpaChunk extends Struct {
+  @Uint32()
+  external int offset;
+
+  @Uint32()
+  external int size;
+
+  @Int32()
+  external int stride;
+
+  @Int32()
+  external int flags;
+}
+
+final class SpaData extends Struct {
+  @Uint32()
+  external int type;
+
+  @Uint32()
+  external int flags;
+
+  @Int64()
+  external int fd;
+
+  @Uint32()
+  external int mapoffset;
+
+  @Uint32()
+  external int maxsize;
+
+  external Pointer<Void> data;
+
+  external Pointer<SpaChunk> chunk;
+}
+
+final class SpaBuffer extends Struct {
+  @Uint32()
+  external int nMetas;
+
+  @Uint32()
+  external int nDatas;
+
+  external Pointer<Void> metas;
+
+  external Pointer<SpaData> datas;
+}
+
+final class PwBuffer extends Struct {
+  external Pointer<SpaBuffer> buffer;
+
+  external Pointer<Void> userData;
+
+  @Uint64()
+  external int size;
+
+  @Uint64()
+  external int requested;
+
+  @Uint64()
+  external int time;
+}
+
+final class PwStreamEvents extends Struct {
+  @Uint32()
+  external int version;
+
+  external Pointer<NativeFunction<PwStreamDestroyNative>> destroy;
+
+  external Pointer<NativeFunction<PwStreamStateChangedNative>> stateChanged;
+
+  external Pointer<Void> controlInfo;
+
+  external Pointer<Void> ioChanged;
+
+  external Pointer<Void> paramChanged;
+
+  external Pointer<Void> addBuffer;
+
+  external Pointer<Void> removeBuffer;
+
+  external Pointer<NativeFunction<PwStreamProcessNative>> process;
+
+  external Pointer<Void> drained;
+
+  external Pointer<Void> command;
+
+  external Pointer<Void> triggerDone;
+}
+
 final class PwCoreEvents extends Struct {
   @Uint32()
   external int version;
@@ -395,6 +501,17 @@ typedef PwLinkInfoNative = Void Function(
   Pointer<Void> data,
   Pointer<PwLinkInfo> info,
 );
+
+typedef PwStreamDestroyNative = Void Function(Pointer<Void> data);
+
+typedef PwStreamStateChangedNative = Void Function(
+  Pointer<Void> data,
+  Int32 oldState,
+  Int32 state,
+  Pointer<Utf8> error,
+);
+
+typedef PwStreamProcessNative = Void Function(Pointer<Void> data);
 
 typedef PwCoreInfoNative = Void Function(
   Pointer<Void> data,
@@ -792,6 +909,89 @@ typedef _PwLinkAddListenerDart = int Function(
   Pointer<Void> data,
 );
 
+typedef _PwPropertiesNewStringNative = Pointer<Void> Function(
+    Pointer<Utf8> args);
+
+typedef _PwPropertiesNewStringDart = Pointer<Void> Function(Pointer<Utf8> args);
+
+typedef _PwPropertiesFreeNative = Void Function(Pointer<Void> properties);
+
+typedef _PwPropertiesFreeDart = void Function(Pointer<Void> properties);
+
+typedef _PwStreamNewNative = Pointer<Void> Function(
+  Pointer<Void> core,
+  Pointer<Utf8> name,
+  Pointer<Void> properties,
+);
+
+typedef _PwStreamNewDart = Pointer<Void> Function(
+  Pointer<Void> core,
+  Pointer<Utf8> name,
+  Pointer<Void> properties,
+);
+
+typedef _PwStreamAddListenerNative = Void Function(
+  Pointer<Void> stream,
+  Pointer<SpaHook> listener,
+  Pointer<PwStreamEvents> events,
+  Pointer<Void> data,
+);
+
+typedef _PwStreamAddListenerDart = void Function(
+  Pointer<Void> stream,
+  Pointer<SpaHook> listener,
+  Pointer<PwStreamEvents> events,
+  Pointer<Void> data,
+);
+
+typedef _PwStreamConnectNative = Int32 Function(
+  Pointer<Void> stream,
+  Int32 direction,
+  Uint32 targetId,
+  Int32 flags,
+  Pointer<Pointer<SpaPod>> params,
+  Uint32 nParams,
+);
+
+typedef _PwStreamConnectDart = int Function(
+  Pointer<Void> stream,
+  int direction,
+  int targetId,
+  int flags,
+  Pointer<Pointer<SpaPod>> params,
+  int nParams,
+);
+
+typedef _PwStreamDisconnectNative = Int32 Function(Pointer<Void> stream);
+
+typedef _PwStreamDisconnectDart = int Function(Pointer<Void> stream);
+
+typedef _PwStreamDestroyNative = Void Function(Pointer<Void> stream);
+
+typedef _PwStreamDestroyDart = void Function(Pointer<Void> stream);
+
+typedef _PwStreamDequeueBufferNative = Pointer<PwBuffer> Function(
+  Pointer<Void> stream,
+);
+
+typedef _PwStreamDequeueBufferDart = Pointer<PwBuffer> Function(
+  Pointer<Void> stream,
+);
+
+typedef _PwStreamQueueBufferNative = Int32 Function(
+  Pointer<Void> stream,
+  Pointer<PwBuffer> buffer,
+);
+
+typedef _PwStreamQueueBufferDart = int Function(
+  Pointer<Void> stream,
+  Pointer<PwBuffer> buffer,
+);
+
+typedef _PwStreamGetNodeIdNative = Uint32 Function(Pointer<Void> stream);
+
+typedef _PwStreamGetNodeIdDart = int Function(Pointer<Void> stream);
+
 typedef _PwCoreCreateObjectNative = Pointer<Void> Function(
   Pointer<Void> core,
   Pointer<Utf8> factoryName,
@@ -1030,6 +1230,49 @@ class PipewireBindings {
       _library.lookupFunction<_PwLinkAddListenerNative, _PwLinkAddListenerDart>(
           'pw_link_add_listener');
 
+  late final _PwPropertiesNewStringDart _pwPropertiesNewString = _library
+      .lookupFunction<_PwPropertiesNewStringNative, _PwPropertiesNewStringDart>(
+          'pw_properties_new_string');
+
+  late final _PwPropertiesFreeDart _pwPropertiesFree =
+      _library.lookupFunction<_PwPropertiesFreeNative, _PwPropertiesFreeDart>(
+          'pw_properties_free');
+
+  late final _PwStreamNewDart _pwStreamNew =
+      _library.lookupFunction<_PwStreamNewNative, _PwStreamNewDart>(
+    'pw_stream_new',
+  );
+
+  late final _PwStreamAddListenerDart _pwStreamAddListener = _library
+      .lookupFunction<_PwStreamAddListenerNative, _PwStreamAddListenerDart>(
+          'pw_stream_add_listener');
+
+  late final _PwStreamConnectDart _pwStreamConnect =
+      _library.lookupFunction<_PwStreamConnectNative, _PwStreamConnectDart>(
+    'pw_stream_connect',
+  );
+
+  late final _PwStreamDisconnectDart _pwStreamDisconnect = _library
+      .lookupFunction<_PwStreamDisconnectNative, _PwStreamDisconnectDart>(
+          'pw_stream_disconnect');
+
+  late final _PwStreamDestroyDart _pwStreamDestroy =
+      _library.lookupFunction<_PwStreamDestroyNative, _PwStreamDestroyDart>(
+    'pw_stream_destroy',
+  );
+
+  late final _PwStreamDequeueBufferDart _pwStreamDequeueBuffer = _library
+      .lookupFunction<_PwStreamDequeueBufferNative, _PwStreamDequeueBufferDart>(
+          'pw_stream_dequeue_buffer');
+
+  late final _PwStreamQueueBufferDart _pwStreamQueueBuffer = _library
+      .lookupFunction<_PwStreamQueueBufferNative, _PwStreamQueueBufferDart>(
+          'pw_stream_queue_buffer');
+
+  late final _PwStreamGetNodeIdDart _pwStreamGetNodeId =
+      _library.lookupFunction<_PwStreamGetNodeIdNative, _PwStreamGetNodeIdDart>(
+          'pw_stream_get_node_id');
+
   late final _PwCoreCreateObjectDart _pwCoreCreateObject = _library
       .lookupFunction<_PwCoreCreateObjectNative, _PwCoreCreateObjectDart>(
           'pw_core_create_object');
@@ -1232,6 +1475,65 @@ class PipewireBindings {
         events,
         Pointer<Void>.fromAddress(id),
       );
+
+  Pointer<Void> streamNew(
+    Pointer<Void> core,
+    String name,
+    String properties,
+  ) {
+    final namePointer = name.toNativeUtf8();
+    final propertiesPointer = properties.toNativeUtf8();
+    Pointer<Void> propertiesObject = nullptr;
+    try {
+      propertiesObject = _pwPropertiesNewString(propertiesPointer);
+      if (propertiesObject == nullptr) {
+        throw const PipewireException('Could not create stream properties');
+      }
+      final stream = _pwStreamNew(core, namePointer, propertiesObject);
+      if (stream == nullptr) {
+        _pwPropertiesFree(propertiesObject);
+      }
+      return stream;
+    } finally {
+      malloc.free(namePointer);
+      malloc.free(propertiesPointer);
+    }
+  }
+
+  void streamAddListener(
+    Pointer<Void> stream,
+    Pointer<SpaHook> hook,
+    Pointer<PwStreamEvents> events,
+    int id,
+  ) =>
+      _pwStreamAddListener(
+        stream,
+        hook,
+        events,
+        Pointer<Void>.fromAddress(id),
+      );
+
+  int streamConnect(
+    Pointer<Void> stream,
+    int direction,
+    int targetId,
+    int flags,
+    Pointer<Pointer<SpaPod>> params,
+    int nParams,
+  ) =>
+      _pwStreamConnect(stream, direction, targetId, flags, params, nParams);
+
+  int streamDisconnect(Pointer<Void> stream) => _pwStreamDisconnect(stream);
+
+  void streamDestroy(Pointer<Void> stream) => _pwStreamDestroy(stream);
+
+  Pointer<PwBuffer> streamDequeueBuffer(Pointer<Void> stream) =>
+      _pwStreamDequeueBuffer(stream);
+
+  int streamQueueBuffer(Pointer<Void> stream, Pointer<PwBuffer> buffer) =>
+      _pwStreamQueueBuffer(stream, buffer);
+
+  int streamGetNodeId(Pointer<Void> stream) => _pwStreamGetNodeId(stream);
 
   Pointer<Void> coreCreateObject(
     Pointer<Void> core,

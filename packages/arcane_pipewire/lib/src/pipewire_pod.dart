@@ -320,6 +320,23 @@ Pointer<SpaPod> buildRoutePod({
   return _buildObjectPod(spaTypeObjectParamRoute, spaParamRoute, props);
 }
 
+Pointer<SpaPod> buildAudioFormatPod({
+  required int sampleRate,
+  required int channels,
+}) {
+  final props = BytesBuilder();
+  _addIdProp(props, spaFormatMediaType, spaMediaTypeAudio);
+  _addIdProp(props, spaFormatMediaSubtype, spaMediaSubtypeRaw);
+  _addIdProp(
+    props,
+    spaFormatAudioFormat,
+    Endian.host == Endian.little ? spaAudioFormatF32Le : spaAudioFormatF32Be,
+  );
+  _addIntProp(props, spaFormatAudioRate, sampleRate);
+  _addIntProp(props, spaFormatAudioChannels, channels);
+  return _buildObjectPod(spaTypeObjectFormat, spaParamEnumFormat, props);
+}
+
 Pointer<SpaPod> _buildObjectPod(
   int objectType,
   int objectId,
@@ -337,6 +354,15 @@ Pointer<SpaPod> _buildObjectPod(
   data.setUint32(4, spaTypeObject, Endian.host);
   pointer.asTypedList(total).setAll(8, bodyBytes);
   return pointer.cast<SpaPod>();
+}
+
+void _addIdProp(BytesBuilder props, int key, int value) {
+  _writeUint32(props, key);
+  _writeUint32(props, 0);
+  _writeUint32(props, 4);
+  _writeUint32(props, _spaTypeId);
+  _writeUint32(props, value);
+  _pad(props);
 }
 
 void _addIntProp(BytesBuilder props, int key, int value) {

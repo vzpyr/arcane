@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
@@ -233,6 +234,15 @@ class _LinkRecord {
   }
 }
 
+class _CaptureRecord {
+  _CaptureRecord(this.id, this.stream, this.hook);
+
+  final int id;
+  Pointer<Void> stream;
+  final Pointer<SpaHook> hook;
+  bool nodeIdSent = false;
+}
+
 class _PipewireWorker {
   _PipewireWorker(this._sendPort, this._readFd);
 
@@ -264,6 +274,7 @@ class _PipewireWorker {
   Pointer<PwPortEvents> _portEvents = nullptr;
   Pointer<PwLinkEvents> _linkEvents = nullptr;
   Pointer<PwMetadataEvents> _metadataEvents = nullptr;
+  Pointer<PwStreamEvents> _captureEvents = nullptr;
 
   NativeCallable<SpaSourceIoNative>? _ioCallable;
   NativeCallable<SpaSourceIdleNative>? _idleCallable;
@@ -285,11 +296,15 @@ class _PipewireWorker {
   NativeCallable<PwPortInfoNative>? _portInfoCallable;
   NativeCallable<PwLinkInfoNative>? _linkInfoCallable;
   NativeCallable<PwMetadataPropertyNative>? _metadataPropertyCallable;
+  NativeCallable<PwStreamProcessNative>? _captureProcessCallable;
+  NativeCallable<PwStreamStateChangedNative>? _captureStateCallable;
+  NativeCallable<PwStreamDestroyNative>? _captureDestroyCallable;
 
   final Map<int, _NodeRecord> _nodes = {};
   final Map<int, _DeviceRecord> _devices = {};
   final Map<int, _PortRecord> _ports = {};
   final Map<int, _LinkRecord> _links = {};
+  final Map<int, _CaptureRecord> _captures = {};
   final List<int> _pending = [];
 
   String _coreVersion = '';
@@ -395,6 +410,16 @@ class _PipewireWorker {
       _onMetadataProperty,
       exceptionalReturn: 0,
     );
+    _captureProcessCallable =
+        NativeCallable<PwStreamProcessNative>.isolateLocal(_onCaptureProcess);
+    _captureStateCallable =
+        NativeCallable<PwStreamStateChangedNative>.isolateLocal(
+      _onCaptureStateChanged,
+    );
+    _captureDestroyCallable =
+        NativeCallable<PwStreamDestroyNative>.isolateLocal(
+      _onCaptureDestroy,
+    );
 
     _coreEvents = calloc<PwCoreEvents>();
     _coreEvents.ref
@@ -442,12 +467,24 @@ class _PipewireWorker {
     _metadataEvents.ref
       ..version = 0
       ..property = _metadataPropertyCallable!.nativeFunction;
+
+    _captureEvents = calloc<PwStreamEvents>();
+    _captureEvents.ref
+      ..version = 0
+      ..destroy = _captureDestroyCallable!.nativeFunction
+      ..stateChanged = _captureStateCallable!.nativeFunction
+      ..process = _captureProcessCallable!.nativeFunction;
   }
 
   void _shutdown(bool initialized) {
     _shuttingDown = true;
     try {
       _destroyMetadata();
+      for (final capture in _captures.values.toList(growable: false)) {
+        _captures.remove(capture.id);
+        _destroyCapture(capture);
+      }
+      _captures.clear();
       for (final record in _nodes.values.toList(growable: false)) {
         _nodes.remove(record.id);
         _destroyNode(record);
@@ -515,6 +552,8 @@ class _PipewireWorker {
     _linkEvents = nullptr;
     if (_metadataEvents != nullptr) calloc.free(_metadataEvents);
     _metadataEvents = nullptr;
+    if (_captureEvents != nullptr) calloc.free(_captureEvents);
+    _captureEvents = nullptr;
   }
 
   void _closeCallables() {
@@ -558,6 +597,12 @@ class _PipewireWorker {
     _linkInfoCallable = null;
     _metadataPropertyCallable?.close();
     _metadataPropertyCallable = null;
+    _captureProcessCallable?.close();
+    _captureProcessCallable = null;
+    _captureStateCallable?.close();
+    _captureStateCallable = null;
+    _captureDestroyCallable?.close();
+    _captureDestroyCallable = null;
   }
 
   void _send(Map<String, Object?> message) {
@@ -645,7 +690,9 @@ class _PipewireWorker {
       _quit();
       return;
     }
-    if (read < 0) return;
+    if (read < 0) {
+      return;
+    }
     _pending.addAll(_ioBuffer.asTypedList(read));
     while (true) {
       final index = _pending.indexOf(10);
@@ -718,6 +765,20 @@ class _PipewireWorker {
             command['type'] as String?,
             command['value'] as String?,
           );
+          break;
+        case 'startCapture':
+          _startCapture(
+            _asInt(command['streamId']),
+            command['targetNodeId'] == null
+                ? null
+                : _asInt(command['targetNodeId']),
+            command['sinkMonitor'] == true,
+            _asInt(command['sampleRate']),
+            _asInt(command['channels']),
+          );
+          break;
+        case 'stopCapture':
+          _stopCapture(_asInt(command['streamId']));
           break;
         default:
           throw PipewireCommandException('Unknown command: $name');
@@ -928,6 +989,190 @@ class _PipewireWorker {
     }
   }
 
+  void _startCapture(
+    int streamId,
+    int? targetNodeId,
+    bool sinkMonitor,
+    int sampleRate,
+    int channels,
+  ) {
+    final bindings = _bindings;
+    if (bindings == null || _core == nullptr) {
+      throw const PipewireCommandException('PipeWire core is not available');
+    }
+    if (_captures.containsKey(streamId)) {
+      throw PipewireCommandException('Capture stream $streamId already exists');
+    }
+    final stream = bindings.streamNew(
+      _core,
+      'arcane-capture',
+      _captureProperties(streamId, sinkMonitor),
+    );
+    if (stream == nullptr) {
+      throw const PipewireCommandException('Could not create capture stream');
+    }
+    final hook = calloc<SpaHook>();
+    final record = _CaptureRecord(streamId, stream, hook);
+    _captures[streamId] = record;
+    bindings.streamAddListener(
+      stream,
+      hook,
+      _captureEvents,
+      streamId,
+    );
+    final pod = buildAudioFormatPod(
+      sampleRate: sampleRate,
+      channels: channels,
+    );
+    final params = calloc<Pointer<SpaPod>>();
+    try {
+      params.value = pod;
+      final result = bindings.streamConnect(
+        stream,
+        pwDirectionInput,
+        targetNodeId ?? pwIdAny,
+        pwStreamFlagAutoconnect | pwStreamFlagMapBuffers,
+        params,
+        1,
+      );
+      if (result < 0) {
+        _captures.remove(streamId);
+        _destroyCapture(record);
+        throw PipewireCommandException(
+          'Could not connect capture stream ($result)',
+        );
+      }
+    } finally {
+      malloc.free(pod);
+      calloc.free(params);
+    }
+  }
+
+  String _captureProperties(int streamId, bool sinkMonitor) {
+    return [
+      'media.type=Audio',
+      'media.category=Capture',
+      'media.role=Music',
+      'application.name=Arcane',
+      'node.name=arcane-capture-$streamId',
+      if (sinkMonitor) 'stream.capture.sink=true',
+    ].join(' ');
+  }
+
+  void _stopCapture(int streamId) {
+    final record = _captures.remove(streamId);
+    if (record == null) return;
+    _destroyCapture(record);
+  }
+
+  void _destroyCapture(_CaptureRecord record) {
+    final bindings = _bindings;
+    final stream = record.stream;
+    record.stream = nullptr;
+    if (stream != nullptr && bindings != null) {
+      bindings.streamDisconnect(stream);
+      bindings.streamDestroy(stream);
+    }
+    calloc.free(record.hook);
+  }
+
+  void _onCaptureProcess(Pointer<Void> data) {
+    try {
+      final record = _captures[data.address];
+      final bindings = _bindings;
+      if (record == null || bindings == null || record.stream == nullptr) {
+        return;
+      }
+      while (true) {
+        final buffer = bindings.streamDequeueBuffer(record.stream);
+        if (buffer == nullptr) break;
+        try {
+          _emitCaptureBuffer(record, buffer);
+        } finally {
+          bindings.streamQueueBuffer(record.stream, buffer);
+        }
+      }
+    } catch (error) {
+      _sendError('Capture process error: $error');
+    }
+  }
+
+  void _emitCaptureBuffer(_CaptureRecord record, Pointer<PwBuffer> buffer) {
+    final spaBufferPointer = buffer.ref.buffer;
+    if (spaBufferPointer == nullptr) return;
+    final spaBuffer = spaBufferPointer.ref;
+    if (spaBuffer.nDatas == 0 || spaBuffer.datas == nullptr) return;
+    final data = spaBuffer.datas.ref;
+    final dataPointer = data.data;
+    final chunkPointer = data.chunk;
+    if (dataPointer == nullptr || chunkPointer == nullptr) return;
+    final chunk = chunkPointer.ref;
+    if (chunk.size < 4) return;
+    final offset = data.maxsize == 0 ? 0 : chunk.offset % data.maxsize;
+    final available =
+        data.maxsize == 0 ? chunk.size ~/ 4 : (data.maxsize - offset) ~/ 4;
+    final count = chunk.size ~/ 4 < available ? chunk.size ~/ 4 : available;
+    if (count <= 0) return;
+    final samples = Float32List.fromList(
+      (dataPointer.cast<Uint8>() + offset).cast<Float>().asTypedList(count),
+    );
+    var peak = 0.0;
+    for (var index = 0; index < samples.length; index++) {
+      final value = samples[index].abs();
+      if (value > peak) peak = value;
+    }
+    _send({
+      'type': 'captureFrame',
+      'streamId': record.id,
+      'samples': samples,
+      'peak': peak,
+    });
+  }
+
+  void _onCaptureStateChanged(
+    Pointer<Void> data,
+    int oldState,
+    int state,
+    Pointer<Utf8> errorPointer,
+  ) {
+    try {
+      final record = _captures[data.address];
+      if (record == null) return;
+      if ((state == 2 || state == 3) && !record.nodeIdSent) {
+        record.nodeIdSent = true;
+        final bindings = _bindings;
+        if (bindings != null && record.stream != nullptr) {
+          _send({
+            'type': 'captureReady',
+            'streamId': record.id,
+            'nodeId': bindings.streamGetNodeId(record.stream),
+          });
+        }
+      }
+      _send({
+        'type': 'captureState',
+        'streamId': record.id,
+        'state': _captureStateName(state),
+        'error': errorPointer == nullptr ? null : errorPointer.toDartString(),
+      });
+    } catch (error) {
+      _sendError('Capture state error: $error');
+    }
+  }
+
+  void _onCaptureDestroy(Pointer<Void> data) {}
+
+  String _captureStateName(int state) {
+    return switch (state) {
+      -1 => 'error',
+      0 => 'unconnected',
+      1 => 'connecting',
+      2 => 'paused',
+      3 => 'streaming',
+      _ => '$state',
+    };
+  }
+
   void _quit() {
     final bindings = _bindings;
     if (bindings == null || _mainLoop == nullptr) return;
@@ -946,6 +1191,8 @@ class _PipewireWorker {
       final type = typePointer == nullptr ? '' : typePointer.toDartString();
       final props = _readDict(propsPointer);
       if (type == pipewireNodeInterface) {
+        final name = props['node.name'];
+        if (name != null && name.startsWith('arcane-capture-')) return;
         _bindNode(id, props);
       } else if (type == pipewireDeviceInterface) {
         _bindDevice(id, props);
@@ -1395,6 +1642,10 @@ class _PipewireWorker {
           ? 'PipeWire error $res'
           : messagePointer.toDartString();
       if (id == 0 || res == -32) {
+        if (res == -2 && message.startsWith('unknown resource')) {
+          _sendError(message);
+          return;
+        }
         _send({'type': 'unavailable', 'message': message});
         _quit();
       } else {

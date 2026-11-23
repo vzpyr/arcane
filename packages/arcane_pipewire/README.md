@@ -7,9 +7,11 @@ Direct Dart FFI bindings to `libpipewire-0.3` for the Arcane shell. The package 
 - Linux
 - PipeWire 0.3 or newer (`libpipewire-0.3.so.0`)
 
-## The five-object graph
+## The six primitives
 
-`PipewireState` exposes the five core PipeWire graph objects:
+`arcane_pipewire` exposes six primitives: `Node`, `Device`, `Port`, `Link`, `Metadata`, and read-only `CaptureStream`.
+
+`PipewireState` exposes the five graph objects:
 
 - nodes via `sinks`, `sources`, `playbackStreams`, `recordingStreams`, and `videoStreams`
 - `devices`
@@ -103,6 +105,38 @@ await pipewire.setMetadataProperty(subjectId, 'target.object', null, null);
 ```
 
 Passing a `null` value clears the property. This is the escape hatch for moving streams with `target.object` or `target.node`.
+
+## Audio capture
+
+`PipewireCaptureStream` is a read-only `pw_stream` bound in the worker isolate. It connects with `PW_DIRECTION_INPUT` and requests `SPA_AUDIO_FORMAT_F32` at the configured `sampleRate` and `channels`.
+
+```dart
+final capture = pipewire.createCaptureStream(
+  targetNodeId: sink.id,
+  sinkMonitor: true,
+  sampleRate: 48000,
+  channels: 2,
+);
+
+capture.frames.listen((frame) {
+  print('${frame.samples.length} samples peak=${frame.peak}');
+});
+
+capture.onStateChanged.listen((state) {
+  print('capture state: $state');
+  if (state == 'streaming') print('capture node: ${capture.nodeId}');
+});
+
+await capture.start();
+```
+
+Both streams are broadcast. Attach listeners before `start()` so the first frames and state changes are not missed.
+
+`PipewireAudioFrame` exposes `samples` as a raw interleaved `Float32List` PCM chunk and `peak` as the maximum absolute sample in that chunk. No FFT, smoothing, or other DSP is performed by the package.
+
+Use `targetNodeId: null` to capture the default source. Set `sinkMonitor: true` with a sink `targetNodeId` to capture that sink's monitor.
+
+`stop()` destroys the native stream but keeps the object reusable. `close()` and `dispose()` also close the frame and state streams.
 
 ## State stream
 

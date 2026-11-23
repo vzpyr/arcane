@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
@@ -11,6 +12,8 @@ import 'pipewire_exceptions.dart';
 import 'pipewire_graph_models.dart';
 import 'pipewire_models.dart';
 import 'pipewire_worker.dart';
+
+part 'pipewire_capture.dart';
 
 class PipewireService {
   PipewireService();
@@ -30,6 +33,8 @@ class PipewireService {
   bool _available = false;
   bool _exited = false;
   int _nextCommandId = 0;
+  int _nextCaptureId = 0;
+  final Map<int, PipewireCaptureStream> _captures = {};
 
   String? _lastError;
   String? _libraryVersion;
@@ -195,6 +200,31 @@ class PipewireService {
         'value': value,
       });
 
+  PipewireCaptureStream createCaptureStream({
+    int? targetNodeId,
+    bool sinkMonitor = false,
+    int sampleRate = 48000,
+    int channels = 2,
+  }) {
+    if (sampleRate <= 0) {
+      throw ArgumentError.value(sampleRate, 'sampleRate', 'Must be positive');
+    }
+    if (channels <= 0 || channels > 64) {
+      throw ArgumentError.value(
+          channels, 'channels', 'Must be between 1 and 64');
+    }
+    final capture = PipewireCaptureStream._(
+      this,
+      ++_nextCaptureId,
+      targetNodeId: targetNodeId,
+      sinkMonitor: sinkMonitor,
+      sampleRate: sampleRate,
+      channels: channels,
+    );
+    _captures[capture.id] = capture;
+    return capture;
+  }
+
   PipewireNode? nodeById(int id) {
     for (final node in [
       ..._state.sinks,
@@ -235,6 +265,9 @@ class PipewireService {
     _readFd = null;
     _available = false;
     _state = const PipewireState.empty();
+    for (final capture in _captures.values.toList(growable: false)) {
+      capture._handleStopped();
+    }
     _failPending(
       const PipewireUnavailableException('PipeWire service stopped'),
     );
@@ -243,6 +276,10 @@ class PipewireService {
 
   Future<void> dispose() async {
     await stop();
+    for (final capture in _captures.values.toList(growable: false)) {
+      await capture._closeFromService();
+    }
+    _captures.clear();
     await _controller.close();
   }
 
@@ -269,6 +306,24 @@ class PipewireService {
         throw const PipewireCommandException('PipeWire command timed out');
       },
     );
+  }
+
+  Future<void> _startCapture(PipewireCaptureStream capture) => _command(
+        'startCapture',
+        {
+          'streamId': capture.id,
+          'targetNodeId': capture.targetNodeId,
+          'sinkMonitor': capture.sinkMonitor,
+          'sampleRate': capture.sampleRate,
+          'channels': capture.channels,
+        },
+      );
+
+  Future<void> _stopCapture(PipewireCaptureStream capture) async {
+    if (!_available) return;
+    try {
+      await _command('stopCapture', {'streamId': capture.id});
+    } catch (_) {}
   }
 
   void _writeCommand(Map<String, Object?> command) {
@@ -345,6 +400,32 @@ class PipewireService {
         break;
       case 'error':
         _lastError = '${message['message']}';
+        break;
+      case 'captureReady':
+        final streamId = message['streamId'];
+        final nodeId = message['nodeId'];
+        if (streamId is int) {
+          _captures[streamId]?._handleReady(nodeId is int ? nodeId : null);
+        }
+        break;
+      case 'captureState':
+        final streamId = message['streamId'];
+        if (streamId is int) {
+          _captures[streamId]?._handleState(
+            '${message['state']}',
+            message['error'] as String?,
+          );
+        }
+        break;
+      case 'captureFrame':
+        final streamId = message['streamId'];
+        final samples = message['samples'];
+        final peak = message['peak'];
+        if (streamId is int && samples is Float32List && peak is num) {
+          _captures[streamId]?._handleFrame(
+            PipewireAudioFrame(samples: samples, peak: peak.toDouble()),
+          );
+        }
         break;
       case 'commandDone':
         _pending.remove(message['id'])?.complete();
