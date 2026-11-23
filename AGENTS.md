@@ -266,6 +266,7 @@ Before declaring a protocol complete:
 - **Core scope**: `packages/arcane_services` only ships pure-Dart services that are (1) required for a standard desktop shell (bar, tray, notifications, quick settings, OSD, lock screen, power menu, auth prompt), (2) clients, agents, or shell-owned providers (never XDG desktop portal backends), and (3) live-verified against a real daemon.
 - **No aggregate**: there is no aggregate class. Every service is constructed independently and nothing starts on import.
 - **One concern, one module**: no duplicate backends for the same subsystem.
+- **Audio boundary**: Audio is handled exclusively by `packages/arcane_pipewire` (`libpipewire-0.3` FFI), exposing the 5-object PipeWire graph (`Node`, `Device`, `Port`, `Link`, `Metadata`) plus raw `properties` maps. `libwireplumber`, `libcava`, and DSP/visualizer packages are strictly out of scope for this repository.
 - **Sibling packages**: native FFI, Flutter-dependent, HTTP, and non-daemon libraries live in their own sibling packages (`arcane_pam`, `arcane_pipewire`, `arcane_wallpaper`, `arcane_weather`, `arcane_apps`).
 - **Out of scope**: everything outside this scope (control-center daemons, software centers, hardware niche daemons, portal backends) is strictly out of scope for this repository. Users can use `ArcaneBus` directly or `arcane_extra`.
 - **Consumer requirement**: never add a new service module without a named shell widget consumer.
