@@ -32,15 +32,30 @@ class AppearanceAccentColor {
     required this.blue,
   });
 
-  factory AppearanceAccentColor.fromNative(Object? value) {
+  static AppearanceAccentColor? fromNative(Object? value) {
     if (value is! List || value.length < 3) {
-      return const AppearanceAccentColor(red: 0, green: 0, blue: 0);
+      return null;
+    }
+    final red = nativeDouble(value[0]);
+    final green = nativeDouble(value[1]);
+    final blue = nativeDouble(value[2]);
+    if (red == null || green == null || blue == null) {
+      return null;
+    }
+    if (!_isValidChannel(red) ||
+        !_isValidChannel(green) ||
+        !_isValidChannel(blue)) {
+      return null;
     }
     return AppearanceAccentColor(
-      red: nativeDouble(value[0]) ?? 0,
-      green: nativeDouble(value[1]) ?? 0,
-      blue: nativeDouble(value[2]) ?? 0,
+      red: red,
+      green: green,
+      blue: blue,
     );
+  }
+
+  static bool _isValidChannel(double value) {
+    return value.isFinite && value >= 0.0 && value <= 1.0;
   }
 }
 
