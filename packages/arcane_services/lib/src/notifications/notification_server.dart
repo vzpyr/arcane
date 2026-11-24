@@ -256,6 +256,8 @@ class NotificationServer {
       StreamController<NotificationClosed>.broadcast();
   final StreamController<NotificationActionInvoked> _actionController =
       StreamController<NotificationActionInvoked>.broadcast();
+  final StreamController<NotificationReplied> _replyController =
+      StreamController<NotificationReplied>.broadcast();
 
   int _nextId = 1;
   bool _started = false;
@@ -280,6 +282,8 @@ class NotificationServer {
       _notificationsController.stream;
 
   Stream<NotificationClosed> get onClosed => _closedController.stream;
+
+  Stream<NotificationReplied> get onReplied => _replyController.stream;
 
   Stream<NotificationActionInvoked> get onActionInvoked =>
       _actionController.stream;
@@ -468,6 +472,20 @@ class NotificationServer {
     }
   }
 
+  Future<void> reply(int id, String text) async {
+    final notification = _notifications[id];
+    if (!_started) return;
+    await _object.emitSignal(
+      _notificationsInterface,
+      'NotificationReplied',
+      [DBusUint32(id), DBusString(text)],
+    );
+    _replyController.add(NotificationReplied(id: id, text: text));
+    if (notification != null && !notification.resident) {
+      await close(id, reason: NotificationCloseReason.dismissed);
+    }
+  }
+
   Future<void> emitActivationToken(int id, String token) async {
     if (!_started) return;
     await _object.emitSignal(
@@ -503,5 +521,6 @@ class NotificationServer {
     await _notificationsController.close();
     await _closedController.close();
     await _actionController.close();
+    await _replyController.close();
   }
 }

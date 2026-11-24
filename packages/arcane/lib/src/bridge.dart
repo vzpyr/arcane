@@ -108,6 +108,9 @@ class ShellBridge {
       StreamController<int>.broadcast();
   final StreamController<SurfaceScaleChange> _surfaceScaleController =
       StreamController<SurfaceScaleChange>.broadcast();
+  final StreamController<void> _shutdownController =
+      StreamController<void>.broadcast();
+  Completer<void>? _shutdownAck;
 
   List<WlOutput> _currentOutputs = [];
 
@@ -134,6 +137,7 @@ class ShellBridge {
   Stream<int> get onOutputRemoved => _outputRemovedController.stream;
   Stream<SurfaceScaleChange> get onSurfaceScaleChanged =>
       _surfaceScaleController.stream;
+  Stream<void> get onShutdown => _shutdownController.stream;
 
   ShellBridge._() {
     _channel.setMethodCallHandler(_handleMethodCall);
@@ -205,6 +209,12 @@ class ShellBridge {
         final handleId = _asInt(_asMap(call.arguments)['handleId']);
         if (handleId != null) _foreignToplevelClosedController.add(handleId);
         break;
+      case 'shutdown':
+        _shutdownController.add(null);
+        final ack = _shutdownAck;
+        _shutdownAck = null;
+        if (ack != null && !ack.isCompleted) ack.complete();
+        break;
       case 'customMessage':
       case 'message':
         _messageController.add(ShellMessage.fromMap(_asMap(call.arguments)));
@@ -224,6 +234,12 @@ class ShellBridge {
         }
         break;
     }
+  }
+
+  Future<void> acknowledgeShutdown() async {
+    try {
+      await _channel.invokeMethod<void>('shutdownAcknowledged');
+    } catch (_) {}
   }
 
   Future<T?> _invoke<T>(String method, [dynamic arguments]) async {

@@ -987,11 +987,11 @@ fn run_command(command: Commands) -> Result<(), String> {
                     .map_err(|e| format!("Event loop dispatch error: {}", e))?;
             }
 
-            state.shutdown();
+            state.release_host_resources();
             drop(instance_socket);
             drop(lock);
-
-            Ok(())
+            crate::logging::info("Instance stopped", Some("instance"), None);
+            std::process::exit(0);
         }
 
         Commands::Send(args) => {

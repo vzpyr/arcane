@@ -190,6 +190,13 @@ class NotificationClosed {
   const NotificationClosed({required this.id, required this.reason});
 }
 
+class NotificationReplied {
+  final int id;
+  final String text;
+
+  const NotificationReplied({required this.id, required this.text});
+}
+
 class NotificationActionInvoked {
   final int id;
   final String actionKey;

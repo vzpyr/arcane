@@ -411,13 +411,10 @@ impl WaylandState {
         crate::logging::info("Shutting down instance", Some("instance"), None);
     }
 
-    pub fn shutdown(&mut self) {
+    pub fn release_host_resources(&mut self) {
         self.request_exit();
         self.destroy_all_keyboard_shortcuts_inhibitors();
         self.surfaces.clear();
-        if let Some(engine) = self.engine.take() {
-            drop(engine);
-        }
         self.gamma_manager.controls.clear();
     }
 
@@ -2130,7 +2127,6 @@ impl WaylandState {
             }),
         );
 
-        wl_surface.commit();
         let _ = self.conn.flush();
     }
 
@@ -4342,11 +4338,9 @@ impl WaylandState {
                     }
 
                     wl_surf.set_input_region(Some(region.wl_region()));
-                    wl_surf.commit();
                 }
             } else {
                 wl_surf.set_input_region(None);
-                wl_surf.commit();
             }
         }
 
@@ -4417,11 +4411,9 @@ impl WaylandState {
                         }
 
                         effect.set_blur_region(Some(region.wl_region()));
-                        wl_surf.commit();
                     }
                 } else {
                     effect.set_blur_region(None);
-                    wl_surf.commit();
                 }
             }
         }
@@ -4511,11 +4503,6 @@ impl WaylandState {
             .get(view_id)
             .map(|surface| surface.scale())
             .unwrap_or(1.0);
-        let wl_surface = self
-            .surfaces
-            .get(view_id)
-            .map(|surface| surface.wl_surface().clone());
-
         match args.get_map_value("regions") {
             Some(Value::List(list)) => {
                 if let Ok(region) = Region::new(&self.compositor_state) {
@@ -4538,16 +4525,10 @@ impl WaylandState {
                         );
                     }
                     effect.set_blur_region(Some(region.wl_region()));
-                    if let Some(wl_surface) = wl_surface {
-                        wl_surface.commit();
-                    }
                 }
             }
             _ => {
                 effect.set_blur_region(None);
-                if let Some(wl_surface) = wl_surface {
-                    wl_surface.commit();
-                }
             }
         }
         let _ = self.conn.flush();
@@ -5991,7 +5972,12 @@ impl SeatHandler for WaylandState {
             }
             self.pointer = Some(pointer);
         }
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
+        if capability == Capability::Keyboard
+            && let Some(stale) = self.keyboard.take()
+        {
+            stale.release();
+        }
+        if capability == Capability::Keyboard {
             let keyboard = if let Some(loop_handle) = self.loop_handle.clone() {
                 match self.seat_state.get_keyboard_with_repeat(
                     qh,
@@ -6034,8 +6020,10 @@ impl SeatHandler for WaylandState {
             self.cursor_shape_devices.clear();
             self.pointer = None;
         }
-        if capability == Capability::Keyboard {
-            self.keyboard = None;
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
+            keyboard.release();
         }
         self.emit_seat_info(&seat);
     }
@@ -6043,6 +6031,12 @@ impl SeatHandler for WaylandState {
     fn remove_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
         if self.seat.as_ref() == Some(&seat) {
             self.seat = None;
+            if let Some(keyboard) = self.keyboard.take() {
+                keyboard.release();
+            }
+            if let Some(pointer) = self.pointer.take() {
+                pointer.release();
+            }
             if let Some(text_input) = self.text_input_v3.text_input.take() {
                 text_input.destroy();
             }
