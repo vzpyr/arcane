@@ -1382,7 +1382,7 @@ impl WaylandState {
         }
         if matches!(
             keysym,
-            0xff08 | 0xffff | 0xff0d | 0xff8d | 0xff51 | 0xff53 | 0xff50 | 0xff57
+            0xff08 | 0xff09 | 0xfe20 | 0xffff | 0xff0d | 0xff8d | 0xff51 | 0xff53 | 0xff50 | 0xff57
         ) {
             self.text_input_v3.pending_local_inserts.clear();
         }
@@ -1395,11 +1395,11 @@ impl WaylandState {
             0xff0d | 0xff8d => {
                 self.send_text_input_action();
             }
-            0xff08 | 0xffff | 0xff51 | 0xff53 | 0xff50 | 0xff57 => {}
+            0xff08 | 0xff09 | 0xfe20 | 0xffff | 0xff51 | 0xff53 | 0xff50 | 0xff57 => {}
             _ => {
                 if let Some(s) = utf8
                     && !s.is_empty()
-                    && s.chars().all(|c| !c.is_control() || c == '\t')
+                    && s.chars().all(|c| !c.is_control())
                 {
                     self.text_input_v3.mark_local_insert(s);
                     self.text_input.insert_text(s);

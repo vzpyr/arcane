@@ -351,7 +351,7 @@ pub fn xkb_to_physical_key(raw_code: u32) -> u64 {
 pub fn xkb_to_logical_key(keysym: u32) -> u64 {
     match keysym {
         0xff08 => 0x00100000008,
-        0xff09 => 0x00100000009,
+        0xff09 | 0xfe20 => 0x00100000009,
         0xff0d => 0x0010000000d,
         0xff8d => 0x0010000000d,
         0xff1b => 0x0010000001b,
