@@ -5846,6 +5846,13 @@ impl OutputHandler for WaylandState {
                         None
                     }
                 }
+                ManagedSurface::Lock(state) => {
+                    if state.target_output == output {
+                        Some(id)
+                    } else {
+                        None
+                    }
+                }
                 _ => None,
             })
             .collect();
