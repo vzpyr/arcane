@@ -1232,10 +1232,14 @@ class ShellBridge {
   Future<Map<String, dynamic>> imageCaptureFrameCreate(
     int sessionId, {
     int? format,
+    int? maxWidth,
+    int? maxHeight,
   }) async {
     final result = await _invoke<Map>('imageCaptureFrameCreate', {
       'sessionId': sessionId,
       if (format != null) 'format': format,
+      if (maxWidth != null) 'maxWidth': maxWidth,
+      if (maxHeight != null) 'maxHeight': maxHeight,
     });
     return result == null
         ? <String, dynamic>{}
@@ -1251,10 +1255,10 @@ class ShellBridge {
   Future<void> imageCaptureFrameDamageBuffer(int frameId, Rect rect) async {
     await _invoke('imageCaptureFrameDamageBuffer', {
       'frameId': frameId,
-      'x': rect.left,
-      'y': rect.top,
-      'width': rect.width,
-      'height': rect.height,
+      'x': rect.left.round(),
+      'y': rect.top.round(),
+      'width': rect.width.round(),
+      'height': rect.height.round(),
     });
   }
 

@@ -80,6 +80,8 @@ pub struct CaptureFrameState {
     pub damage: Vec<(i32, i32, i32, i32)>,
     pub presentation_time: Option<(u32, u32, u32)>,
     pub capture_started: bool,
+    pub max_width: Option<u32>,
+    pub max_height: Option<u32>,
 }
 
 pub struct CursorSessionState {
@@ -591,6 +593,17 @@ impl WaylandState {
             return;
         };
 
+        let max_width = args
+            .get_map_value("maxWidth")
+            .and_then(|v| v.as_i64())
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v > 0);
+        let max_height = args
+            .get_map_value("maxHeight")
+            .and_then(|v| v.as_i64())
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v > 0);
+
         let width = session.width;
         let height = session.height;
         let stride = width * 4;
@@ -633,6 +646,8 @@ impl WaylandState {
                 damage: Vec::new(),
                 presentation_time: None,
                 capture_started: false,
+                max_width,
+                max_height,
             },
         );
         let _ = self.conn.flush();
@@ -712,20 +727,24 @@ impl WaylandState {
             .unwrap_or(0) as u64;
         let x = args
             .get_map_value("x")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0) as i32;
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .round() as i32;
         let y = args
             .get_map_value("y")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0) as i32;
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .round() as i32;
         let width = args
             .get_map_value("width")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0) as i32;
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .round() as i32;
         let height = args
             .get_map_value("height")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0) as i32;
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .round() as i32;
         let Some(frame) = self.image_capture.frames.get_mut(&frame_id) else {
             self.respond_error(response_handle, "NOT_FOUND", "Capture frame not found");
             return;
@@ -735,6 +754,20 @@ impl WaylandState {
                 response_handle,
                 "INVALID",
                 "Buffer cannot be damaged after capture",
+            );
+            return;
+        }
+        if x < 0
+            || y < 0
+            || width <= 0
+            || height <= 0
+            || (x as u64 + width as u64) > frame.width as u64
+            || (y as u64 + height as u64) > frame.height as u64
+        {
+            self.respond_error(
+                response_handle,
+                "INVALID",
+                "Buffer damage rectangle exceeds frame bounds",
             );
             return;
         }
@@ -910,25 +943,128 @@ fn to_rgba(pool: &mut RawPool, width: u32, height: u32, stride: u32, format: For
     let mmap = pool.mmap();
     let row_bytes = (width * 4) as usize;
     let stride_bytes = stride as usize;
+    let swap_rb = !matches!(format, Format::Abgr8888 | Format::Xbgr8888);
+    let force_opaque = !matches!(format, Format::Argb8888 | Format::Abgr8888);
+
     for y in 0..height as usize {
         let src_start = y * stride_bytes;
         let src_end = src_start + row_bytes;
         let dst_start = y * row_bytes;
         let dst_end = dst_start + row_bytes;
-        if src_end <= mmap.len() && dst_end <= rgba.len() {
-            rgba[dst_start..dst_end].copy_from_slice(&mmap[src_start..src_end]);
+        if src_end > mmap.len() || dst_end > rgba.len() {
+            continue;
         }
-    }
-    for chunk in rgba.as_chunks_mut::<4>().0 {
-        match format {
-            Format::Abgr8888 | Format::Xbgr8888 => {}
-            _ => {
-                chunk.swap(0, 2);
+        let src_row = &mmap[src_start..src_end];
+        let dst_row = &mut rgba[dst_start..dst_end];
+        if !swap_rb && !force_opaque {
+            dst_row.copy_from_slice(src_row);
+            continue;
+        }
+        for (src_px, dst_px) in src_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+        {
+            if swap_rb {
+                dst_px[0] = src_px[2];
+                dst_px[1] = src_px[1];
+                dst_px[2] = src_px[0];
+            } else {
+                dst_px[0] = src_px[0];
+                dst_px[1] = src_px[1];
+                dst_px[2] = src_px[2];
             }
+            dst_px[3] = if force_opaque { 255 } else { src_px[3] };
         }
-        chunk[3] = 255;
     }
     rgba
+}
+
+fn scale_to_fit(
+    src: Vec<u8>,
+    width: u32,
+    height: u32,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+) -> (Vec<u8>, u32, u32) {
+    if max_width.is_none() && max_height.is_none() {
+        return (src, width, height);
+    }
+    if width == 0 || height == 0 {
+        return (src, width, height);
+    }
+    let scale_width = max_width
+        .map(|max| max as f64 / width as f64)
+        .unwrap_or(f64::INFINITY);
+    let scale_height = max_height
+        .map(|max| max as f64 / height as f64)
+        .unwrap_or(f64::INFINITY);
+    let scale = scale_width.min(scale_height).min(1.0);
+    if scale >= 1.0 {
+        return (src, width, height);
+    }
+    let target_width = ((width as f64 * scale).round() as u32).max(1);
+    let target_height = ((height as f64 * scale).round() as u32).max(1);
+    if target_width == width && target_height == height {
+        return (src, width, height);
+    }
+    let scaled = box_downscale(&src, width, height, target_width, target_height);
+    (scaled, target_width, target_height)
+}
+
+fn box_downscale(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    target_width: u32,
+    target_height: u32,
+) -> Vec<u8> {
+    let mut out = vec![0u8; (target_width * target_height * 4) as usize];
+    let source_width = width as usize;
+    let source_height = height as usize;
+    let target_width_usize = target_width as usize;
+    let target_height_usize = target_height as usize;
+    for target_y in 0..target_height_usize {
+        let source_y_start = target_y * source_height / target_height_usize;
+        let source_y_end = (((target_y + 1) * source_height / target_height_usize)
+            .max(source_y_start + 1))
+        .min(source_height);
+        for target_x in 0..target_width_usize {
+            let source_x_start = target_x * source_width / target_width_usize;
+            let source_x_end = (((target_x + 1) * source_width / target_width_usize)
+                .max(source_x_start + 1))
+            .min(source_width);
+            let mut red = 0u32;
+            let mut green = 0u32;
+            let mut blue = 0u32;
+            let mut alpha = 0u32;
+            let mut count = 0u32;
+            for source_y in source_y_start..source_y_end {
+                let row = source_y * source_width * 4;
+                for source_x in source_x_start..source_x_end {
+                    let index = row + source_x * 4;
+                    if index + 4 > src.len() {
+                        continue;
+                    }
+                    red += src[index] as u32;
+                    green += src[index + 1] as u32;
+                    blue += src[index + 2] as u32;
+                    alpha += src[index + 3] as u32;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                continue;
+            }
+            let target_index = (target_y * target_width_usize + target_x) * 4;
+            out[target_index] = (red / count) as u8;
+            out[target_index + 1] = (green / count) as u8;
+            out[target_index + 2] = (blue / count) as u8;
+            out[target_index + 3] = (alpha / count) as u8;
+        }
+    }
+    out
 }
 
 fn rotate_ccw(src: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
@@ -1148,8 +1284,15 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, CaptureFrameData> for WaylandState {
                     Some(pool) => to_rgba(pool, raw_width, raw_height, entry.stride, entry.format),
                     None => Vec::new(),
                 };
-                let (pixels, width, height) =
+                let (transformed, transformed_width, transformed_height) =
                     apply_transform(rgba, raw_width, raw_height, entry.transform);
+                let (pixels, width, height) = scale_to_fit(
+                    transformed,
+                    transformed_width,
+                    transformed_height,
+                    entry.max_width,
+                    entry.max_height,
+                );
                 let damage = Value::List(
                     entry
                         .damage
@@ -1185,7 +1328,7 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, CaptureFrameData> for WaylandState {
                         ),
                         (
                             Value::String("stride".into()),
-                            Value::Int(entry.stride as i64),
+                            Value::Int((width * 4) as i64),
                         ),
                         (
                             Value::String("format".into()),
@@ -1379,5 +1522,43 @@ impl Dispatch<ExtImageCopyCaptureCursorSessionV1, CursorSessionData> for Wayland
         if let Some((name, payload)) = emission {
             state.emit(name, payload);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid_rgba(width: u32, height: u32, value: [u8; 4]) -> Vec<u8> {
+        value
+            .iter()
+            .copied()
+            .cycle()
+            .take((width * height * 4) as usize)
+            .collect()
+    }
+
+    #[test]
+    fn scale_to_fit_keeps_source_without_limits() {
+        let src = solid_rgba(4, 4, [1, 2, 3, 4]);
+        let (out, width, height) = scale_to_fit(src.clone(), 4, 4, None, None);
+        assert_eq!((width, height), (4, 4));
+        assert_eq!(out, src);
+    }
+
+    #[test]
+    fn scale_to_fit_preserves_aspect_ratio() {
+        let src = solid_rgba(8, 4, [10, 20, 30, 40]);
+        let (out, width, height) = scale_to_fit(src, 8, 4, Some(4), None);
+        assert_eq!((width, height), (4, 2));
+        assert_eq!(out, solid_rgba(4, 2, [10, 20, 30, 40]));
+    }
+
+    #[test]
+    fn scale_to_fit_never_upscales() {
+        let src = solid_rgba(4, 2, [1, 1, 1, 255]);
+        let (out, width, height) = scale_to_fit(src.clone(), 4, 2, Some(100), Some(100));
+        assert_eq!((width, height), (4, 2));
+        assert_eq!(out, src);
     }
 }

@@ -148,17 +148,28 @@ class ImageCaptureFrameReady {
     required this.pixels,
   });
 
-  Future<ui.Image> toImage() async {
+  Future<ui.Image> toImage({int? targetWidth, int? targetHeight}) async {
     final buffer = await ui.ImmutableBuffer.fromUint8List(pixels);
-    final descriptor = ui.ImageDescriptor.raw(
-      buffer,
-      width: width,
-      height: height,
-      pixelFormat: ui.PixelFormat.rgba8888,
-    );
-    final codec = await descriptor.instantiateCodec();
-    final frame = await codec.getNextFrame();
-    return frame.image;
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    try {
+      descriptor = ui.ImageDescriptor.raw(
+        buffer,
+        width: width,
+        height: height,
+        pixelFormat: ui.PixelFormat.rgba8888,
+      );
+      codec = await descriptor.instantiateCodec(
+        targetWidth: targetWidth,
+        targetHeight: targetHeight,
+      );
+      final frame = await codec.getNextFrame();
+      return frame.image;
+    } finally {
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer.dispose();
+    }
   }
 
   factory ImageCaptureFrameReady.fromMap(Map<dynamic, dynamic> map) {
@@ -451,6 +462,8 @@ class ImageCaptureManager {
     int handleId, {
     bool paintCursors = false,
     int? options,
+    int? maxWidth,
+    int? maxHeight,
     Duration timeout = const Duration(seconds: 10),
   }) async {
     final source = await createToplevelSource(handleId);
@@ -460,6 +473,8 @@ class ImageCaptureManager {
         source,
         paintCursors: paintCursors,
         options: options,
+        maxWidth: maxWidth,
+        maxHeight: maxHeight,
         timeout: timeout,
       );
     } finally {
@@ -471,6 +486,8 @@ class ImageCaptureManager {
     int outputId, {
     bool paintCursors = false,
     int? options,
+    int? maxWidth,
+    int? maxHeight,
     Duration timeout = const Duration(seconds: 10),
   }) async {
     final source = await createOutputSource(outputId);
@@ -480,6 +497,8 @@ class ImageCaptureManager {
         source,
         paintCursors: paintCursors,
         options: options,
+        maxWidth: maxWidth,
+        maxHeight: maxHeight,
         timeout: timeout,
       );
     } finally {
@@ -491,6 +510,8 @@ class ImageCaptureManager {
     ImageCaptureSource source, {
     required bool paintCursors,
     required int? options,
+    required int? maxWidth,
+    required int? maxHeight,
     required Duration timeout,
   }) async {
     final session = await createSession(
@@ -501,7 +522,10 @@ class ImageCaptureManager {
     if (session == null) return null;
     try {
       await session.waitForDone(timeout: timeout);
-      final frame = await session.createFrame();
+      final frame = await session.createFrame(
+        maxWidth: maxWidth,
+        maxHeight: maxHeight,
+      );
       if (frame == null) return null;
       final readyCompleter = Completer<ImageCaptureFrameReady>();
       final readySubscription = frame.onReady.listen((event) {
@@ -515,8 +539,7 @@ class ImageCaptureManager {
       });
       try {
         await frame.damageBuffer(
-          Rect.fromLTWH(
-              0, 0, session.width.toDouble(), session.height.toDouble()),
+          Rect.fromLTWH(0, 0, frame.width.toDouble(), frame.height.toDouble()),
         );
         await frame.capture();
         return await readyCompleter.future.timeout(timeout);
@@ -673,9 +696,17 @@ class ImageCaptureSession {
     }
   }
 
-  Future<ImageCaptureFrame?> createFrame({int? format}) async {
-    final info = await ShellBridge.instance
-        .imageCaptureFrameCreate(sessionId, format: format);
+  Future<ImageCaptureFrame?> createFrame({
+    int? format,
+    int? maxWidth,
+    int? maxHeight,
+  }) async {
+    final info = await ShellBridge.instance.imageCaptureFrameCreate(
+      sessionId,
+      format: format,
+      maxWidth: maxWidth,
+      maxHeight: maxHeight,
+    );
     final frameId = (info['frameId'] as num?)?.toInt() ?? 0;
     if (frameId == 0) return null;
     return ImageCaptureFrame._(frameId, sessionId, info, _manager);

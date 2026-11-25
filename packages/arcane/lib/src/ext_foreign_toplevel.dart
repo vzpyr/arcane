@@ -36,12 +36,16 @@ class ExtForeignToplevel {
   Future<ImageCaptureFrameReady?> capture({
     bool paintCursors = false,
     int? options,
+    int? maxWidth,
+    int? maxHeight,
     Duration timeout = const Duration(seconds: 10),
   }) {
     return ImageCaptureManager.instance.captureToplevel(
       handleId,
       paintCursors: paintCursors,
       options: options,
+      maxWidth: maxWidth,
+      maxHeight: maxHeight,
       timeout: timeout,
     );
   }
