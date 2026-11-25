@@ -53,6 +53,7 @@ unsafe extern "C" fn destroy_surface_user_data(user_data: *mut c_void) {
 struct EglViewTarget {
     wl_egl: WlEglSurface,
     egl_surface: egl::Surface,
+    swap_interval_configured: bool,
     _width: u32,
     _height: u32,
     _scale: f64,
@@ -171,6 +172,7 @@ impl RenderBackend for EglBackend {
             EglViewTarget {
                 wl_egl,
                 egl_surface,
+                swap_interval_configured: false,
                 _width: width,
                 _height: height,
                 _scale: scale,
@@ -286,13 +288,27 @@ impl RenderBackend for EglBackend {
     }
 
     fn present(&mut self, view_id: i64) -> bool {
-        if let Some(target) = self.views.get(&view_id) {
-            let _ = self.egl.make_current(
-                self.display,
-                Some(target.egl_surface),
-                Some(target.egl_surface),
-                Some(self.context),
-            );
+        if let Some(target) = self.views.get_mut(&view_id) {
+            if self
+                .egl
+                .make_current(
+                    self.display,
+                    Some(target.egl_surface),
+                    Some(target.egl_surface),
+                    Some(self.context),
+                )
+                .is_ok()
+                && !target.swap_interval_configured
+            {
+                if let Err(e) = self.egl.swap_interval(self.display, 0) {
+                    crate::logging::warn(
+                        "Failed to disable EGL swap interval",
+                        Some("egl"),
+                        Some(&format!("view_id: {}, error: {:?}", view_id, e)),
+                    );
+                }
+                target.swap_interval_configured = true;
+            }
             let res = self.egl.swap_buffers(self.display, target.egl_surface);
             match res {
                 Ok(_) => {
