@@ -1,4 +1,5 @@
 import 'dart:ffi';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -198,15 +199,15 @@ PipewireRoute? parseRoutePod(Pointer<SpaPod> pod) {
     } else if (key == 10 && valueType == spaTypeObject) {
       final props = parsePropsPod((base + offset + 8).cast<SpaPod>());
       if (props != null) {
-        volume = props.volume;
         mute = props.mute;
         channelVolumes = props.channelVolumes;
         channelMap = props.channelMap;
-        if (volume == null &&
-            channelVolumes != null &&
-            channelVolumes.isNotEmpty) {
-          volume =
+        if (channelVolumes != null && channelVolumes.isNotEmpty) {
+          final average =
               channelVolumes.reduce((a, b) => a + b) / channelVolumes.length;
+          volume = _gainToVolume(average);
+        } else if (props.volume != null) {
+          volume = _gainToVolume(props.volume!);
         }
       }
     } else if (key == 11 && valueType == _spaTypeArray) {
@@ -235,6 +236,9 @@ PipewireRoute? parseRoutePod(Pointer<SpaPod> pod) {
     channelMap: channelMap == null ? null : List.unmodifiable(channelMap),
   );
 }
+
+double _gainToVolume(double gain) =>
+    gain <= 0.0 ? 0.0 : math.pow(gain, 1.0 / 3.0).toDouble();
 
 Map<String, String> _parseInfo(
   Pointer<Uint8> base,
@@ -289,13 +293,26 @@ Pointer<SpaPod> buildPropsPod({
   bool? mute,
   List<double>? channelVolumes,
 }) {
+  final props = _buildPropsContent(
+    volume: volume,
+    mute: mute,
+    channelVolumes: channelVolumes,
+  );
+  return _buildObjectPod(spaTypeObjectProps, spaParamProps, props);
+}
+
+BytesBuilder _buildPropsContent({
+  double? volume,
+  bool? mute,
+  List<double>? channelVolumes,
+}) {
   final props = BytesBuilder();
   if (volume != null) _addFloatProp(props, spaPropVolume, volume);
   if (mute != null) _addBoolProp(props, spaPropMute, mute);
   if (channelVolumes != null && channelVolumes.isNotEmpty) {
     _addFloatArrayProp(props, spaPropChannelVolumes, channelVolumes);
   }
-  return _buildObjectPod(spaTypeObjectProps, spaParamProps, props);
+  return props;
 }
 
 Pointer<SpaPod> buildProfilePod({
@@ -311,11 +328,24 @@ Pointer<SpaPod> buildProfilePod({
 Pointer<SpaPod> buildRoutePod({
   required int index,
   required int device,
+  double? volume,
+  bool? mute,
+  List<double>? channelVolumes,
   bool save = true,
 }) {
   final props = BytesBuilder();
   _addIntProp(props, 1, index);
   _addIntProp(props, 3, device);
+  if (volume != null ||
+      mute != null ||
+      (channelVolumes != null && channelVolumes.isNotEmpty)) {
+    final inner = _buildPropsContent(
+      volume: volume,
+      mute: mute,
+      channelVolumes: channelVolumes,
+    );
+    _addObjectProp(props, 10, spaTypeObjectProps, spaParamProps, inner);
+  }
   if (save) _addBoolProp(props, 13, true);
   return _buildObjectPod(spaTypeObjectParamRoute, spaParamRoute, props);
 }
@@ -406,6 +436,26 @@ void _addFloatArrayProp(
   for (final value in values) {
     _writeFloat(props, value);
   }
+  _pad(props);
+}
+
+void _addObjectProp(
+  BytesBuilder props,
+  int key,
+  int objectType,
+  int objectId,
+  BytesBuilder innerProps,
+) {
+  final body = BytesBuilder();
+  _writeUint32(body, objectType);
+  _writeUint32(body, objectId);
+  body.add(innerProps.takeBytes());
+  final bodyBytes = body.takeBytes();
+  _writeUint32(props, key);
+  _writeUint32(props, 0);
+  _writeUint32(props, bodyBytes.length);
+  _writeUint32(props, spaTypeObject);
+  props.add(bodyBytes);
   _pad(props);
 }
 

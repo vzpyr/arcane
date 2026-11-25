@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -805,10 +806,42 @@ class _PipewireWorker {
       throw PipewireCommandException('Node $id not found');
     }
     final level = value.clamp(0.0, 1.0).toDouble();
+    final gain = _volumeToGain(level);
+    final routeMatch = _findActiveRouteForNode(record);
+    if (routeMatch != null) {
+      final (deviceRecord, route) = routeMatch;
+      final channelCount =
+          route.channelVolumes != null && route.channelVolumes!.isNotEmpty
+              ? route.channelVolumes!.length
+              : record.channelVolumes.length;
+      final channels =
+          channelCount == 0 ? null : List<double>.filled(channelCount, gain);
+      final pod = buildRoutePod(
+        index: route.index,
+        device: route.device,
+        volume: channels == null ? gain : null,
+        channelVolumes: channels,
+      );
+      try {
+        final result =
+            _bindings!.deviceSetParam(deviceRecord.device, spaParamRoute, pod);
+        if (result < 0) {
+          throw PipewireCommandException(
+            'Could not set volume on device ${deviceRecord.id} ($result)',
+          );
+        }
+      } finally {
+        malloc.free(pod);
+      }
+      return;
+    }
     final channels = record.channelVolumes.isEmpty
         ? null
-        : List<double>.filled(record.channelVolumes.length, level);
-    final pod = buildPropsPod(volume: level, channelVolumes: channels);
+        : List<double>.filled(record.channelVolumes.length, gain);
+    final pod = buildPropsPod(
+      volume: channels == null ? gain : 1.0,
+      channelVolumes: channels,
+    );
     try {
       final result = _bindings!.nodeSetParam(record.node, spaParamProps, pod);
       if (result < 0) {
@@ -826,6 +859,27 @@ class _PipewireWorker {
     if (record == null) {
       throw PipewireCommandException('Node $id not found');
     }
+    final routeMatch = _findActiveRouteForNode(record);
+    if (routeMatch != null) {
+      final (deviceRecord, route) = routeMatch;
+      final pod = buildRoutePod(
+        index: route.index,
+        device: route.device,
+        mute: muted,
+      );
+      try {
+        final result =
+            _bindings!.deviceSetParam(deviceRecord.device, spaParamRoute, pod);
+        if (result < 0) {
+          throw PipewireCommandException(
+            'Could not set mute on device ${deviceRecord.id} ($result)',
+          );
+        }
+      } finally {
+        malloc.free(pod);
+      }
+      return;
+    }
     final pod = buildPropsPod(mute: muted);
     try {
       final result = _bindings!.nodeSetParam(record.node, spaParamProps, pod);
@@ -837,6 +891,37 @@ class _PipewireWorker {
     } finally {
       malloc.free(pod);
     }
+  }
+
+  (_DeviceRecord, PipewireRoute)? _findActiveRouteForNode(_NodeRecord record) {
+    final deviceId = int.tryParse(record.properties['device.id'] ?? '');
+    if (deviceId == null) return null;
+    final deviceRecord = _devices[deviceId];
+    if (deviceRecord == null || deviceRecord.activeRoutes.isEmpty) {
+      return null;
+    }
+    final cardDevice =
+        int.tryParse(record.properties['card.profile.device'] ?? '');
+    if (cardDevice != null) {
+      for (final route in deviceRecord.activeRoutes) {
+        if (route.device == cardDevice || route.devices.contains(cardDevice)) {
+          return (deviceRecord, route);
+        }
+      }
+    }
+    final targetDirection = record.mediaClass == 'Audio/Sink'
+        ? PipewireDirection.output
+        : record.mediaClass == 'Audio/Source'
+            ? PipewireDirection.input
+            : null;
+    if (targetDirection != null) {
+      for (final route in deviceRecord.activeRoutes) {
+        if (route.direction == targetDirection) {
+          return (deviceRecord, route);
+        }
+      }
+    }
+    return null;
   }
 
   void _setDefault(int id) {
@@ -1471,13 +1556,15 @@ class _PipewireWorker {
       if (record == null) return;
       final props = parsePropsPod(param);
       if (props == null) return;
-      if (props.volume != null) record.volume = props.volume!;
       if (props.channelVolumes != null) {
         record.channelVolumes = props.channelVolumes!;
-        if (props.volume == null && props.channelVolumes!.isNotEmpty) {
-          record.volume = props.channelVolumes!.reduce((a, b) => a + b) /
-              props.channelVolumes!.length;
-        }
+      }
+      if (record.channelVolumes.isNotEmpty) {
+        final average = record.channelVolumes.reduce((a, b) => a + b) /
+            record.channelVolumes.length;
+        record.volume = _gainToVolume(average);
+      } else if (props.volume != null) {
+        record.volume = _gainToVolume(props.volume!);
       }
       if (props.mute != null) record.mute = props.mute!;
       if (props.channelMap != null) record.channelMap = props.channelMap!;
@@ -1748,6 +1835,12 @@ class _PipewireWorker {
     };
   }
 }
+
+double _volumeToGain(double volume) =>
+    volume <= 0.0 ? 0.0 : volume * volume * volume;
+
+double _gainToVolume(double gain) =>
+    gain <= 0.0 ? 0.0 : math.pow(gain, 1.0 / 3.0).toDouble();
 
 int _asInt(Object? value) {
   if (value is int) return value;
