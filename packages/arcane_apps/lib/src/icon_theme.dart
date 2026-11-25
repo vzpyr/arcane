@@ -123,7 +123,7 @@ class IconTheme {
     try {
       await for (final entity in root.list(
         recursive: true,
-        followLinks: false,
+        followLinks: true,
       )) {
         if (entity is! File) continue;
         final fileName = entity.path.split('/').last;

@@ -40,7 +40,7 @@ class DesktopIndex {
       try {
         await for (final entity in directory.list(
           recursive: true,
-          followLinks: false,
+          followLinks: true,
         )) {
           if (entity is File && entity.path.endsWith('.desktop')) {
             files.add(entity);
