@@ -57,7 +57,7 @@ use crate::foreign_toplevel::{ForeignToplevelManager, ToplevelHandleData, Toplev
 use crate::gamma::{GammaControlData, GammaManager, OutputGammaState, write_gamma_memfd};
 use crate::idle::IdleState;
 use crate::image_capture::ImageCaptureState;
-use crate::input::{InputState, TextInputState, byte_to_utf16_offset, utf16_to_byte_offset};
+use crate::input::{InputState, TextInputState};
 use crate::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState;
 use crate::output_management::OutputManagementState;
 use crate::output_power_management::OutputPowerManagementState;
@@ -1386,68 +1386,16 @@ impl WaylandState {
         ) {
             self.text_input_v3.pending_local_inserts.clear();
         }
+        if self.current_modifiers.ctrl || self.current_modifiers.alt || self.current_modifiers.logo
+        {
+            return;
+        }
 
-        let mut edited = false;
         match keysym {
-            0xff08 => {
-                if self.text_input.backspace() {
-                    self.send_text_input_update();
-                    edited = true;
-                }
-            }
-            0xffff => {
-                if self.text_input.delete() {
-                    self.send_text_input_update();
-                    edited = true;
-                }
-            }
             0xff0d | 0xff8d => {
                 self.send_text_input_action();
             }
-            0xff51 => {
-                let total_utf16 = self.text_input.text.encode_utf16().count();
-                let current_utf16 = self.text_input.selection_base.min(total_utf16);
-                if current_utf16 > 0 {
-                    let start_byte = utf16_to_byte_offset(&self.text_input.text, current_utf16);
-                    let prev_byte = self.text_input.text[..start_byte]
-                        .char_indices()
-                        .last()
-                        .map(|(idx, _)| idx)
-                        .unwrap_or(0);
-                    let new_utf16 = byte_to_utf16_offset(&self.text_input.text, prev_byte);
-                    self.text_input.selection_base = new_utf16;
-                    self.text_input.selection_extent = new_utf16;
-                    self.send_text_input_update();
-                    edited = true;
-                }
-            }
-            0xff53 => {
-                let total_utf16 = self.text_input.text.encode_utf16().count();
-                let current_utf16 = self.text_input.selection_base.min(total_utf16);
-                if current_utf16 < total_utf16 {
-                    let start_byte = utf16_to_byte_offset(&self.text_input.text, current_utf16);
-                    if let Some(ch) = self.text_input.text[start_byte..].chars().next() {
-                        let new_utf16 = current_utf16 + ch.len_utf16();
-                        self.text_input.selection_base = new_utf16;
-                        self.text_input.selection_extent = new_utf16;
-                        self.send_text_input_update();
-                        edited = true;
-                    }
-                }
-            }
-            0xff50 => {
-                self.text_input.selection_base = 0;
-                self.text_input.selection_extent = 0;
-                self.send_text_input_update();
-                edited = true;
-            }
-            0xff57 => {
-                let total_utf16 = self.text_input.text.encode_utf16().count();
-                self.text_input.selection_base = total_utf16;
-                self.text_input.selection_extent = total_utf16;
-                self.send_text_input_update();
-                edited = true;
-            }
+            0xff08 | 0xffff | 0xff51 | 0xff53 | 0xff50 | 0xff57 => {}
             _ => {
                 if let Some(s) = utf8
                     && !s.is_empty()
@@ -1456,12 +1404,9 @@ impl WaylandState {
                     self.text_input_v3.mark_local_insert(s);
                     self.text_input.insert_text(s);
                     self.send_text_input_update();
-                    edited = true;
+                    self.text_input_v3_sync_after_edit();
                 }
             }
-        }
-        if edited {
-            self.text_input_v3_sync_after_edit();
         }
     }
 
