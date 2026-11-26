@@ -4758,7 +4758,9 @@ impl WaylandState {
         let serial = args
             .get_map_value("serial")
             .and_then(|v| v.as_i64())
-            .unwrap_or(0) as u32;
+            .filter(|&s| s > 0)
+            .map(|s| s as u32)
+            .or(self.last_pointer_button_serial);
         let x = args
             .get_map_value("x")
             .and_then(|v| v.as_i64())
@@ -4767,8 +4769,8 @@ impl WaylandState {
             .get_map_value("y")
             .and_then(|v| v.as_i64())
             .unwrap_or(0) as i32;
-        if let (Some(seat), Some(ManagedSurface::Window(state))) =
-            (self.seat.as_ref(), self.surfaces.get(view_id))
+        if let (Some(seat), Some(serial), Some(ManagedSurface::Window(state))) =
+            (self.seat.as_ref(), serial, self.surfaces.get(view_id))
         {
             state.window.show_window_menu(seat, serial, (x, y));
             let _ = self.conn.flush();
@@ -4788,9 +4790,11 @@ impl WaylandState {
         let serial = args
             .get_map_value("serial")
             .and_then(|v| v.as_i64())
-            .unwrap_or(0) as u32;
-        if let (Some(seat), Some(ManagedSurface::Window(state))) =
-            (self.seat.as_ref(), self.surfaces.get(view_id))
+            .filter(|&s| s > 0)
+            .map(|s| s as u32)
+            .or(self.last_pointer_button_serial);
+        if let (Some(seat), Some(serial), Some(ManagedSurface::Window(state))) =
+            (self.seat.as_ref(), serial, self.surfaces.get(view_id))
         {
             state.window.move_(seat, serial);
             let _ = self.conn.flush();
@@ -4810,7 +4814,9 @@ impl WaylandState {
         let serial = args
             .get_map_value("serial")
             .and_then(|v| v.as_i64())
-            .unwrap_or(0) as u32;
+            .filter(|&s| s > 0)
+            .map(|s| s as u32)
+            .or(self.last_pointer_button_serial);
         let edge = match args
             .get_map_value("edge")
             .and_then(|v| v.as_i64())
@@ -4826,8 +4832,8 @@ impl WaylandState {
             8 => ResizeEdge::BottomRight,
             _ => ResizeEdge::None,
         };
-        if let (Some(seat), Some(ManagedSurface::Window(state))) =
-            (self.seat.as_ref(), self.surfaces.get(view_id))
+        if let (Some(seat), Some(serial), Some(ManagedSurface::Window(state))) =
+            (self.seat.as_ref(), serial, self.surfaces.get(view_id))
         {
             state.window.resize(seat, serial, edge);
             let _ = self.conn.flush();

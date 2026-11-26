@@ -5,6 +5,21 @@ import 'blur_region.dart';
 import 'bridge.dart';
 import 'input_region.dart';
 
+enum WlResizeEdge {
+  none(0),
+  top(1),
+  bottom(2),
+  left(3),
+  topLeft(4),
+  bottomLeft(5),
+  right(6),
+  topRight(7),
+  bottomRight(8);
+
+  final int value;
+  const WlResizeEdge(this.value);
+}
+
 class WindowConfigureEvent {
   final int viewId;
   final int serial;
@@ -91,23 +106,27 @@ class WindowSurfaceController {
     await ShellBridge.instance.windowSetParent(id, parentViewId: parentViewId);
   }
 
-  Future<void> showWindowMenu(int serial, Offset position) async {
+  Future<void> showWindowMenu(Offset position, {int? serial}) async {
     final id = _viewId;
     if (id == null) return;
     await ShellBridge.instance.windowShowWindowMenu(
-        id, serial, position.dx.round(), position.dy.round());
+      id,
+      position.dx.round(),
+      position.dy.round(),
+      serial: serial,
+    );
   }
 
-  Future<void> move(int serial) async {
+  Future<void> move({int? serial}) async {
     final id = _viewId;
     if (id == null) return;
-    await ShellBridge.instance.windowMove(id, serial);
+    await ShellBridge.instance.windowMove(id, serial: serial);
   }
 
-  Future<void> resize(int serial, int edge) async {
+  Future<void> resize(WlResizeEdge edge, {int? serial}) async {
     final id = _viewId;
     if (id == null) return;
-    await ShellBridge.instance.windowResize(id, serial, edge);
+    await ShellBridge.instance.windowResize(id, edge.value, serial: serial);
   }
 
   Future<void> setMaximized() async {

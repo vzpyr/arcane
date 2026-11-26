@@ -325,27 +325,27 @@ class ShellBridge {
     });
   }
 
-  Future<void> windowShowWindowMenu(
-      int viewId, int serial, int x, int y) async {
+  Future<void> windowShowWindowMenu(int viewId, int x, int y,
+      {int? serial}) async {
     await _invoke('windowShowWindowMenu', {
       'viewId': viewId,
-      'serial': serial,
+      if (serial != null) 'serial': serial,
       'x': x,
       'y': y,
     });
   }
 
-  Future<void> windowMove(int viewId, int serial) async {
+  Future<void> windowMove(int viewId, {int? serial}) async {
     await _invoke('windowMove', {
       'viewId': viewId,
-      'serial': serial,
+      if (serial != null) 'serial': serial,
     });
   }
 
-  Future<void> windowResize(int viewId, int serial, int edge) async {
+  Future<void> windowResize(int viewId, int edge, {int? serial}) async {
     await _invoke('windowResize', {
       'viewId': viewId,
-      'serial': serial,
+      if (serial != null) 'serial': serial,
       'edge': edge,
     });
   }
