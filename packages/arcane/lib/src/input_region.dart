@@ -126,6 +126,7 @@ class InputRegion extends SingleChildRenderObjectWidget {
 class RenderInputRegion extends RenderProxyBox {
   bool _enabled;
   InputRegionRegistry? _registry;
+  Rect? _lastPaintedRect;
 
   RenderInputRegion({
     bool enabled = true,
@@ -139,6 +140,9 @@ class RenderInputRegion extends RenderProxyBox {
   set enabled(bool val) {
     if (_enabled != val) {
       _enabled = val;
+      if (!val) {
+        _lastPaintedRect = null;
+      }
       _registry?._markDirty();
     }
   }
@@ -162,6 +166,7 @@ class RenderInputRegion extends RenderProxyBox {
 
   @override
   void detach() {
+    _lastPaintedRect = null;
     _registry?.unregister(this);
     super.detach();
   }
@@ -169,6 +174,19 @@ class RenderInputRegion extends RenderProxyBox {
   @override
   void performLayout() {
     super.performLayout();
+    _lastPaintedRect = null;
     _registry?._markDirty();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    if (_enabled && attached) {
+      final current = localToGlobal(Offset.zero) & size;
+      if (_lastPaintedRect != current) {
+        _lastPaintedRect = current;
+        _registry?._markDirty();
+      }
+    }
   }
 }

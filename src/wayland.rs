@@ -4260,8 +4260,6 @@ impl WaylandState {
 
             if let Some(Value::List(list)) = regions_val {
                 if let Ok(region) = Region::new(&self.compositor_state) {
-                    let scale = surface.scale();
-
                     for r in list {
                         let x = r.get_map_value("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
                         let y = r.get_map_value("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -4274,12 +4272,21 @@ impl WaylandState {
                             .and_then(|v| v.as_f64())
                             .unwrap_or(0.0);
 
-                        let phys_x = (x * scale).round() as i32;
-                        let phys_y = (y * scale).round() as i32;
-                        let phys_w = (w * scale).round() as i32;
-                        let phys_h = (h * scale).round() as i32;
-
-                        region.add(phys_x, phys_y, phys_w, phys_h);
+                        if x.is_finite()
+                            && y.is_finite()
+                            && w.is_finite()
+                            && h.is_finite()
+                            && w > 0.0
+                            && h > 0.0
+                        {
+                            let rx = x.floor() as i32;
+                            let ry = y.floor() as i32;
+                            let rw = ((x + w).ceil() as i32 - rx).max(0);
+                            let rh = ((y + h).ceil() as i32 - ry).max(0);
+                            if rw > 0 && rh > 0 {
+                                region.add(rx, ry, rw, rh);
+                            }
+                        }
                     }
 
                     wl_surf.set_input_region(Some(region.wl_region()));
@@ -4287,6 +4294,8 @@ impl WaylandState {
             } else {
                 wl_surf.set_input_region(None);
             }
+            wl_surf.commit();
+            let _ = self.conn.flush();
         }
 
         if let Some(engine) = &self.engine {
