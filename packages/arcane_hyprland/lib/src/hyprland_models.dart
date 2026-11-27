@@ -130,6 +130,7 @@ class HyprlandWorkspace {
     String? name,
     String? monitor,
     int? monitorId,
+    int? windows,
   }) {
     return HyprlandWorkspace(
       address: address,
@@ -138,7 +139,7 @@ class HyprlandWorkspace {
       name: name ?? this.name,
       monitor: monitor ?? this.monitor,
       monitorId: monitorId ?? this.monitorId,
-      windows: windows,
+      windows: windows ?? this.windows,
       hasFullscreen: hasFullscreen,
       lastWindow: lastWindow,
       lastWindowTitle: lastWindowTitle,

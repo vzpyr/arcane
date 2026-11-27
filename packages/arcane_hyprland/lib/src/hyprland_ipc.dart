@@ -359,6 +359,25 @@ class HyprlandIpc {
     _emitState();
   }
 
+  Future<void> _refreshClientsAndWorkspaces() async {
+    final results = await Future.wait<dynamic>([
+      requestJson('clients'),
+      requestJson('workspaces'),
+    ]);
+    _clients = _jsonList(results[0], HyprlandClient.fromJson);
+    final activeWindow = _activeWindow;
+    if (activeWindow != null) {
+      _activeWindow = _clientByAddress(activeWindow.address);
+    }
+    _workspaces = _jsonList(results[1], HyprlandWorkspace.fromJson);
+    final activeWorkspace = _activeWorkspace;
+    if (activeWorkspace != null) {
+      _activeWorkspace = _workspaceById(activeWorkspace.id) ??
+          _workspaceByName(activeWorkspace.name);
+    }
+    _emitState();
+  }
+
   Future<void> _refreshActiveWindow() async {
     final data = await requestJson('activewindow');
     final json = _jsonMap(data);
@@ -469,56 +488,61 @@ class HyprlandIpc {
       return;
     }
     if (event is HyprlandOpenWindowEvent) {
-      _schedule(_refreshClients);
+      _schedule(_refreshClientsAndWorkspaces);
       return;
     }
     if (event is HyprlandCloseWindowEvent) {
-      final before = _clients.length;
       final address = _normalizeAddress(event.address);
-      _clients = List<HyprlandClient>.unmodifiable(
-        _clients.where(
-          (client) => _normalizeAddress(client.address) != address,
-        ),
-      );
+      HyprlandClient? removed;
+      final remaining = <HyprlandClient>[];
+      for (final client in _clients) {
+        if (_normalizeAddress(client.address) == address) {
+          removed = client;
+        } else {
+          remaining.add(client);
+        }
+      }
       if (_activeWindow != null &&
           _normalizeAddress(_activeWindow!.address) == address) {
         _activeWindow = null;
       }
-      if (_clients.length != before) {
+      if (removed != null) {
+        _clients = List<HyprlandClient>.unmodifiable(remaining);
+        _adjustWorkspaceWindows(removed.workspace.id, -1);
         _emitState();
+        _schedule(_refreshWorkspaces);
       } else {
-        _schedule(_refreshClients);
+        _schedule(_refreshClientsAndWorkspaces);
       }
       return;
     }
     if (event is HyprlandMoveWindowEvent) {
       final client = _clientByAddress(event.address);
       if (client == null) {
-        _schedule(_refreshClients);
+        _schedule(_refreshClientsAndWorkspaces);
         return;
       }
       final workspace = _workspaceByName(event.workspace);
-      _replaceClient(
-        client.copyWith(
-          workspace: workspace?.ref ??
-              HyprlandWorkspaceRef(
-                address: '',
-                id: 0,
-                type: '',
-                name: event.workspace,
-              ),
-        ),
-      );
+      if (workspace == null) {
+        _schedule(_refreshClientsAndWorkspaces);
+        return;
+      }
+      _adjustWorkspaceWindows(client.workspace.id, -1);
+      _adjustWorkspaceWindows(workspace.id, 1);
+      _replaceClient(client.copyWith(workspace: workspace.ref));
+      _schedule(_refreshWorkspaces);
       return;
     }
     if (event is HyprlandMoveWindowV2Event) {
       final client = _clientByAddress(event.address);
       if (client == null) {
-        _schedule(_refreshClients);
+        _schedule(_refreshClientsAndWorkspaces);
         return;
       }
       final workspace = _workspaceById(event.workspaceId) ??
           _workspaceByName(event.workspace);
+      _adjustWorkspaceWindows(client.workspace.id, -1);
+      _adjustWorkspaceWindows(event.workspaceId, 1);
       _replaceClient(
         client.copyWith(
           workspace: workspace?.ref ??
@@ -530,6 +554,11 @@ class HyprlandIpc {
               ),
         ),
       );
+      if (workspace == null) {
+        _schedule(_refreshClientsAndWorkspaces);
+      } else {
+        _schedule(_refreshWorkspaces);
+      }
       return;
     }
     if (event is HyprlandSubmapEvent) {
@@ -648,6 +677,23 @@ class HyprlandIpc {
     );
     _devices = devices.copyWith(keyboards: keyboards);
     _emitState();
+  }
+
+  void _adjustWorkspaceWindows(int workspaceId, int delta) {
+    if (workspaceId <= 0 || delta == 0) return;
+    var changed = false;
+    _workspaces = List<HyprlandWorkspace>.unmodifiable(
+      _workspaces.map((workspace) {
+        if (workspace.id != workspaceId) return workspace;
+        changed = true;
+        final nextWindows = workspace.windows + delta;
+        return workspace.copyWith(windows: nextWindows < 0 ? 0 : nextWindows);
+      }),
+    );
+    if (changed && _activeWorkspace != null) {
+      _activeWorkspace =
+          _workspaceById(_activeWorkspace!.id) ?? _activeWorkspace;
+    }
   }
 
   void _replaceClient(HyprlandClient updated) {
