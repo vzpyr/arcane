@@ -281,6 +281,10 @@ impl FlutterEngineWrapper {
             ui_task_runner: std::ptr::null(),
         };
 
+        let cache_dir = crate::env::cache_dir().join("skia");
+        let _ = std::fs::create_dir_all(&cache_dir);
+        let c_cache_path = cache_dir.to_str().and_then(|s| CString::new(s).ok());
+
         let project_args = FlutterProjectArgs {
             struct_size: std::mem::size_of::<FlutterProjectArgs>(),
             assets_path: c_assets_path.as_ptr(),
@@ -288,6 +292,9 @@ impl FlutterEngineWrapper {
             command_line_argc: c_arg_ptrs.len() as i32,
             command_line_argv: c_arg_ptrs.as_ptr(),
             platform_message_callback,
+            persistent_cache_path: c_cache_path
+                .as_ref()
+                .map_or(std::ptr::null(), |s| s.as_ptr()),
             vsync_callback,
             custom_task_runners: &custom_task_runners,
             shutdown_dart_vm_when_done: true,
