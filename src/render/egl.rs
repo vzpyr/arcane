@@ -230,6 +230,9 @@ impl RenderBackend for EglBackend {
     ) -> Result<(), String> {
         if let Some(target) = self.views.get_mut(&view_id) {
             let (phys_w, phys_h) = physical_size(width, height, scale);
+            if target.phys_width == phys_w && target.phys_height == phys_h {
+                return Ok(());
+            }
             target.wl_egl.resize(phys_w as i32, phys_h as i32, 0, 0);
             target.phys_width = phys_w;
             target.phys_height = phys_h;

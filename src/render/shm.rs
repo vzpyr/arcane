@@ -95,10 +95,13 @@ impl RenderBackend for SoftwareBackend {
         scale: f64,
     ) -> Result<(), String> {
         if let Some(surf) = self.surfaces.get_mut(&view_id) {
+            let (pw, ph) = physical_size(width, height, scale);
             surf.width = width;
             surf.height = height;
             surf.scale = scale;
-            let (pw, ph) = physical_size(width, height, scale);
+            if surf.phys_width == pw as usize && surf.phys_height == ph as usize {
+                return Ok(());
+            }
             surf.phys_width = pw as usize;
             surf.phys_height = ph as usize;
             let byte_len = surf.phys_width * surf.phys_height * 4;
