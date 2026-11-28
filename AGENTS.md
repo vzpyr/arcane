@@ -104,11 +104,12 @@ arcane/
     │           ├── tray/                # StatusNotifierWatcher, StatusNotifierItem, DBusMenu
     │           └── upower/              # org.freedesktop.UPower
     ├── arcane_apps/          # .desktop entries, icon themes, launching, URL opening
+    ├── arcane_extra/         # Optional experimental D-Bus services
     ├── arcane_hyprland/      # Pure-Dart Hyprland IPC client, typed events, reactive state
     ├── arcane_pam/           # libpam authentication over FFI
     ├── arcane_pipewire/      # libpipewire client over FFI, nodes, volumes, defaults
     ├── arcane_wallpaper/     # Flutter wallpaper library, controller, and background layer
-    └── arcane_weather/       # provider-agnostic weather and geocoding
+    └── arcane_weather/       # provider-agnostic weather and geocoding (Open-Meteo, MET Norway)
 ```
 
 ---
@@ -196,7 +197,7 @@ These are protocol mappings or necessary host responsibilities, not policies.
 - **Raw pointer and touch**: `wl_pointer` and `wl_touch` are consumed by the Flutter engine and are not re-exposed as raw streams. Keyboard events are exposed because keyboard focus, layout, modifiers, keymap, and repeat info are needed by shell UI, for example lock-screen layout and caps/num indicators.
 - **`GammaController`**: The host exposes the protocol's `gamma_size`, `set_gamma`, `reset`, `destroy`, and `failed`. Color-temperature math is Dart-side policy, not a host feature.
 - **Surface controllers**: `WindowSurfaceController`, `LayerSurfaceController`, and `PopupSurfaceController` expose the protocol requests and configure events. The widgets themselves remain convenience wrappers; controllers are the canonical way to issue runtime protocol requests.
-- **Session lock flow**: `SessionLockManager.lock()` returns the lock id and `onLocked` fires when the compositor confirms the lock. Lock surfaces must only be created after `onLocked`; creating them earlier is a protocol error. `unlock()` emits both `sessionLock.unlocked` and the legacy `sessionLockFinished` bridge event so existing shells clear their lock state.
+- **Session lock flow**: `SessionLockManager.lock()` returns the lock id and `onLocked` fires when the compositor confirms the lock. Lock surfaces should be created and committed immediately after `lock()` so the compositor can present the first locked frame without intermediate blank frames; `onLocked` is the compositor's confirmation that the session is locked. `unlock()` emits both `sessionLock.unlocked` and the legacy `sessionLockFinished` bridge event so existing shells clear their lock state.
 - **Idle protocol flow**: `IdleManager` exposes `get_idle_notification`, `get_input_idle_notification`, `idled`, `resumed`, `create_inhibitor`, and both manager/object destructors. The host owns the notification and inhibitor objects; the shell owns timeout values and inhibition policy. Notifications are bound to the host's active seat because Arcane tracks a single seat.
 - **Keyboard shortcuts inhibit flow**: `KeyboardShortcutsInhibitManager` exposes `inhibit_shortcuts`, the `active` and `inactive` events, and the manager/inhibitor destructors. The host owns the inhibitor objects and binds them to the surface mapped from the supplied view ID and to the host's active seat because Arcane tracks a single seat. Inhibitors are destroyed when their view or surface is destroyed, when the engine is recreated, and when the manager is destroyed.
 - **Image copy capture flow**: `ImageCaptureManager` exposes sources, sessions, frames, cursor sessions, and every raw constraint/frame event. The host allocates and attaches `wl_shm` buffers, applies damage, and destroys frames after `ready`/`failed` as the protocol requires. Sessions accept the raw `options` bitfield and frames accept any advertised shm format. `captureToplevel` and `captureOutput` are Dart-side convenience flows over the canonical session/frame API. Cursor sessions use the host's active pointer because Arcane tracks a single pointer.
@@ -276,6 +277,6 @@ Before declaring a protocol complete:
 - **Compositor IPC boundary**: `packages/arcane_hyprland` is an optional pure-Dart Hyprland unix-socket client for queries, typed events, reactive state, and escape-hatch commands. `hyprctl` subprocesses and polling timers are forbidden. Compositor-specific Wayland protocols remain out of scope for the Rust host; generic Wayland protocols belong in Arcane core.
 - **Out of scope**: everything outside this scope (control-center daemons, software centers, hardware niche daemons, portal backends) is strictly out of scope for this repository. Users can use `ArcaneBus` directly or `arcane_extra`.
 - **Consumer requirement**: never add a new service module without a named shell widget consumer.
-- **Transport hierarchy**: (1) event-driven D-Bus/IPC with zero polling timers is mandatory for all daemons; (2) native FFI lives in sibling packages when no D-Bus API exists; (3) `/proc` and `/sys` reads are allowed only where the Linux kernel has no push API, and timers never auto-start; (4) CLI subprocess wrappers are banned in core. PipeWire is FFI-only through `arcane_pipewire`.
+- **Transport hierarchy**: (1) event-driven D-Bus/IPC with zero polling timers is mandatory for all daemons; (2) native FFI lives in sibling packages when no D-Bus API exists, except libc calls inside `arcane_services` for kernel statistics that have no `/proc` or `/sys` interface (for example `statvfs` filesystem usage); (3) `/proc` and `/sys` reads are allowed only where the Linux kernel has no push API, and timers never auto-start; (4) CLI subprocess wrappers are banned in core. PipeWire is FFI-only through `arcane_pipewire`.
 - **Feature and escape hatch**: core services map 100% of their primary shell-facing interfaces (no dropped fields, no obscure sub-protocols) and expose `objectPath` plus `DBusRemoteObject` on every handle.
 - **Resilience contract**: missing daemons never crash initialization (`isAvailable = false` plus `NameOwnerChanged` recovery); conflicting agents/providers throw typed conflict exceptions; all handles, timers, processes, isolates, and FFI memory are freed on `dispose()`.

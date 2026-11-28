@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/widgets.dart';
 
 import 'wallpaper_models.dart';
+import 'wallpaper_source.dart';
 import 'wallpaper_store.dart';
 
 class WallpaperController extends ChangeNotifier {
@@ -50,6 +51,36 @@ class WallpaperController extends ChangeNotifier {
     _restartSlideshow();
     notifyListeners();
     if (!_changedController.isClosed) _changedController.add(_state);
+  }
+
+  Future<void> synchronize({
+    Set<String>? bundledAssets,
+    String? fallbackSource,
+    String? fallbackName,
+  }) async {
+    if (_disposed) return;
+    final stale = <String>[];
+    for (final wallpaper in _state.wallpapers) {
+      final available = await wallpaperSourceAvailable(
+        wallpaper.source,
+        bundledAssets: bundledAssets,
+      );
+      if (!available) stale.add(wallpaper.id);
+    }
+    for (final id in stale) {
+      if (_disposed) return;
+      await remove(id);
+    }
+    if (_state.wallpapers.isEmpty) {
+      final source = fallbackSource?.trim() ?? '';
+      if (source.isEmpty) return;
+      await add(source, name: fallbackName);
+      return;
+    }
+    final currentId = _state.current?.wallpaperId;
+    if (currentId == null || _state.wallpaperById(currentId) == null) {
+      await select(_state.wallpapers.first.id);
+    }
   }
 
   Future<Wallpaper> add(String source, {String? name}) async {

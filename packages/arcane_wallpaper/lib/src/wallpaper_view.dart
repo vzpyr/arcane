@@ -1,22 +1,9 @@
-import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
 
 import 'wallpaper_models.dart';
-
-ImageProvider wallpaperImageProvider(String source) {
-  if (source.startsWith('http://') || source.startsWith('https://')) {
-    return NetworkImage(source);
-  }
-  if (source.startsWith('asset:')) {
-    return AssetImage(source.substring(6));
-  }
-  if (source.startsWith('file://')) {
-    return FileImage(File.fromUri(Uri.parse(source)));
-  }
-  return FileImage(File(source));
-}
+import 'wallpaper_source.dart';
 
 class WallpaperView extends StatefulWidget {
   final WallpaperAssignment? assignment;

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'file_system_stats.dart';
 import 'system_models.dart';
 
 class SystemMonitor {
@@ -417,6 +418,89 @@ class SystemMonitor {
       );
     }
     return List.unmodifiable(usages);
+  }
+
+  Future<List<FileSystemUsage>> diskUsage() async {
+    final mounts = await fileSystems();
+    if (mounts.isEmpty) return const [];
+
+    final bySource = <String, FileSystemUsage>{};
+    for (final mount in mounts) {
+      if (_isPseudoFileSystem(mount)) continue;
+      final stats = LibcFileSystemStats.query(mount.mountPoint);
+      if (stats == null || stats.totalBytes <= 0) continue;
+      final usage = FileSystemUsage(
+        source: mount.source,
+        fsType: mount.fsType,
+        sizeBytes: stats.totalBytes,
+        usedBytes: stats.usedBytes,
+        availableBytes: stats.availableBytes,
+        usePercent: (stats.usedBytes / stats.totalBytes * 100).round(),
+        mountPoint: mount.mountPoint,
+      );
+      final existing = bySource[usage.source];
+      if (existing == null ||
+          _preferMount(usage.mountPoint, existing.mountPoint)) {
+        bySource[usage.source] = usage;
+      }
+    }
+
+    final disks = bySource.values.toList()
+      ..sort((a, b) {
+        if (a.mountPoint == '/') return -1;
+        if (b.mountPoint == '/') return 1;
+        return a.mountPoint.compareTo(b.mountPoint);
+      });
+    return List.unmodifiable(disks);
+  }
+
+  static const Set<String> _pseudoFileSystems = {
+    'autofs',
+    'binfmt_misc',
+    'bpf',
+    'cgroup',
+    'cgroup2',
+    'configfs',
+    'debugfs',
+    'devpts',
+    'devtmpfs',
+    'efivarfs',
+    'fuse.gvfsd-fuse',
+    'fuse.portal',
+    'fusectl',
+    'hugetlbfs',
+    'mqueue',
+    'nsfs',
+    'overlay',
+    'proc',
+    'pstore',
+    'ramfs',
+    'rpc_pipefs',
+    'securityfs',
+    'selinuxfs',
+    'squashfs',
+    'sysfs',
+    'tmpfs',
+    'tracefs',
+  };
+
+  bool _isPseudoFileSystem(FileSystemUsage mount) {
+    if (_pseudoFileSystems.contains(mount.fsType)) return true;
+    if (mount.fsType.startsWith('fuse.') &&
+        mount.fsType.endsWith('.AppImage')) {
+      return true;
+    }
+    const prefixes = ['/proc', '/sys', '/dev', '/run'];
+    for (final prefix in prefixes) {
+      if (mount.mountPoint.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  bool _preferMount(String candidate, String existing) {
+    if (candidate == '/') return true;
+    if (existing == '/') return false;
+    return candidate.length < existing.length;
   }
 
   String _unescapeMount(String value) {
