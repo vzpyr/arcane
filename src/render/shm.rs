@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use wayland_client::protocol::{wl_shm, wl_surface::WlSurface};
 
-use super::RenderBackend;
+use super::{DamageRect, RenderBackend, physical_size};
 use crate::flutter_sys::*;
 
 pub struct SoftwareSurface {
@@ -50,8 +50,9 @@ impl RenderBackend for SoftwareBackend {
         height: u32,
         scale: f64,
     ) -> Result<(), String> {
-        let phys_width = ((width as f64) * scale).round().max(1.0) as usize;
-        let phys_height = ((height as f64) * scale).round().max(1.0) as usize;
+        let (pw, ph) = physical_size(width, height, scale);
+        let phys_width = pw as usize;
+        let phys_height = ph as usize;
         let stride = phys_width * 4;
         let byte_len = phys_height * stride;
 
@@ -97,8 +98,9 @@ impl RenderBackend for SoftwareBackend {
             surf.width = width;
             surf.height = height;
             surf.scale = scale;
-            surf.phys_width = ((width as f64) * scale).round().max(1.0) as usize;
-            surf.phys_height = ((height as f64) * scale).round().max(1.0) as usize;
+            let (pw, ph) = physical_size(width, height, scale);
+            surf.phys_width = pw as usize;
+            surf.phys_height = ph as usize;
             let byte_len = surf.phys_width * surf.phys_height * 4;
             surf.raster_buffer.resize(byte_len, 0);
         }
@@ -117,39 +119,45 @@ impl RenderBackend for SoftwareBackend {
         true
     }
 
-    fn present(&mut self, view_id: i64) -> bool {
-        if let Some(surf) = self.surfaces.get_mut(&view_id) {
-            let (w, h) = (surf.phys_width as i32, surf.phys_height as i32);
-            let stride = w * 4;
-            match surf
-                .pool
-                .create_buffer(w, h, stride, wl_shm::Format::Argb8888)
-            {
-                Ok((buffer, canvas)) => {
-                    let copy_len = surf.raster_buffer.len().min(canvas.len());
-                    canvas[..copy_len].copy_from_slice(&surf.raster_buffer[..copy_len]);
-                    if let Err(e) = buffer.attach_to(&surf.wl_surface) {
-                        crate::logging::error(
-                            "Failed to attach SHM buffer",
-                            Some("view"),
-                            Some(&format!("view_id: {}, error: {:?}", view_id, e)),
-                        );
-                        return false;
-                    }
-                    surf.wl_surface.damage_buffer(0, 0, w, h);
-                    true
-                }
-                Err(e) => {
+    fn present(&mut self, view_id: i64, damage: &[DamageRect]) -> bool {
+        let Some(surf) = self.surfaces.get_mut(&view_id) else {
+            return true;
+        };
+        let (w, h) = (surf.phys_width as i32, surf.phys_height as i32);
+        let stride = w * 4;
+        match surf
+            .pool
+            .create_buffer(w, h, stride, wl_shm::Format::Argb8888)
+        {
+            Ok((buffer, canvas)) => {
+                let copy_len = surf.raster_buffer.len().min(canvas.len());
+                canvas[..copy_len].copy_from_slice(&surf.raster_buffer[..copy_len]);
+                if let Err(e) = buffer.attach_to(&surf.wl_surface) {
                     crate::logging::error(
-                        "Failed to create SHM buffer",
+                        "Failed to attach SHM buffer",
                         Some("view"),
                         Some(&format!("view_id: {}, error: {:?}", view_id, e)),
                     );
-                    false
+                    return false;
                 }
+                if damage.is_empty() {
+                    surf.wl_surface.damage_buffer(0, 0, w, h);
+                } else {
+                    for rect in damage {
+                        surf.wl_surface
+                            .damage_buffer(rect.x, rect.y, rect.width, rect.height);
+                    }
+                }
+                true
             }
-        } else {
-            true
+            Err(e) => {
+                crate::logging::error(
+                    "Failed to create SHM buffer",
+                    Some("view"),
+                    Some(&format!("view_id: {}, error: {:?}", view_id, e)),
+                );
+                false
+            }
         }
     }
 
@@ -170,40 +178,46 @@ impl RenderBackend for SoftwareBackend {
             if surf.phys_width != req_w || surf.phys_height != req_h {
                 surf.phys_width = req_w;
                 surf.phys_height = req_h;
-                let byte_len = req_w * req_h * 4;
-                surf.raster_buffer.resize(byte_len, 0);
+                surf.raster_buffer.resize(req_w * req_h * 4, 0);
             }
-
-            backing_store_out.struct_size = std::mem::size_of::<FlutterBackingStore>();
-            backing_store_out.type_ = FlutterBackingStoreType_kFlutterBackingStoreTypeSoftware;
-            backing_store_out.user_data = std::ptr::null_mut();
-            backing_store_out.did_update = true;
-            backing_store_out.__bindgen_anon_1.software = FlutterSoftwareBackingStore {
-                allocation: surf.raster_buffer.as_mut_ptr() as *const c_void,
-                row_bytes: surf.phys_width * 4,
-                height: surf.phys_height,
-                user_data: std::ptr::null_mut(),
-                destruction_callback: None,
-            };
-            true
+            populate_software_backing_store(
+                backing_store_out,
+                surf.raster_buffer.as_mut_ptr(),
+                surf.phys_width * 4,
+                surf.phys_height,
+            );
         } else {
             self.dummy_buffer.resize(4, 0);
-            backing_store_out.struct_size = std::mem::size_of::<FlutterBackingStore>();
-            backing_store_out.type_ = FlutterBackingStoreType_kFlutterBackingStoreTypeSoftware;
-            backing_store_out.user_data = std::ptr::null_mut();
-            backing_store_out.did_update = true;
-            backing_store_out.__bindgen_anon_1.software = FlutterSoftwareBackingStore {
-                allocation: self.dummy_buffer.as_mut_ptr() as *const c_void,
-                row_bytes: 4,
-                height: 1,
-                user_data: std::ptr::null_mut(),
-                destruction_callback: None,
-            };
-            true
+            populate_software_backing_store(
+                backing_store_out,
+                self.dummy_buffer.as_mut_ptr(),
+                4,
+                1,
+            );
         }
+        true
     }
 
     fn collect_backing_store(&mut self, _renderer: &FlutterBackingStore) -> bool {
         true
     }
+}
+
+fn populate_software_backing_store(
+    backing_store_out: &mut FlutterBackingStore,
+    allocation: *mut u8,
+    row_bytes: usize,
+    height: usize,
+) {
+    backing_store_out.struct_size = std::mem::size_of::<FlutterBackingStore>();
+    backing_store_out.type_ = FlutterBackingStoreType_kFlutterBackingStoreTypeSoftware;
+    backing_store_out.user_data = std::ptr::null_mut();
+    backing_store_out.did_update = true;
+    backing_store_out.__bindgen_anon_1.software = FlutterSoftwareBackingStore {
+        allocation: allocation as *const c_void,
+        row_bytes,
+        height,
+        user_data: std::ptr::null_mut(),
+        destruction_callback: None,
+    };
 }

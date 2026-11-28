@@ -6,6 +6,26 @@ use clap::ValueEnum;
 use std::ffi::c_void;
 use wayland_client::protocol::wl_surface::WlSurface;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DamageRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub fn physical_size(width: u32, height: u32, scale: f64) -> (u32, u32) {
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    (
+        ((width as f64) * safe_scale).round().max(1.0) as u32,
+        ((height as f64) * safe_scale).round().max(1.0) as u32,
+    )
+}
+
 #[derive(Copy, Clone, PartialEq, Eq, ValueEnum, Debug, Default)]
 pub enum RendererType {
     #[default]
@@ -83,7 +103,11 @@ pub trait RenderBackend {
 
     fn make_current(&self, view_id: i64) -> bool;
     fn clear_current(&self, view_id: i64) -> bool;
-    fn present(&mut self, view_id: i64) -> bool;
+    fn present(&mut self, view_id: i64, damage: &[DamageRect]) -> bool;
+
+    fn commits_on_present(&self) -> bool {
+        false
+    }
 
     fn make_resource_current(&self) -> bool {
         false

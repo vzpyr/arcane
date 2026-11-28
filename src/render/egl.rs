@@ -7,8 +7,11 @@ use wayland_client::Proxy;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_egl::WlEglSurface;
 
-use super::RenderBackend;
+use super::{DamageRect, RenderBackend, physical_size};
 use crate::flutter_sys::*;
+
+type SwapBuffersWithDamageFn =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, *const i32, i32) -> egl::Boolean;
 
 struct EglSurfaceUserData {
     backend_ptr: *mut EglBackend,
@@ -54,9 +57,8 @@ struct EglViewTarget {
     wl_egl: WlEglSurface,
     egl_surface: egl::Surface,
     swap_interval_configured: bool,
-    _width: u32,
-    _height: u32,
-    _scale: f64,
+    phys_width: u32,
+    phys_height: u32,
 }
 
 pub struct EglBackend {
@@ -66,6 +68,7 @@ pub struct EglBackend {
     resource_context: Option<egl::Context>,
     config: egl::Config,
     pbuffer: Option<egl::Surface>,
+    swap_buffers_with_damage: Option<SwapBuffersWithDamageFn>,
     views: HashMap<i64, EglViewTarget>,
 }
 
@@ -124,10 +127,15 @@ impl EglBackend {
         let pbuffer = egl
             .create_pbuffer_surface(display, config, &pbuffer_attribs)
             .ok();
+        let swap_buffers_with_damage = resolve_swap_buffers_with_damage(&egl, display);
         crate::logging::debug(
-            "EGL pbuffer support configured",
+            "EGL pbuffer and damage capabilities configured",
             Some("egl"),
-            Some(&format!("available: {}", pbuffer.is_some())),
+            Some(&format!(
+                "pbuffer: {}, partial_damage: {}",
+                pbuffer.is_some(),
+                swap_buffers_with_damage.is_some()
+            )),
         );
 
         Ok(Self {
@@ -137,9 +145,33 @@ impl EglBackend {
             resource_context,
             config,
             pbuffer,
+            swap_buffers_with_damage,
             views: HashMap::new(),
         })
     }
+}
+
+fn resolve_swap_buffers_with_damage(
+    egl: &egl::DynamicInstance<egl::EGL1_5>,
+    display: egl::Display,
+) -> Option<SwapBuffersWithDamageFn> {
+    let extensions = egl.query_string(Some(display), egl::EXTENSIONS).ok()?;
+    let ext_str = extensions.to_str().ok()?;
+    let symbol = if ext_str
+        .split_whitespace()
+        .any(|ext| ext == "EGL_KHR_swap_buffers_with_damage")
+    {
+        "eglSwapBuffersWithDamageKHR"
+    } else if ext_str
+        .split_whitespace()
+        .any(|ext| ext == "EGL_EXT_swap_buffers_with_damage")
+    {
+        "eglSwapBuffersWithDamageEXT"
+    } else {
+        return None;
+    };
+    let proc_fn = egl.get_proc_address(symbol)?;
+    Some(unsafe { std::mem::transmute::<extern "system" fn(), SwapBuffersWithDamageFn>(proc_fn) })
 }
 
 impl RenderBackend for EglBackend {
@@ -155,8 +187,7 @@ impl RenderBackend for EglBackend {
         height: u32,
         scale: f64,
     ) -> Result<(), String> {
-        let phys_w = ((width as f64) * scale).round().max(1.0) as u32;
-        let phys_h = ((height as f64) * scale).round().max(1.0) as u32;
+        let (phys_w, phys_h) = physical_size(width, height, scale);
 
         let wl_egl = WlEglSurface::new(surface.id(), phys_w as i32, phys_h as i32)
             .map_err(|e| format!("Failed to create WlEglSurface: {:?}", e))?;
@@ -173,9 +204,8 @@ impl RenderBackend for EglBackend {
                 wl_egl,
                 egl_surface,
                 swap_interval_configured: false,
-                _width: width,
-                _height: height,
-                _scale: scale,
+                phys_width: phys_w,
+                phys_height: phys_h,
             },
         );
 
@@ -199,12 +229,10 @@ impl RenderBackend for EglBackend {
         scale: f64,
     ) -> Result<(), String> {
         if let Some(target) = self.views.get_mut(&view_id) {
-            let phys_w = ((width as f64) * scale).round().max(1.0) as u32;
-            let phys_h = ((height as f64) * scale).round().max(1.0) as u32;
+            let (phys_w, phys_h) = physical_size(width, height, scale);
             target.wl_egl.resize(phys_w as i32, phys_h as i32, 0, 0);
-            target._width = width;
-            target._height = height;
-            target._scale = scale;
+            target.phys_width = phys_w;
+            target.phys_height = phys_h;
             crate::logging::debug(
                 "Resized EGL surface",
                 Some("view"),
@@ -251,34 +279,34 @@ impl RenderBackend for EglBackend {
                     Some(&format!("view_id: {}", view_id)),
                 );
             }
-            res.is_ok()
-        } else {
-            let res = if let Some(pbuffer) = self.pbuffer {
-                self.egl.make_current(
+            return res.is_ok();
+        }
+
+        if let Some(pbuffer) = self.pbuffer
+            && self
+                .egl
+                .make_current(
                     self.display,
                     Some(pbuffer),
                     Some(pbuffer),
                     Some(self.context),
                 )
-            } else {
-                Err(egl::Error::BadSurface)
-            };
-            if res.is_err() {
-                let surfaceless_res =
-                    self.egl
-                        .make_current(self.display, None, None, Some(self.context));
-                if let Err(e) = &surfaceless_res {
-                    crate::logging::error(
-                        "Failed to make EGL context current surfaceless",
-                        Some("egl"),
-                        Some(&format!("error: {:?}", e)),
-                    );
-                }
-                surfaceless_res.is_ok()
-            } else {
-                true
-            }
+                .is_ok()
+        {
+            return true;
         }
+
+        let surfaceless_res = self
+            .egl
+            .make_current(self.display, None, None, Some(self.context));
+        if let Err(e) = &surfaceless_res {
+            crate::logging::error(
+                "Failed to make EGL context current surfaceless",
+                Some("egl"),
+                Some(&format!("error: {:?}", e)),
+            );
+        }
+        surfaceless_res.is_ok()
     }
 
     fn clear_current(&self, _view_id: i64) -> bool {
@@ -287,9 +315,24 @@ impl RenderBackend for EglBackend {
             .is_ok()
     }
 
-    fn present(&mut self, view_id: i64) -> bool {
-        if let Some(target) = self.views.get_mut(&view_id) {
-            if self
+    fn commits_on_present(&self) -> bool {
+        true
+    }
+
+    fn present(&mut self, view_id: i64, damage: &[DamageRect]) -> bool {
+        let Some(target) = self.views.get_mut(&view_id) else {
+            crate::logging::error(
+                "Failed to present unknown view",
+                Some("view"),
+                Some(&format!("view_id: {}", view_id)),
+            );
+            return true;
+        };
+
+        let needs_make_current = !target.swap_interval_configured
+            || self.egl.get_current_surface(egl::DRAW) != Some(target.egl_surface);
+        if needs_make_current
+            && self
                 .egl
                 .make_current(
                     self.display,
@@ -298,43 +341,64 @@ impl RenderBackend for EglBackend {
                     Some(self.context),
                 )
                 .is_ok()
-                && !target.swap_interval_configured
-            {
-                if let Err(e) = self.egl.swap_interval(self.display, 0) {
-                    crate::logging::warn(
-                        "Failed to disable EGL swap interval",
-                        Some("egl"),
-                        Some(&format!("view_id: {}, error: {:?}", view_id, e)),
-                    );
-                }
-                target.swap_interval_configured = true;
+            && !target.swap_interval_configured
+        {
+            if let Err(e) = self.egl.swap_interval(self.display, 0) {
+                crate::logging::warn(
+                    "Failed to disable EGL swap interval",
+                    Some("egl"),
+                    Some(&format!("view_id: {}, error: {:?}", view_id, e)),
+                );
             }
-            let res = self.egl.swap_buffers(self.display, target.egl_surface);
-            match res {
-                Ok(_) => {
-                    crate::logging::trace(
-                        "Swapped EGL buffers",
-                        Some("view"),
-                        Some(&format!("view_id: {}", view_id)),
-                    );
-                    true
-                }
-                Err(e) => {
-                    crate::logging::error(
-                        "Failed to swap EGL buffers",
-                        Some("view"),
-                        Some(&format!("view_id: {}, error: {:?}", view_id, e)),
-                    );
-                    false
-                }
+            target.swap_interval_configured = true;
+        }
+
+        let swapped = if !damage.is_empty()
+            && let Some(swap_with_damage) = self.swap_buffers_with_damage
+        {
+            let surf_h = target.phys_height as i32;
+            let mut rects = Vec::with_capacity(damage.len() * 4);
+            for rect in damage {
+                let y = (surf_h - (rect.y + rect.height)).max(0);
+                rects.push(rect.x.max(0));
+                rects.push(y);
+                rects.push(rect.width);
+                rects.push(rect.height);
+            }
+            let ok = unsafe {
+                swap_with_damage(
+                    self.display.as_ptr(),
+                    target.egl_surface.as_ptr(),
+                    rects.as_ptr(),
+                    damage.len() as i32,
+                )
+            };
+            if ok == egl::TRUE {
+                Ok(())
+            } else {
+                Err(self.egl.get_error().unwrap_or(egl::Error::BadSurface))
             }
         } else {
-            crate::logging::error(
-                "Failed to present unknown view",
-                Some("view"),
-                Some(&format!("view_id: {}", view_id)),
-            );
-            true
+            self.egl.swap_buffers(self.display, target.egl_surface)
+        };
+
+        match swapped {
+            Ok(_) => {
+                crate::logging::trace(
+                    "Swapped EGL buffers",
+                    Some("view"),
+                    Some(&format!("view_id: {}", view_id)),
+                );
+                true
+            }
+            Err(e) => {
+                crate::logging::error(
+                    "Failed to swap EGL buffers",
+                    Some("view"),
+                    Some(&format!("view_id: {}, error: {:?}", view_id, e)),
+                );
+                false
+            }
         }
     }
 
@@ -407,6 +471,7 @@ impl RenderBackend for EglBackend {
 
 impl Drop for EglBackend {
     fn drop(&mut self) {
+        let _ = self.egl.make_current(self.display, None, None, None);
         for (_, target) in self.views.drain() {
             let _ = self.egl.destroy_surface(self.display, target.egl_surface);
         }

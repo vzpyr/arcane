@@ -460,6 +460,20 @@ impl FlutterEngineWrapper {
             }
         }
     }
+
+    pub fn notify_displays(&self, displays: &[FlutterEngineDisplay]) {
+        if displays.is_empty() {
+            return;
+        }
+        unsafe {
+            FlutterEngineNotifyDisplayUpdate(
+                self.handle,
+                FlutterEngineDisplaysUpdateType_kFlutterEngineDisplaysUpdateTypeStartup,
+                displays.as_ptr(),
+                displays.len(),
+            );
+        }
+    }
 }
 
 impl Drop for FlutterEngineWrapper {

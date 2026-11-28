@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::BorrowedFd;
 use std::os::raw::c_void;
 use std::sync::{Arc, Mutex};
@@ -32,6 +32,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{
     Connection, Proxy, QueueHandle,
+    backend::ObjectId,
     protocol::{
         wl_data_device::{self, WlDataDevice},
         wl_data_device_manager::{DndAction, WlDataDeviceManager},
@@ -66,7 +67,7 @@ use crate::outputs::{
 };
 use crate::pointer_warp::PointerWarpState;
 use crate::primary_selection::PrimarySelectionState;
-use crate::render::RenderBackend;
+use crate::render::{DamageRect, RenderBackend, physical_size};
 use crate::surfaces::{
     LayerSurfaceState, LockSurfaceState, ManagedSurface, PopupSurfaceState, SurfaceManager,
     WindowSurfaceState, WlEdges, validate_layer_config,
@@ -255,7 +256,7 @@ pub struct WaylandState {
 
     pub vsync_batons: Vec<isize>,
     pub vsync_paused: bool,
-    pub pending_frame_callback: bool,
+    pub pending_frame_surfaces: HashSet<ObjectId>,
     pub last_frame_callback_request: Option<std::time::Instant>,
     pub has_presented: bool,
     pub seat: Option<wl_seat::WlSeat>,
@@ -391,7 +392,7 @@ impl WaylandState {
             loop_handle: None,
             vsync_batons: Vec::new(),
             vsync_paused: false,
-            pending_frame_callback: false,
+            pending_frame_surfaces: HashSet::new(),
             last_frame_callback_request: None,
             has_presented: false,
             seat: None,
@@ -453,15 +454,19 @@ impl WaylandState {
                     )),
                 );
 
-                let phys_w = ((width as f64) * new_scale).round() as usize;
-                let phys_h = ((height as f64) * new_scale).round() as usize;
+                let (phys_w, phys_h) = physical_size(width, height, new_scale);
 
                 let _ = self
                     .render_backend
                     .resize_surface(view_id, width, height, new_scale);
 
                 if let Some(engine) = &self.engine {
-                    engine.send_window_metrics(view_id, phys_w, phys_h, new_scale);
+                    engine.send_window_metrics(
+                        view_id,
+                        phys_w as usize,
+                        phys_h as usize,
+                        new_scale,
+                    );
                 }
 
                 self.emit(
@@ -584,6 +589,29 @@ impl WaylandState {
         self.respond(response_handle, Value::Null);
     }
 
+    fn current_refresh_milli_hz(&self) -> u32 {
+        let mut max_milli_hz = 0u32;
+        for output in self.output_state.outputs() {
+            if let Some(info) = self.output_state.info(&output) {
+                for mode in &info.modes {
+                    if mode.current && mode.refresh_rate > 0 {
+                        max_milli_hz = max_milli_hz.max(mode.refresh_rate as u32);
+                    }
+                }
+            }
+        }
+        if max_milli_hz > 0 {
+            max_milli_hz
+        } else {
+            60_000
+        }
+    }
+
+    fn vsync_interval_nanos(&self) -> u64 {
+        let milli_hz = self.current_refresh_milli_hz().max(1) as u64;
+        1_000_000_000_000u64 / milli_hz
+    }
+
     pub fn on_vsync_request(&mut self, baton: isize) {
         let Some(engine_handle) = self.engine.as_ref().map(|e| e.handle) else {
             self.vsync_batons.push(baton);
@@ -595,25 +623,28 @@ impl WaylandState {
             return;
         }
 
+        let interval = self.vsync_interval_nanos();
+
         if !self.has_presented || self.surfaces.is_empty() {
             let now = unsafe { FlutterEngineGetCurrentTime() };
             unsafe {
-                FlutterEngineOnVsync(engine_handle, baton, now, now + 16_666_666);
+                FlutterEngineOnVsync(engine_handle, baton, now, now + interval);
             }
             return;
         }
 
-        if self.pending_frame_callback
+        let stale_limit = std::time::Duration::from_nanos((interval * 2).max(16_000_000));
+        if !self.pending_frame_surfaces.is_empty()
             && let Some(req_time) = self.last_frame_callback_request
-            && req_time.elapsed() > std::time::Duration::from_millis(32)
+            && req_time.elapsed() > stale_limit
         {
             self.flush_vsync();
         }
 
-        if !self.pending_frame_callback {
+        if self.pending_frame_surfaces.is_empty() {
             let now = unsafe { FlutterEngineGetCurrentTime() };
             unsafe {
-                FlutterEngineOnVsync(engine_handle, baton, now, now + 16_666_666);
+                FlutterEngineOnVsync(engine_handle, baton, now, now + interval);
             }
         } else {
             self.vsync_batons.push(baton);
@@ -621,10 +652,10 @@ impl WaylandState {
     }
 
     pub fn flush_vsync(&mut self) {
-        self.pending_frame_callback = false;
+        self.pending_frame_surfaces.clear();
         self.last_frame_callback_request = None;
         let now = unsafe { FlutterEngineGetCurrentTime() };
-        let target = now + 16_666_666;
+        let target = now + self.vsync_interval_nanos();
         if let Some(engine) = &self.engine {
             for baton in self.vsync_batons.drain(..) {
                 unsafe {
@@ -664,29 +695,123 @@ impl WaylandState {
             return true;
         }
 
+        let Some(surface) = self.surfaces.get(view_id) else {
+            return true;
+        };
+        if self.active_lock.is_some() && !matches!(surface, ManagedSurface::Lock(_)) {
+            return true;
+        }
+
+        let wl_surface = surface.wl_surface().clone();
+        let (w, h) = surface.dimensions();
+        let (phys_w, phys_h) = physical_size(w, h, surface.scale());
+        let damage = extract_present_damage(present_info, phys_w as i32, phys_h as i32);
+
+        wl_surface.frame(&self.qh, FrameCallbackData(wl_surface.clone()));
+        self.pending_frame_surfaces.insert(wl_surface.id());
+        self.last_frame_callback_request = Some(std::time::Instant::now());
+
+        let presented = self.render_backend.present(view_id, &damage);
+        if presented {
+            self.has_presented = true;
+        }
+
+        if !self.render_backend.commits_on_present() {
+            wl_surface.commit();
+        }
+        let _ = self.conn.flush();
+        crate::logging::trace(
+            "Presented view",
+            Some("view"),
+            Some(&format!("view_id: {}", view_id)),
+        );
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sync_configured_surface(
+        &mut self,
+        view_id: i64,
+        wl_surf: &wl_surface::WlSurface,
+        w: u32,
+        h: u32,
+        scale: f64,
+        is_initial: bool,
+        kind: &str,
+    ) {
         if let Some(surface) = self.surfaces.get(view_id) {
-            if self.active_lock.is_some() && !matches!(surface, ManagedSurface::Lock(_)) {
-                return true;
+            if let Some(vp) = surface.viewport() {
+                if w > 0 && h > 0 {
+                    vp.set_destination(w as i32, h as i32);
+                }
+            } else if self.fractional_scale_manager.is_none() {
+                wl_surf.set_buffer_scale(scale.round() as i32);
+            }
+        }
+
+        let (phys_w, phys_h) = physical_size(w, h, scale);
+        if is_initial {
+            if let Err(e) = self
+                .render_backend
+                .create_surface(view_id, wl_surf, w, h, scale)
+            {
+                crate::logging::error(
+                    &format!("Failed to create render surface for {} view", kind),
+                    Some("surface"),
+                    Some(&format!("view_id: {}, error: {}", view_id, e)),
+                );
+                if let Some(surface) = self.surfaces.get_mut(view_id)
+                    && let Some(reply_handle) = surface.take_pending_reply_handle()
+                    && let Some(engine) = &self.engine
+                {
+                    let err = StandardMethodCodec::encode_error_envelope(
+                        "RENDER_FAILED",
+                        &format!("Could not create {} render surface", kind),
+                        &Value::Null,
+                    );
+                    engine.send_platform_message_response(
+                        reply_handle as *const FlutterPlatformMessageResponseHandle,
+                        &err,
+                    );
+                }
+                return;
             }
 
-            let wl_surface = surface.wl_surface().clone();
-            self.render_backend.present(view_id);
-            self.has_presented = true;
+            if let Some(engine) = &self.engine {
+                let added = engine.add_view(view_id, phys_w as usize, phys_h as usize, scale);
+                if let Err(e) = &added {
+                    crate::logging::error(
+                        &format!("Failed to add {} view to engine", kind),
+                        Some("view"),
+                        Some(&format!("view_id: {}, error: {}", view_id, e)),
+                    );
+                } else {
+                    engine.send_window_metrics(view_id, phys_w as usize, phys_h as usize, scale);
+                }
 
-            wl_surface.frame(&self.qh, FrameCallbackData(wl_surface.clone()));
-            self.pending_frame_callback = true;
-            self.last_frame_callback_request = Some(std::time::Instant::now());
-
-            wl_surface.commit();
-            let _ = self.conn.flush();
-            crate::logging::trace(
-                "Presented view",
-                Some("view"),
-                Some(&format!("view_id: {}", view_id)),
-            );
-            true
+                if let Some(surface) = self.surfaces.get_mut(view_id)
+                    && let Some(reply_handle) = surface.take_pending_reply_handle()
+                {
+                    let payload = if added.is_ok() {
+                        StandardMethodCodec::encode_success_envelope(&Value::Int(view_id))
+                    } else {
+                        StandardMethodCodec::encode_error_envelope(
+                            "VIEW_FAILED",
+                            &format!("Could not attach {} view to engine", kind),
+                            &Value::Null,
+                        )
+                    };
+                    engine.send_platform_message_response(
+                        reply_handle as *const FlutterPlatformMessageResponseHandle,
+                        &payload,
+                    );
+                }
+            }
         } else {
-            true
+            let _ = self.render_backend.resize_surface(view_id, w, h, scale);
+            if let Some(engine) = &self.engine {
+                engine.send_window_metrics(view_id, phys_w as usize, phys_h as usize, scale);
+            }
         }
     }
 
@@ -2152,7 +2277,7 @@ impl WaylandState {
             ]),
         );
 
-        let (is_initial, w, h, scale, pending_reply, wl_surf) = {
+        let (is_initial, w, h, scale, wl_surf) = {
             let Some(ManagedSurface::Lock(state)) = self.surfaces.get_mut(view_id) else {
                 return;
             };
@@ -2165,93 +2290,11 @@ impl WaylandState {
                 state.width,
                 state.height,
                 state.scale,
-                state.pending_reply_handle.take(),
                 state.wl_surface.clone(),
             )
         };
 
-        if let Some(ManagedSurface::Lock(state)) = self.surfaces.get(view_id) {
-            if let Some(vp) = &state.viewport {
-                if w > 0 && h > 0 {
-                    vp.set_destination(w as i32, h as i32);
-                }
-            } else if self.fractional_scale_manager.is_none() {
-                wl_surf.set_buffer_scale(scale.round() as i32);
-            }
-        }
-
-        if is_initial {
-            if let Err(e) = self
-                .render_backend
-                .create_surface(view_id, &wl_surf, w, h, scale)
-            {
-                crate::logging::error(
-                    "Failed to create render surface for lock view",
-                    Some("surface"),
-                    Some(&format!("view_id: {}, error: {}", view_id, e)),
-                );
-                if let Some(handle) = pending_reply
-                    && let Some(engine) = &self.engine
-                {
-                    let err = StandardMethodCodec::encode_error_envelope(
-                        "RENDER_FAILED",
-                        "Could not create lock render surface",
-                        &Value::Null,
-                    );
-                    engine.send_platform_message_response(
-                        handle as *const FlutterPlatformMessageResponseHandle,
-                        &err,
-                    );
-                }
-                return;
-            }
-
-            let mut view_ready = true;
-            if let Some(engine) = &self.engine {
-                let phys_w = ((w as f64) * scale).round() as usize;
-                let phys_h = ((h as f64) * scale).round() as usize;
-                if let Err(e) = engine.add_view(view_id, phys_w, phys_h, scale) {
-                    crate::logging::error(
-                        "Failed to add lock view to engine",
-                        Some("view"),
-                        Some(&format!("view_id: {}, error: {}", view_id, e)),
-                    );
-                    view_ready = false;
-                } else {
-                    engine.send_window_metrics(view_id, phys_w, phys_h, scale);
-                }
-            }
-
-            if let Some(handle) = pending_reply
-                && let Some(engine) = &self.engine
-            {
-                if view_ready {
-                    let success =
-                        StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
-                    engine.send_platform_message_response(
-                        handle as *const FlutterPlatformMessageResponseHandle,
-                        &success,
-                    );
-                } else {
-                    let err = StandardMethodCodec::encode_error_envelope(
-                        "VIEW_FAILED",
-                        "Could not attach lock view to engine",
-                        &Value::Null,
-                    );
-                    engine.send_platform_message_response(
-                        handle as *const FlutterPlatformMessageResponseHandle,
-                        &err,
-                    );
-                }
-            }
-        } else {
-            let _ = self.render_backend.resize_surface(view_id, w, h, scale);
-            if let Some(engine) = &self.engine {
-                let phys_w = ((w as f64) * scale).round() as usize;
-                let phys_h = ((h as f64) * scale).round() as usize;
-                engine.send_window_metrics(view_id, phys_w, phys_h, scale);
-            }
-        }
+        self.sync_configured_surface(view_id, &wl_surf, w, h, scale, is_initial, "lock");
 
         self.flush_vsync();
         let _ = self.conn.flush();
@@ -5696,6 +5739,37 @@ impl WaylandState {
 
     pub fn notify_outputs_changed(&self) {
         if let Some(engine) = &self.engine {
+            let displays: Vec<FlutterEngineDisplay> = self
+                .output_state
+                .outputs()
+                .filter_map(|output| self.output_state.info(&output))
+                .map(|info| {
+                    let current_mode = info.modes.iter().find(|m| m.current);
+                    let refresh_rate = current_mode
+                        .filter(|m| m.refresh_rate > 0)
+                        .map(|m| (m.refresh_rate as f64) / 1000.0)
+                        .unwrap_or(60.0);
+                    let (width, height) = current_mode
+                        .map(|m| {
+                            (
+                                m.dimensions.0.max(0) as usize,
+                                m.dimensions.1.max(0) as usize,
+                            )
+                        })
+                        .unwrap_or((0, 0));
+                    FlutterEngineDisplay {
+                        struct_size: std::mem::size_of::<FlutterEngineDisplay>(),
+                        display_id: info.id as u64,
+                        single_display: false,
+                        refresh_rate,
+                        width,
+                        height,
+                        device_pixel_ratio: info.scale_factor.max(1) as f64,
+                    }
+                })
+                .collect();
+            engine.notify_displays(&displays);
+
             let outputs = collect_outputs(&self.output_state);
             let encoded = StandardMethodCodec::encode_method_call("outputsChanged", &outputs);
             engine.send_platform_message("arcane", &encoded);
@@ -5747,7 +5821,7 @@ impl CompositorHandler for WaylandState {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _time: u32,
     ) {
         crate::logging::trace(
@@ -5755,6 +5829,7 @@ impl CompositorHandler for WaylandState {
             Some("wayland"),
             Some(&format!("time: {}", _time)),
         );
+        self.pending_frame_surfaces.remove(&surface.id());
         self.flush_vsync();
     }
 
@@ -6610,60 +6685,7 @@ impl LayerShellHandler for WaylandState {
         };
         let (w, h, scale) = (state.width, state.height, state.scale);
         let wl_surf = state.layer_surface.wl_surface().clone();
-
-        if let Some(vp) = &state.viewport {
-            if w > 0 && h > 0 {
-                vp.set_destination(w as i32, h as i32);
-            }
-        } else if self.fractional_scale_manager.is_none() {
-            wl_surf.set_buffer_scale(scale.round() as i32);
-        }
-
-        if is_initial {
-            if let Err(e) = self
-                .render_backend
-                .create_surface(view_id, &wl_surf, w, h, scale)
-            {
-                crate::logging::error(
-                    "Failed to create render surface for layer view",
-                    Some("surface"),
-                    Some(&format!("view_id: {}, error: {}", view_id, e)),
-                );
-                return;
-            }
-
-            if let Some(engine) = &self.engine {
-                let phys_w = ((w as f64) * scale).round() as usize;
-                let phys_h = ((h as f64) * scale).round() as usize;
-
-                if let Err(e) = engine.add_view(view_id, phys_w, phys_h, scale) {
-                    crate::logging::error(
-                        "Failed to add layer view to engine",
-                        Some("view"),
-                        Some(&format!("view_id: {}, error: {}", view_id, e)),
-                    );
-                } else {
-                    engine.send_window_metrics(view_id, phys_w, phys_h, scale);
-                }
-
-                if let Some(ManagedSurface::Layer(st)) = self.surfaces.get_mut(view_id)
-                    && let Some(reply_handle) = st.pending_reply_handle.take()
-                {
-                    let reply = StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
-                    engine.send_platform_message_response(
-                        reply_handle as *const FlutterPlatformMessageResponseHandle,
-                        &reply,
-                    );
-                }
-            }
-        } else {
-            let _ = self.render_backend.resize_surface(view_id, w, h, scale);
-            if let Some(engine) = &self.engine {
-                let phys_w = ((w as f64) * scale).round() as usize;
-                let phys_h = ((h as f64) * scale).round() as usize;
-                engine.send_window_metrics(view_id, phys_w, phys_h, scale);
-            }
-        }
+        self.sync_configured_surface(view_id, &wl_surf, w, h, scale, is_initial, "layer");
     }
 
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
@@ -6846,60 +6868,7 @@ impl WindowHandler for WaylandState {
         };
         let (w, h, scale) = (state.width, state.height, state.scale);
         let wl_surf = state.window.wl_surface().clone();
-
-        if let Some(vp) = &state.viewport {
-            if w > 0 && h > 0 {
-                vp.set_destination(w as i32, h as i32);
-            }
-        } else if self.fractional_scale_manager.is_none() {
-            wl_surf.set_buffer_scale(scale.round() as i32);
-        }
-
-        if is_initial {
-            if let Err(e) = self
-                .render_backend
-                .create_surface(view_id, &wl_surf, w, h, scale)
-            {
-                crate::logging::error(
-                    "Failed to create render surface for window view",
-                    Some("surface"),
-                    Some(&format!("view_id: {}, error: {}", view_id, e)),
-                );
-                return;
-            }
-
-            if let Some(engine) = &self.engine {
-                let phys_w = ((w as f64) * scale).round() as usize;
-                let phys_h = ((h as f64) * scale).round() as usize;
-
-                if let Err(e) = engine.add_view(view_id, phys_w, phys_h, scale) {
-                    crate::logging::error(
-                        "Failed to add window view to engine",
-                        Some("view"),
-                        Some(&format!("view_id: {}, error: {}", view_id, e)),
-                    );
-                } else {
-                    engine.send_window_metrics(view_id, phys_w, phys_h, scale);
-                }
-
-                if let Some(ManagedSurface::Window(st)) = self.surfaces.get_mut(view_id)
-                    && let Some(reply_handle) = st.pending_reply_handle.take()
-                {
-                    let reply = StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
-                    engine.send_platform_message_response(
-                        reply_handle as *const FlutterPlatformMessageResponseHandle,
-                        &reply,
-                    );
-                }
-            }
-        } else {
-            let _ = self.render_backend.resize_surface(view_id, w, h, scale);
-            if let Some(engine) = &self.engine {
-                let phys_w = ((w as f64) * scale).round() as usize;
-                let phys_h = ((h as f64) * scale).round() as usize;
-                engine.send_window_metrics(view_id, phys_w, phys_h, scale);
-            }
-        }
+        self.sync_configured_surface(view_id, &wl_surf, w, h, scale, is_initial, "window");
     }
 }
 
@@ -6993,60 +6962,7 @@ impl PopupHandler for WaylandState {
         };
         let (w, h, scale) = (state.width, state.height, state.scale);
         let wl_surf = state.popup.wl_surface().clone();
-
-        if let Some(vp) = &state.viewport {
-            if w > 0 && h > 0 {
-                vp.set_destination(w as i32, h as i32);
-            }
-        } else if self.fractional_scale_manager.is_none() {
-            wl_surf.set_buffer_scale(scale.round() as i32);
-        }
-
-        if is_initial {
-            if let Err(e) = self
-                .render_backend
-                .create_surface(view_id, &wl_surf, w, h, scale)
-            {
-                crate::logging::error(
-                    "Failed to create render surface for popup view",
-                    Some("surface"),
-                    Some(&format!("view_id: {}, error: {}", view_id, e)),
-                );
-                return;
-            }
-
-            if let Some(engine) = &self.engine {
-                let phys_w = ((w as f64) * scale).round() as usize;
-                let phys_h = ((h as f64) * scale).round() as usize;
-
-                if let Err(e) = engine.add_view(view_id, phys_w, phys_h, scale) {
-                    crate::logging::error(
-                        "Failed to add popup view to engine",
-                        Some("view"),
-                        Some(&format!("view_id: {}, error: {}", view_id, e)),
-                    );
-                } else {
-                    engine.send_window_metrics(view_id, phys_w, phys_h, scale);
-                }
-
-                if let Some(ManagedSurface::Popup(st)) = self.surfaces.get_mut(view_id)
-                    && let Some(reply_handle) = st.pending_reply_handle.take()
-                {
-                    let reply = StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
-                    engine.send_platform_message_response(
-                        reply_handle as *const FlutterPlatformMessageResponseHandle,
-                        &reply,
-                    );
-                }
-            }
-        } else {
-            let _ = self.render_backend.resize_surface(view_id, w, h, scale);
-            if let Some(engine) = &self.engine {
-                let phys_w = ((w as f64) * scale).round() as usize;
-                let phys_h = ((h as f64) * scale).round() as usize;
-                engine.send_window_metrics(view_id, phys_w, phys_h, scale);
-            }
-        }
+        self.sync_configured_surface(view_id, &wl_surf, w, h, scale, is_initial, "popup");
     }
 
     fn done(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, popup: &Popup) {
@@ -8395,4 +8311,77 @@ impl wayland_client::Dispatch<WpFractionalScaleV1, FractionalScaleData> for Wayl
             state.handle_scale_changed(data.view_id, new_scale);
         }
     }
+}
+
+fn extract_present_damage(
+    present_info: &FlutterPresentViewInfo,
+    max_w: i32,
+    max_h: i32,
+) -> Vec<DamageRect> {
+    if max_w <= 0 || max_h <= 0 || present_info.layers.is_null() || present_info.layers_count == 0 {
+        return Vec::new();
+    }
+
+    let layers =
+        unsafe { std::slice::from_raw_parts(present_info.layers, present_info.layers_count) };
+    let mut rects = Vec::new();
+
+    for &layer_ptr in layers {
+        if layer_ptr.is_null() {
+            return Vec::new();
+        }
+        let layer = unsafe { &*layer_ptr };
+        if layer.type_
+            != crate::flutter_sys::FlutterLayerContentType_kFlutterLayerContentTypeBackingStore
+        {
+            continue;
+        }
+        if layer.backing_store_present_info.is_null() {
+            return Vec::new();
+        }
+        let present = unsafe { &*layer.backing_store_present_info };
+        if present.paint_region.is_null() {
+            return Vec::new();
+        }
+        let region = unsafe { &*present.paint_region };
+        if region.rects_count == 0 || region.rects.is_null() {
+            continue;
+        }
+        let region_rects = unsafe { std::slice::from_raw_parts(region.rects, region.rects_count) };
+        let offset_x = if layer.offset.x.is_finite() {
+            layer.offset.x
+        } else {
+            0.0
+        };
+        let offset_y = if layer.offset.y.is_finite() {
+            layer.offset.y
+        } else {
+            0.0
+        };
+        for r in region_rects {
+            if !r.left.is_finite()
+                || !r.top.is_finite()
+                || !r.right.is_finite()
+                || !r.bottom.is_finite()
+            {
+                return Vec::new();
+            }
+            let left = ((r.left + offset_x).floor() as i32).clamp(0, max_w);
+            let top = ((r.top + offset_y).floor() as i32).clamp(0, max_h);
+            let right = ((r.right + offset_x).ceil() as i32).clamp(0, max_w);
+            let bottom = ((r.bottom + offset_y).ceil() as i32).clamp(0, max_h);
+            let width = right - left;
+            let height = bottom - top;
+            if width > 0 && height > 0 {
+                rects.push(DamageRect {
+                    x: left,
+                    y: top,
+                    width,
+                    height,
+                });
+            }
+        }
+    }
+
+    rects
 }

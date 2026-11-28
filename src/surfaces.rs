@@ -53,17 +53,29 @@ pub struct LayerSurfaceState {
     pub blur_surface: Option<ExtBackgroundEffectSurfaceV1>,
 }
 
+fn destroy_surface_protocols(
+    blur_surface: &mut Option<ExtBackgroundEffectSurfaceV1>,
+    viewport: &mut Option<WpViewport>,
+    fractional_scale: &mut Option<WpFractionalScaleV1>,
+) {
+    if let Some(b) = blur_surface.take() {
+        b.destroy();
+    }
+    if let Some(vp) = viewport.take() {
+        vp.destroy();
+    }
+    if let Some(fs) = fractional_scale.take() {
+        fs.destroy();
+    }
+}
+
 impl Drop for LayerSurfaceState {
     fn drop(&mut self) {
-        if let Some(b) = self.blur_surface.take() {
-            b.destroy();
-        }
-        if let Some(vp) = self.viewport.take() {
-            vp.destroy();
-        }
-        if let Some(fs) = self.fractional_scale.take() {
-            fs.destroy();
-        }
+        destroy_surface_protocols(
+            &mut self.blur_surface,
+            &mut self.viewport,
+            &mut self.fractional_scale,
+        );
     }
 }
 
@@ -86,15 +98,11 @@ pub struct WindowSurfaceState {
 
 impl Drop for WindowSurfaceState {
     fn drop(&mut self) {
-        if let Some(b) = self.blur_surface.take() {
-            b.destroy();
-        }
-        if let Some(vp) = self.viewport.take() {
-            vp.destroy();
-        }
-        if let Some(fs) = self.fractional_scale.take() {
-            fs.destroy();
-        }
+        destroy_surface_protocols(
+            &mut self.blur_surface,
+            &mut self.viewport,
+            &mut self.fractional_scale,
+        );
     }
 }
 
@@ -114,15 +122,11 @@ pub struct PopupSurfaceState {
 
 impl Drop for PopupSurfaceState {
     fn drop(&mut self) {
-        if let Some(b) = self.blur_surface.take() {
-            b.destroy();
-        }
-        if let Some(vp) = self.viewport.take() {
-            vp.destroy();
-        }
-        if let Some(fs) = self.fractional_scale.take() {
-            fs.destroy();
-        }
+        destroy_surface_protocols(
+            &mut self.blur_surface,
+            &mut self.viewport,
+            &mut self.fractional_scale,
+        );
     }
 }
 
@@ -142,15 +146,11 @@ pub struct LockSurfaceState {
 
 impl Drop for LockSurfaceState {
     fn drop(&mut self) {
-        if let Some(b) = self.blur_surface.take() {
-            b.destroy();
-        }
-        if let Some(vp) = self.viewport.take() {
-            vp.destroy();
-        }
-        if let Some(fs) = self.fractional_scale.take() {
-            fs.destroy();
-        }
+        destroy_surface_protocols(
+            &mut self.blur_surface,
+            &mut self.viewport,
+            &mut self.fractional_scale,
+        );
         self.lock_surface.destroy();
     }
 }
@@ -214,6 +214,33 @@ impl ManagedSurface {
             ManagedSurface::Window(state) => state.blur_surface = blur,
             ManagedSurface::Popup(state) => state.blur_surface = blur,
             ManagedSurface::Lock(state) => state.blur_surface = blur,
+        }
+    }
+
+    pub fn viewport(&self) -> Option<&WpViewport> {
+        match self {
+            ManagedSurface::Layer(state) => state.viewport.as_ref(),
+            ManagedSurface::Window(state) => state.viewport.as_ref(),
+            ManagedSurface::Popup(state) => state.viewport.as_ref(),
+            ManagedSurface::Lock(state) => state.viewport.as_ref(),
+        }
+    }
+
+    pub fn take_pending_reply_handle(&mut self) -> Option<usize> {
+        match self {
+            ManagedSurface::Layer(state) => state.pending_reply_handle.take(),
+            ManagedSurface::Window(state) => state.pending_reply_handle.take(),
+            ManagedSurface::Popup(state) => state.pending_reply_handle.take(),
+            ManagedSurface::Lock(state) => state.pending_reply_handle.take(),
+        }
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        match self {
+            ManagedSurface::Layer(state) => (state.width, state.height),
+            ManagedSurface::Window(state) => (state.width, state.height),
+            ManagedSurface::Popup(state) => (state.width, state.height),
+            ManagedSurface::Lock(state) => (state.width, state.height),
         }
     }
 }

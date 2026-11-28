@@ -2323,3 +2323,16 @@ pub unsafe fn FlutterEngineCreateAOTData(
 pub unsafe fn FlutterEngineCollectAOTData(data: FlutterEngineAOTData) -> FlutterEngineResult {
     (api().CollectAOTData.unwrap())(data)
 }
+
+pub unsafe fn FlutterEngineNotifyDisplayUpdate(
+    engine: FlutterEngine,
+    update_type: FlutterEngineDisplaysUpdateType,
+    displays: *const FlutterEngineDisplay,
+    display_count: usize,
+) -> FlutterEngineResult {
+    if let Some(notify) = api().NotifyDisplayUpdate {
+        notify(engine, update_type, displays, display_count)
+    } else {
+        FlutterEngineResult_kSuccess
+    }
+}
