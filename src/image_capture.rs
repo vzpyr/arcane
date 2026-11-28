@@ -93,6 +93,10 @@ pub struct CursorSessionState {
     pub hotspot: (i32, i32),
 }
 
+pub struct ImageCaptureReadyEvent {
+    pub payload: Value,
+}
+
 pub struct ImageCaptureState {
     pub manager: Option<ExtImageCopyCaptureManagerV1>,
     pub output_source_manager: Option<ExtOutputImageCaptureSourceManagerV1>,
@@ -105,6 +109,7 @@ pub struct ImageCaptureState {
     pub next_frame_id: u64,
     pub cursor_sessions: HashMap<u64, CursorSessionState>,
     pub next_cursor_session_id: u64,
+    pub frame_ready_tx: Option<calloop::channel::Sender<ImageCaptureReadyEvent>>,
 }
 
 impl ImageCaptureState {
@@ -125,7 +130,12 @@ impl ImageCaptureState {
             next_frame_id: 1,
             cursor_sessions: HashMap::new(),
             next_cursor_session_id: 1,
+            frame_ready_tx: None,
         }
+    }
+
+    pub fn set_frame_ready_tx(&mut self, tx: calloop::channel::Sender<ImageCaptureReadyEvent>) {
+        self.frame_ready_tx = Some(tx);
     }
 }
 
@@ -981,18 +991,14 @@ fn to_rgba(pool: &mut RawPool, width: u32, height: u32, stride: u32, format: For
     rgba
 }
 
-fn scale_to_fit(
-    src: Vec<u8>,
+fn target_dimensions(
     width: u32,
     height: u32,
     max_width: Option<u32>,
     max_height: Option<u32>,
-) -> (Vec<u8>, u32, u32) {
-    if max_width.is_none() && max_height.is_none() {
-        return (src, width, height);
-    }
-    if width == 0 || height == 0 {
-        return (src, width, height);
+) -> Option<(u32, u32)> {
+    if (max_width.is_none() && max_height.is_none()) || width == 0 || height == 0 {
+        return None;
     }
     let scale_width = max_width
         .map(|max| max as f64 / width as f64)
@@ -1002,13 +1008,97 @@ fn scale_to_fit(
         .unwrap_or(f64::INFINITY);
     let scale = scale_width.min(scale_height).min(1.0);
     if scale >= 1.0 {
-        return (src, width, height);
+        return None;
     }
     let target_width = ((width as f64 * scale).round() as u32).max(1);
     let target_height = ((height as f64 * scale).round() as u32).max(1);
     if target_width == width && target_height == height {
-        return (src, width, height);
+        None
+    } else {
+        Some((target_width, target_height))
     }
+}
+
+fn downscale_shm_to_rgba(
+    mmap: &[u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: Format,
+    target_width: u32,
+    target_height: u32,
+) -> Vec<u8> {
+    let source_width = width as usize;
+    let source_height = height as usize;
+    let stride_bytes = stride as usize;
+    let target_w = target_width as usize;
+    let target_h = target_height as usize;
+    let swap_rb = !matches!(format, Format::Abgr8888 | Format::Xbgr8888);
+    let force_opaque = !matches!(format, Format::Argb8888 | Format::Abgr8888);
+    let mut out = vec![0u8; target_w * target_h * 4];
+
+    for target_y in 0..target_h {
+        let source_y_start = target_y * source_height / target_h;
+        let source_y_end = (((target_y + 1) * source_height / target_h).max(source_y_start + 1))
+            .min(source_height);
+        for target_x in 0..target_w {
+            let source_x_start = target_x * source_width / target_w;
+            let source_x_end = (((target_x + 1) * source_width / target_w).max(source_x_start + 1))
+                .min(source_width);
+            let mut c0 = 0u32;
+            let mut c1 = 0u32;
+            let mut c2 = 0u32;
+            let mut c3 = 0u32;
+            let mut count = 0u32;
+            for source_y in source_y_start..source_y_end {
+                let row = source_y * stride_bytes;
+                for source_x in source_x_start..source_x_end {
+                    let index = row + source_x * 4;
+                    if index + 4 > mmap.len() {
+                        continue;
+                    }
+                    c0 += mmap[index] as u32;
+                    c1 += mmap[index + 1] as u32;
+                    c2 += mmap[index + 2] as u32;
+                    c3 += mmap[index + 3] as u32;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                continue;
+            }
+            let dst = (target_y * target_w + target_x) * 4;
+            if swap_rb {
+                out[dst] = (c2 / count) as u8;
+                out[dst + 1] = (c1 / count) as u8;
+                out[dst + 2] = (c0 / count) as u8;
+            } else {
+                out[dst] = (c0 / count) as u8;
+                out[dst + 1] = (c1 / count) as u8;
+                out[dst + 2] = (c2 / count) as u8;
+            }
+            out[dst + 3] = if force_opaque {
+                255
+            } else {
+                (c3 / count) as u8
+            };
+        }
+    }
+    out
+}
+
+fn scale_to_fit(
+    src: Vec<u8>,
+    width: u32,
+    height: u32,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+) -> (Vec<u8>, u32, u32) {
+    let Some((target_width, target_height)) =
+        target_dimensions(width, height, max_width, max_height)
+    else {
+        return (src, width, height);
+    };
     let scaled = box_downscale(&src, width, height, target_width, target_height);
     (scaled, target_width, target_height)
 }
@@ -1262,6 +1352,113 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, CaptureSessionData> for WaylandState
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_frame_ready_payload(
+    frame_id: u64,
+    session_id: u64,
+    mut pool: Option<RawPool>,
+    raw_width: u32,
+    raw_height: u32,
+    stride: u32,
+    format: Format,
+    format_value: u32,
+    transform: u32,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+    damage_rects: Vec<(i32, i32, i32, i32)>,
+    presentation_time: Option<(u32, u32, u32)>,
+) -> Value {
+    let (pixels, width, height) = match pool.as_mut() {
+        Some(pool) => {
+            if matches!(transform, 0 | 8..)
+                && let Some((target_width, target_height)) =
+                    target_dimensions(raw_width, raw_height, max_width, max_height)
+            {
+                let pixels = downscale_shm_to_rgba(
+                    pool.mmap(),
+                    raw_width,
+                    raw_height,
+                    stride,
+                    format,
+                    target_width,
+                    target_height,
+                );
+                (pixels, target_width, target_height)
+            } else {
+                let rgba = to_rgba(pool, raw_width, raw_height, stride, format);
+                let (transformed, transformed_width, transformed_height) =
+                    apply_transform(rgba, raw_width, raw_height, transform);
+                scale_to_fit(
+                    transformed,
+                    transformed_width,
+                    transformed_height,
+                    max_width,
+                    max_height,
+                )
+            }
+        }
+        None => (Vec::new(), raw_width, raw_height),
+    };
+    let damage = Value::List(
+        damage_rects
+            .into_iter()
+            .map(|(x, y, w, h)| {
+                Value::Map(vec![
+                    (Value::String("x".into()), Value::Int(x as i64)),
+                    (Value::String("y".into()), Value::Int(y as i64)),
+                    (Value::String("width".into()), Value::Int(w as i64)),
+                    (Value::String("height".into()), Value::Int(h as i64)),
+                ])
+            })
+            .collect(),
+    );
+    let (tv_sec_hi, tv_sec_lo, tv_nsec) = presentation_time.unwrap_or((0, 0, 0));
+    Value::Map(vec![
+        (Value::String("frameId".into()), Value::Int(frame_id as i64)),
+        (
+            Value::String("sessionId".into()),
+            Value::Int(session_id as i64),
+        ),
+        (Value::String("width".into()), Value::Int(width as i64)),
+        (Value::String("height".into()), Value::Int(height as i64)),
+        (
+            Value::String("bufferWidth".into()),
+            Value::Int(raw_width as i64),
+        ),
+        (
+            Value::String("bufferHeight".into()),
+            Value::Int(raw_height as i64),
+        ),
+        (
+            Value::String("stride".into()),
+            Value::Int((width * 4) as i64),
+        ),
+        (
+            Value::String("format".into()),
+            Value::Int(format_value as i64),
+        ),
+        (
+            Value::String("formatName".into()),
+            Value::String(shm_format_name(format).into()),
+        ),
+        (
+            Value::String("transform".into()),
+            Value::Int(transform as i64),
+        ),
+        (
+            Value::String("tvSecHi".into()),
+            Value::Int(tv_sec_hi as i64),
+        ),
+        (
+            Value::String("tvSecLo".into()),
+            Value::Int(tv_sec_lo as i64),
+        ),
+        (Value::String("tvNsec".into()), Value::Int(tv_nsec as i64)),
+        (Value::String("damage".into()), damage),
+        (Value::String("pixels".into()), Value::Uint8List(pixels)),
+    ])
+}
+
 impl Dispatch<ExtImageCopyCaptureFrameV1, CaptureFrameData> for WaylandState {
     fn event(
         state: &mut Self,
@@ -1279,86 +1476,62 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, CaptureFrameData> for WaylandState {
                 if let Some(session) = state.image_capture.sessions.get_mut(&entry.session_id) {
                     session.frame_id = None;
                 }
-                let (raw_width, raw_height) = (entry.width, entry.height);
-                let rgba = match entry.pool.as_mut() {
-                    Some(pool) => to_rgba(pool, raw_width, raw_height, entry.stride, entry.format),
-                    None => Vec::new(),
-                };
-                let (transformed, transformed_width, transformed_height) =
-                    apply_transform(rgba, raw_width, raw_height, entry.transform);
-                let (pixels, width, height) = scale_to_fit(
-                    transformed,
-                    transformed_width,
-                    transformed_height,
-                    entry.max_width,
-                    entry.max_height,
-                );
-                let damage = Value::List(
-                    entry
-                        .damage
-                        .iter()
-                        .map(|(x, y, w, h)| {
-                            Value::Map(vec![
-                                (Value::String("x".into()), Value::Int(*x as i64)),
-                                (Value::String("y".into()), Value::Int(*y as i64)),
-                                (Value::String("width".into()), Value::Int(*w as i64)),
-                                (Value::String("height".into()), Value::Int(*h as i64)),
-                            ])
-                        })
-                        .collect(),
-                );
-                let (tv_sec_hi, tv_sec_lo, tv_nsec) = entry.presentation_time.unwrap_or((0, 0, 0));
-                state.emit(
-                    "imageCapture.frameReady",
-                    Value::Map(vec![
-                        (Value::String("frameId".into()), Value::Int(data.id as i64)),
-                        (
-                            Value::String("sessionId".into()),
-                            Value::Int(entry.session_id as i64),
-                        ),
-                        (Value::String("width".into()), Value::Int(width as i64)),
-                        (Value::String("height".into()), Value::Int(height as i64)),
-                        (
-                            Value::String("bufferWidth".into()),
-                            Value::Int(raw_width as i64),
-                        ),
-                        (
-                            Value::String("bufferHeight".into()),
-                            Value::Int(raw_height as i64),
-                        ),
-                        (
-                            Value::String("stride".into()),
-                            Value::Int((width * 4) as i64),
-                        ),
-                        (
-                            Value::String("format".into()),
-                            Value::Int(entry.format_value as i64),
-                        ),
-                        (
-                            Value::String("formatName".into()),
-                            Value::String(shm_format_name(entry.format).into()),
-                        ),
-                        (
-                            Value::String("transform".into()),
-                            Value::Int(entry.transform as i64),
-                        ),
-                        (
-                            Value::String("tvSecHi".into()),
-                            Value::Int(tv_sec_hi as i64),
-                        ),
-                        (
-                            Value::String("tvSecLo".into()),
-                            Value::Int(tv_sec_lo as i64),
-                        ),
-                        (Value::String("tvNsec".into()), Value::Int(tv_nsec as i64)),
-                        (Value::String("damage".into()), damage),
-                        (Value::String("pixels".into()), Value::Uint8List(pixels)),
-                    ]),
-                );
                 if let Some(buffer) = entry.buffer.take() {
                     buffer.destroy();
                 }
                 entry.frame.destroy();
+
+                let frame_id = data.id;
+                let session_id = entry.session_id;
+                let pool = entry.pool.take();
+                let raw_width = entry.width;
+                let raw_height = entry.height;
+                let stride = entry.stride;
+                let format = entry.format;
+                let format_value = entry.format_value;
+                let transform = entry.transform;
+                let max_width = entry.max_width;
+                let max_height = entry.max_height;
+                let damage_rects = entry.damage;
+                let presentation_time = entry.presentation_time;
+
+                if let Some(tx) = state.image_capture.frame_ready_tx.clone() {
+                    std::thread::spawn(move || {
+                        let payload = build_frame_ready_payload(
+                            frame_id,
+                            session_id,
+                            pool,
+                            raw_width,
+                            raw_height,
+                            stride,
+                            format,
+                            format_value,
+                            transform,
+                            max_width,
+                            max_height,
+                            damage_rects,
+                            presentation_time,
+                        );
+                        let _ = tx.send(ImageCaptureReadyEvent { payload });
+                    });
+                } else {
+                    let payload = build_frame_ready_payload(
+                        frame_id,
+                        session_id,
+                        pool,
+                        raw_width,
+                        raw_height,
+                        stride,
+                        format,
+                        format_value,
+                        transform,
+                        max_width,
+                        max_height,
+                        damage_rects,
+                        presentation_time,
+                    );
+                    state.emit("imageCapture.frameReady", payload);
+                }
             }
             ext_image_copy_capture_frame_v1::Event::Failed { reason } => {
                 let Some(mut entry) = state.image_capture.frames.remove(&data.id) else {
@@ -1560,5 +1733,15 @@ mod tests {
         let (out, width, height) = scale_to_fit(src.clone(), 4, 2, Some(100), Some(100));
         assert_eq!((width, height), (4, 2));
         assert_eq!(out, src);
+    }
+
+    #[test]
+    fn downscale_shm_converts_xrgb_and_scales_in_one_pass() {
+        let xrgb_src = vec![
+            10, 20, 30, 0, 10, 20, 30, 0, 10, 20, 30, 0, 10, 20, 30, 0, 10, 20, 30, 0, 10, 20, 30,
+            0, 10, 20, 30, 0, 10, 20, 30, 0,
+        ];
+        let out = downscale_shm_to_rgba(&xrgb_src, 4, 2, 16, Format::Xrgb8888, 2, 1);
+        assert_eq!(out, vec![30, 20, 10, 255, 30, 20, 10, 255]);
     }
 }

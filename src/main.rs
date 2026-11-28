@@ -717,6 +717,18 @@ fn run_command(command: Commands) -> Result<(), String> {
             let (reload_tx, reload_channel) =
                 calloop::channel::channel::<crate::reload::ReloadMessage>();
 
+            let (image_capture_tx, image_capture_channel) =
+                calloop::channel::channel::<crate::image_capture::ImageCaptureReadyEvent>();
+            state.image_capture.set_frame_ready_tx(image_capture_tx);
+            event_loop
+                .handle()
+                .insert_source(image_capture_channel, |event, &mut (), state| {
+                    if let calloop::channel::Event::Msg(msg) = event {
+                        state.emit("imageCapture.frameReady", msg.payload);
+                    }
+                })
+                .map_err(|e| format!("Failed to insert image capture channel source: {}", e))?;
+
             let channel_engine_config = engine_config.clone();
             let channel_renderer_config = renderer_config;
             let channel_compositor = compositor;
