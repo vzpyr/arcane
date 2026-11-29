@@ -719,25 +719,26 @@ impl WaylandState {
         let Some(surface) = self.surfaces.get(view_id) else {
             return true;
         };
-        if self.active_lock.is_some() && !matches!(surface, ManagedSurface::Lock(_)) {
-            return true;
-        }
+        let is_locked_non_lock =
+            self.active_lock.is_some() && !matches!(surface, ManagedSurface::Lock(_));
 
         let wl_surface = surface.wl_surface().clone();
         let (w, h) = surface.dimensions();
         let (phys_w, phys_h) = physical_size(w, h, surface.scale());
         let damage = extract_present_damage(present_info, phys_w as i32, phys_h as i32);
 
-        wl_surface.frame(&self.qh, FrameCallbackData(wl_surface.clone()));
-        self.pending_frame_surfaces.insert(wl_surface.id());
-        self.last_frame_callback_request = Some(std::time::Instant::now());
+        if !is_locked_non_lock {
+            wl_surface.frame(&self.qh, FrameCallbackData(wl_surface.clone()));
+            self.pending_frame_surfaces.insert(wl_surface.id());
+            self.last_frame_callback_request = Some(std::time::Instant::now());
+        }
 
         let presented = self.render_backend.present(view_id, &damage);
-        if presented {
+        if presented && !is_locked_non_lock {
             self.has_presented = true;
         }
 
-        if !self.render_backend.commits_on_present() {
+        if !is_locked_non_lock && !self.render_backend.commits_on_present() {
             wl_surface.commit();
         }
         let _ = self.conn.flush();
