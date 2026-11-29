@@ -49,7 +49,7 @@ use smithay_client_toolkit::{
 use wayland_client::{Connection, globals::registry_queue_init};
 
 use crate::cli::{Commands, Mode, parse_cli, render_general_help};
-use crate::constants::{FLUTTER_BUILD_BUNDLE_ARGS, JIT_ENGINE_FLAGS};
+use crate::constants::{ENGINE_MEMORY_FLAGS, FLUTTER_BUILD_BUNDLE_ARGS, JIT_ENGINE_FLAGS};
 use crate::engine::{EngineConfig, FlutterEngineWrapper, TaskRunnerState};
 use crate::flutter_sys::*;
 use crate::render::create_render_backend;
@@ -489,6 +489,9 @@ fn run_command(command: Commands) -> Result<(), String> {
             }
 
             let mut command_line_args = Vec::new();
+            for flag in ENGINE_MEMORY_FLAGS {
+                command_line_args.push(flag.to_string());
+            }
             if resolved_mode == Mode::Jit {
                 for flag in JIT_ENGINE_FLAGS {
                     command_line_args.push(flag.to_string());
@@ -696,7 +699,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                 create_backing_store_callback: Some(compositor_create_backing_store),
                 collect_backing_store_callback: Some(compositor_collect_backing_store),
                 present_layers_callback: None,
-                avoid_backing_store_cache: false,
+                avoid_backing_store_cache: renderer_type == FlutterRendererType_kVulkan,
                 present_view_callback: Some(compositor_present_view),
             };
 

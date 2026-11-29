@@ -36,6 +36,7 @@ const VK_QUEUE_GRAPHICS_BIT: u32 = 0x0000_0001;
 const VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT: u32 = 0x0000_0010;
 const VK_SHARING_MODE_EXCLUSIVE: u32 = 0;
 const VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR: u32 = 0x0000_0001;
+const VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR: u32 = 0x0000_0002;
 const VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR: u32 = 0x0000_0008;
 const VK_PRESENT_MODE_FIFO_KHR: u32 = 2;
 const VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: u32 = 0;
@@ -847,13 +848,15 @@ impl VulkanBackend {
             }
         };
 
-        let mut image_count = caps.min_image_count + 1;
+        let mut image_count = caps.min_image_count;
         if caps.max_image_count > 0 && image_count > caps.max_image_count {
             image_count = caps.max_image_count;
         }
 
         let composite_alpha =
-            if caps.supported_composite_alpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR != 0 {
+            if caps.supported_composite_alpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR != 0 {
+                VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR
+            } else if caps.supported_composite_alpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR != 0 {
                 VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
             } else {
                 VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
@@ -899,6 +902,20 @@ impl VulkanBackend {
             };
         }
         images.truncate(image_count as usize);
+
+        crate::logging::debug(
+            "Vulkan swapchain configured",
+            Some("vulkan"),
+            Some(&format!(
+                "size: {}x{}, format: {}, composite_alpha: 0x{:x} (supported: 0x{:x}), images: {}",
+                extent.width,
+                extent.height,
+                chosen.format,
+                composite_alpha,
+                caps.supported_composite_alpha,
+                image_count
+            )),
+        );
 
         if view.swapchain != 0 {
             unsafe { (vk.destroy_swapchain)(device, view.swapchain, std::ptr::null()) };

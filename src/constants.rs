@@ -1,5 +1,7 @@
 pub const DART_ENTRY_POINT: &str = "lib/main.dart";
 
+pub const ENGINE_MEMORY_FLAGS: &[&str] = &["--resource-cache-max-bytes-threshold=33554432"];
+
 pub const JIT_ENGINE_FLAGS: &[&str] = &[
     "--vm-service-host=127.0.0.1",
     "--vm-service-port=0",
@@ -27,6 +29,7 @@ pub const FLUTTER_ASSEMBLE_RELEASE_ARGS: &[&str] = &[
     "-dTargetPlatform=linux-x64",
     "-dBuildMode=release",
     "-dTargetFile=lib/main.dart",
+    "-dTreeShakeIcons=true",
     "release_bundle_linux-x64_assets",
 ];
 
