@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'bridge.dart';
 
@@ -12,7 +13,9 @@ class WindowDragArea extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Listener(
-      onPointerDown: (_) {
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (event) {
+        if (event.buttons != kPrimaryButton) return;
         final viewId = View.of(context).viewId;
         ShellBridge.instance.startWindowDrag(viewId);
       },

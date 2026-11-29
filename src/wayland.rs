@@ -5737,6 +5737,7 @@ impl WaylandState {
                     Some(&format!("view_id: {}, serial: {}", view_id, serial)),
                 );
                 state.window.move_(seat, serial);
+                let _ = self.conn.flush();
             } else {
                 crate::logging::warn(
                     "Failed to start window drag",
