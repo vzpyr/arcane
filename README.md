@@ -69,6 +69,21 @@ arcane build ./path/to/shell ./dist/shell
 arcane run ./dist/shell
 ```
 
+### custom engine & sdk
+
+`--sdk`/`--engine` override the automatic resolution (sdk from path/cached engine download) with explicit paths (if you for whatever reason want to use a custom sdk/engine).
+
+```bash
+# use a custom sdk
+arcane run ./path/to/shell --sdk /opt/flutter
+
+# build and run with a custom engine
+arcane build ./path/to/shell ./dist/shell --engine ./my-engine
+arcane run ./dist/shell --engine ./my-engine
+```
+
+an engine directory must contain `engine.version`, `icudtl.dat`, and the library for the mode (`libflutter_engine.so` for jit, `libflutter_linux_gtk.so` for aot). the engine revision must match the sdk (when building) and the bundle manifest (when running an aot bundle), and the engine kind must match the mode, otherwise arcane refuses to start.
+
 ### daemon control
 
 arcane enforces a single running instance per session and can be controlled remotely over unix sockets:

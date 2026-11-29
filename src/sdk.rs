@@ -94,6 +94,36 @@ pub fn get_sdk_engine_revision(flutter_bin: &Path, sdk_root: &Path) -> Result<St
 
 pub const RELEASE_ENGINE_LIB: &str = "libflutter_linux_gtk.so";
 
+pub const JIT_ENGINE_LIB: &str = "libflutter_engine.so";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineKind {
+    Jit,
+    Aot,
+}
+
+impl EngineKind {
+    pub fn library(self) -> &'static str {
+        match self {
+            EngineKind::Jit => JIT_ENGINE_LIB,
+            EngineKind::Aot => RELEASE_ENGINE_LIB,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EngineKind::Jit => "JIT",
+            EngineKind::Aot => "AOT",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CustomEngine {
+    pub dir: PathBuf,
+    pub revision: String,
+}
+
 pub fn ensure_release_engine_for_revision(
     engine_revision: &str,
     sdk_root: Option<&Path>,
@@ -322,4 +352,130 @@ pub fn resolve_and_verify_sdk() -> Result<SdkInfo, String> {
         sdk_root,
         engine_revision,
     })
+}
+
+pub fn resolve_sdk_override(path: &Path) -> Result<SdkInfo, String> {
+    if path.as_os_str().is_empty() {
+        return Err("SDK path must not be empty".to_string());
+    }
+
+    if !path.exists() {
+        return Err(format!("SDK path does not exist: {}", path.display()));
+    }
+
+    if !path.is_dir() {
+        return Err(format!("SDK path is not a directory: {}", path.display()));
+    }
+
+    let sdk_root = fs::canonicalize(path)
+        .map_err(|e| format!("Failed to canonicalize SDK path {}: {}", path.display(), e))?;
+
+    let flutter_bin = sdk_root.join("bin/flutter");
+    let metadata = fs::metadata(&flutter_bin).map_err(|_| {
+        format!(
+            "{}: not a Flutter SDK (bin/flutter not found)",
+            sdk_root.display()
+        )
+    })?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return Err(format!(
+            "{}: bin/flutter is not an executable file",
+            sdk_root.display()
+        ));
+    }
+
+    let engine_version_file = sdk_root.join("bin/internal/engine.version");
+    let revision = fs::read_to_string(&engine_version_file)
+        .map_err(|_| {
+            format!(
+                "{}: not a Flutter SDK (bin/internal/engine.version not found)",
+                sdk_root.display()
+            )
+        })?
+        .trim()
+        .to_string();
+
+    if revision.is_empty() {
+        return Err(format!(
+            "{}: bin/internal/engine.version is empty",
+            sdk_root.display()
+        ));
+    }
+
+    Ok(SdkInfo {
+        flutter_bin,
+        sdk_root,
+        engine_revision: revision,
+    })
+}
+
+pub fn resolve_engine_override(path: &Path, kind: EngineKind) -> Result<CustomEngine, String> {
+    if path.as_os_str().is_empty() {
+        return Err("engine path must not be empty".to_string());
+    }
+
+    if !path.exists() {
+        return Err(format!("engine path does not exist: {}", path.display()));
+    }
+
+    if !path.is_dir() {
+        return Err(format!(
+            "engine path is not a directory: {}",
+            path.display()
+        ));
+    }
+
+    let dir = fs::canonicalize(path).map_err(|e| {
+        format!(
+            "Failed to canonicalize engine path {}: {}",
+            path.display(),
+            e
+        )
+    })?;
+
+    let required = kind.library();
+    let lib_path = dir.join(required);
+    if !lib_path.is_file() {
+        let other = match kind {
+            EngineKind::Jit => RELEASE_ENGINE_LIB,
+            EngineKind::Aot => JIT_ENGINE_LIB,
+        };
+        if dir.join(other).is_file() {
+            return Err(format!(
+                "{}: engine kind mismatch: {} mode requires {}, but the directory contains {}",
+                dir.display(),
+                kind.label(),
+                required,
+                other
+            ));
+        }
+        return Err(format!(
+            "{}: missing {} required for {} mode",
+            dir.display(),
+            required,
+            kind.label()
+        ));
+    }
+
+    let icu_path = dir.join("icudtl.dat");
+    if !icu_path.is_file() {
+        return Err(format!("{}: missing icudtl.dat", dir.display()));
+    }
+
+    let version_file = dir.join("engine.version");
+    let revision = fs::read_to_string(&version_file)
+        .map_err(|_| {
+            format!(
+                "{}: missing engine.version (cannot verify engine revision)",
+                dir.display()
+            )
+        })?
+        .trim()
+        .to_string();
+
+    if revision.is_empty() {
+        return Err(format!("{}: engine.version is empty", dir.display()));
+    }
+
+    Ok(CustomEngine { dir, revision })
 }

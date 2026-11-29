@@ -563,7 +563,21 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
     }
 
     let mut sdk_info = None;
-    if detected_mode == Some(Mode::Jit) && !is_standalone_bundle {
+    let needs_sdk = detected_mode == Some(Mode::Jit) && !is_standalone_bundle;
+    if let Some(ref sdk_path) = args.sdk {
+        match crate::sdk::resolve_sdk_override(sdk_path) {
+            Ok(info) => {
+                sdk_info = Some(info);
+            }
+            Err(e) => {
+                errors.push(ValidationError::new(
+                    "Flutter SDK validation failed",
+                    "sdk",
+                    e,
+                ));
+            }
+        }
+    } else if needs_sdk {
         match resolve_and_verify_sdk() {
             Ok(info) => {
                 sdk_info = Some(info);
@@ -583,49 +597,119 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
     }
 
     let canonical_path_ref = canonical_path.as_ref().unwrap();
-    let engine_revision = if let Some(ref sdk) = sdk_info {
-        Some(sdk.engine_revision.clone())
-    } else if let Ok(manifest) =
-        crate::manifest::BundleManifest::read_and_validate(canonical_path_ref)
-    {
-        Some(manifest.engine)
-    } else {
-        match resolve_and_verify_sdk() {
-            Ok(sdk) => Some(sdk.engine_revision),
-            Err(_) => None,
-        }
-    };
-
-    let engine_rev = match engine_revision {
-        Some(r) => r,
-        None => {
-            errors.push(ValidationError::new(
-                "Engine resolution failed",
-                "engine",
-                "Cannot determine required Flutter engine revision",
-            ));
-            return Err(errors);
-        }
-    };
-
-    let sdk_root_ref = sdk_info.as_ref().map(|s| s.sdk_root.as_path());
     let is_aot = matches!(detected_mode, Some(Mode::Aot));
-    let engine_dir = match if is_aot {
-        crate::sdk::ensure_release_engine_for_revision(&engine_rev, sdk_root_ref)
+    let engine_kind = if is_aot {
+        crate::sdk::EngineKind::Aot
     } else {
-        crate::sdk::ensure_engine_for_revision(&engine_rev, sdk_root_ref)
-    } {
-        Ok(dir) => dir,
-        Err(e) => {
-            errors.push(ValidationError::new("Engine fetch failed", "engine", e));
-            return Err(errors);
+        crate::sdk::EngineKind::Jit
+    };
+
+    let manifest = crate::manifest::BundleManifest::read_and_validate(canonical_path_ref).ok();
+
+    if let (Some(sdk), Some(manifest)) = (&sdk_info, &manifest)
+        && sdk.engine_revision != manifest.engine
+    {
+        errors.push(ValidationError::new(
+            "Engine revision mismatch",
+            "sdk",
+            format!(
+                "Flutter SDK revision '{}' does not match bundle manifest revision '{}'",
+                sdk.engine_revision, manifest.engine
+            ),
+        ));
+    }
+
+    let engine_dir = if let Some(ref engine_path) = args.engine {
+        match crate::sdk::resolve_engine_override(engine_path, engine_kind) {
+            Ok(custom) => {
+                if let Some(ref sdk) = sdk_info
+                    && custom.revision != sdk.engine_revision
+                {
+                    errors.push(ValidationError::new(
+                        "Engine revision mismatch",
+                        "engine",
+                        format!(
+                            "{}: custom engine revision '{}' does not match Flutter SDK revision '{}'",
+                            custom.dir.display(),
+                            custom.revision,
+                            sdk.engine_revision
+                        ),
+                    ));
+                }
+                if let Some(ref manifest) = manifest
+                    && custom.revision != manifest.engine
+                {
+                    errors.push(ValidationError::new(
+                        "Engine revision mismatch",
+                        "engine",
+                        format!(
+                            "{}: custom engine revision '{}' does not match bundle manifest revision '{}'",
+                            custom.dir.display(),
+                            custom.revision,
+                            manifest.engine
+                        ),
+                    ));
+                }
+                custom.dir
+            }
+            Err(e) => {
+                errors.push(ValidationError::new(
+                    "Engine validation failed",
+                    "engine",
+                    e,
+                ));
+                return Err(errors);
+            }
+        }
+    } else {
+        let engine_revision = if is_aot {
+            manifest
+                .as_ref()
+                .map(|m| m.engine.clone())
+                .or_else(|| sdk_info.as_ref().map(|s| s.engine_revision.clone()))
+        } else {
+            sdk_info
+                .as_ref()
+                .map(|s| s.engine_revision.clone())
+                .or_else(|| manifest.as_ref().map(|m| m.engine.clone()))
+        };
+
+        let engine_rev = match engine_revision
+            .or_else(|| resolve_and_verify_sdk().ok().map(|sdk| sdk.engine_revision))
+        {
+            Some(r) => r,
+            None => {
+                errors.push(ValidationError::new(
+                    "Engine resolution failed",
+                    "engine",
+                    "Cannot determine required Flutter engine revision",
+                ));
+                return Err(errors);
+            }
+        };
+
+        let sdk_root_ref = sdk_info.as_ref().map(|s| s.sdk_root.as_path());
+        match if is_aot {
+            crate::sdk::ensure_release_engine_for_revision(&engine_rev, sdk_root_ref)
+        } else {
+            crate::sdk::ensure_engine_for_revision(&engine_rev, sdk_root_ref)
+        } {
+            Ok(dir) => dir,
+            Err(e) => {
+                errors.push(ValidationError::new("Engine fetch failed", "engine", e));
+                return Err(errors);
+            }
         }
     };
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
 
     let load_result = if is_aot {
         crate::flutter_sys::load_release(&engine_dir.join(crate::sdk::RELEASE_ENGINE_LIB))
     } else {
-        crate::flutter_sys::load(&engine_dir.join("libflutter_engine.so"))
+        crate::flutter_sys::load(&engine_dir.join(crate::sdk::JIT_ENGINE_LIB))
     };
     if let Err(e) = load_result {
         errors.push(ValidationError::new("Engine load failed", "engine", e));
@@ -656,6 +740,7 @@ pub struct ValidatedBuildArgs {
     pub project_dir: PathBuf,
     pub output_dir: PathBuf,
     pub sdk_info: SdkInfo,
+    pub engine_dir: PathBuf,
 }
 
 pub fn validate_build(args: &BuildArgs) -> Result<ValidatedBuildArgs, Vec<ValidationError>> {
@@ -697,18 +782,78 @@ pub fn validate_build(args: &BuildArgs) -> Result<ValidatedBuildArgs, Vec<Valida
         };
 
     let mut sdk_info = None;
-    match resolve_and_verify_sdk() {
-        Ok(info) => {
-            sdk_info = Some(info);
+    if let Some(ref sdk_path) = args.sdk {
+        match crate::sdk::resolve_sdk_override(sdk_path) {
+            Ok(info) => {
+                sdk_info = Some(info);
+            }
+            Err(e) => {
+                errors.push(ValidationError::new(
+                    "Flutter SDK validation failed",
+                    "sdk",
+                    e,
+                ));
+            }
         }
-        Err(e) => {
-            errors.push(ValidationError::new(
-                "Flutter SDK validation failed",
-                "sdk",
-                e,
-            ));
+    } else {
+        match resolve_and_verify_sdk() {
+            Ok(info) => {
+                sdk_info = Some(info);
+            }
+            Err(e) => {
+                errors.push(ValidationError::new(
+                    "Flutter SDK validation failed",
+                    "sdk",
+                    e,
+                ));
+            }
         }
     }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    let sdk_info = sdk_info.unwrap();
+
+    let engine_dir = if let Some(ref engine_path) = args.engine {
+        match crate::sdk::resolve_engine_override(engine_path, crate::sdk::EngineKind::Aot) {
+            Ok(custom) => {
+                if custom.revision != sdk_info.engine_revision {
+                    errors.push(ValidationError::new(
+                        "Engine revision mismatch",
+                        "engine",
+                        format!(
+                            "{}: custom engine revision '{}' does not match Flutter SDK revision '{}'",
+                            custom.dir.display(),
+                            custom.revision,
+                            sdk_info.engine_revision
+                        ),
+                    ));
+                }
+                custom.dir
+            }
+            Err(e) => {
+                errors.push(ValidationError::new(
+                    "Engine validation failed",
+                    "engine",
+                    e,
+                ));
+                return Err(errors);
+            }
+        }
+    } else {
+        match crate::sdk::ensure_release_engine_for_revision(
+            &sdk_info.engine_revision,
+            Some(&sdk_info.sdk_root),
+        ) {
+            Ok(dir) => dir,
+            Err(e) => {
+                errors.push(ValidationError::new("Engine fetch failed", "engine", e));
+                return Err(errors);
+            }
+        }
+    };
 
     if !errors.is_empty() {
         return Err(errors);
@@ -717,6 +862,7 @@ pub fn validate_build(args: &BuildArgs) -> Result<ValidatedBuildArgs, Vec<Valida
     Ok(ValidatedBuildArgs {
         project_dir: canonical_project.unwrap(),
         output_dir: canonical_output.unwrap(),
-        sdk_info: sdk_info.unwrap(),
+        sdk_info,
+        engine_dir,
     })
 }

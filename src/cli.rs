@@ -65,6 +65,13 @@ pub struct RunArgs {
     #[arg(long)]
     pub debug: bool,
 
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "custom Flutter engine directory to load instead of the cached engine"
+    )]
+    pub engine: Option<PathBuf>,
+
     #[arg(long, action = clap::ArgAction::Help, help = "print help")]
     pub help: Option<bool>,
 
@@ -73,6 +80,13 @@ pub struct RunArgs {
 
     #[arg(long, value_enum, default_value = "auto")]
     pub renderer: RendererType,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Flutter SDK root to use instead of resolving 'flutter' from PATH"
+    )]
+    pub sdk: Option<PathBuf>,
 
     #[arg(long)]
     pub verbose: bool,
@@ -90,8 +104,22 @@ pub struct BuildArgs {
     #[arg(long)]
     pub debug: bool,
 
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "custom AOT Flutter engine directory to use instead of the cached engine"
+    )]
+    pub engine: Option<PathBuf>,
+
     #[arg(long, action = clap::ArgAction::Help, help = "print help")]
     pub help: Option<bool>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Flutter SDK root to use instead of resolving 'flutter' from PATH"
+    )]
+    pub sdk: Option<PathBuf>,
 
     #[arg(long)]
     pub verbose: bool,

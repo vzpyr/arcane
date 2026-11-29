@@ -138,10 +138,7 @@ pub fn execute_build(args: &ValidatedBuildArgs) -> Result<BuildSummary, String> 
         Some(&format!("output: {}", output_dir.display())),
     );
 
-    let engine_dir = crate::sdk::ensure_release_engine_for_revision(
-        &args.sdk_info.engine_revision,
-        Some(&args.sdk_info.sdk_root),
-    )?;
+    let engine_dir = &args.engine_dir;
     let _ = crate::flutter_sys::load_release(&engine_dir.join(crate::sdk::RELEASE_ENGINE_LIB));
 
     if !crate::env::is_aot_supported() {
