@@ -707,7 +707,7 @@ pub fn validate_run(args: &RunArgs) -> Result<ValidatedRunArgs, Vec<ValidationEr
     }
 
     let load_result = if is_aot {
-        crate::flutter_sys::load_release(&engine_dir.join(crate::sdk::RELEASE_ENGINE_LIB))
+        crate::sdk::load_aot_engine(&engine_dir)
     } else {
         crate::flutter_sys::load(&engine_dir.join(crate::sdk::JIT_ENGINE_LIB))
     };

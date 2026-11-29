@@ -94,7 +94,26 @@ pub fn get_sdk_engine_revision(flutter_bin: &Path, sdk_root: &Path) -> Result<St
 
 pub const RELEASE_ENGINE_LIB: &str = "libflutter_linux_gtk.so";
 
+pub const EMBEDDER_ENGINE_LIB: &str = "libflutter_engine.so";
+
 pub const JIT_ENGINE_LIB: &str = "libflutter_engine.so";
+
+pub fn aot_engine_lib(dir: &Path) -> Option<&'static str> {
+    if dir.join(EMBEDDER_ENGINE_LIB).is_file() {
+        Some(EMBEDDER_ENGINE_LIB)
+    } else if dir.join(RELEASE_ENGINE_LIB).is_file() {
+        Some(RELEASE_ENGINE_LIB)
+    } else {
+        None
+    }
+}
+
+pub fn load_aot_engine(dir: &Path) -> Result<(), String> {
+    match aot_engine_lib(dir) {
+        Some(EMBEDDER_ENGINE_LIB) => crate::flutter_sys::load(&dir.join(EMBEDDER_ENGINE_LIB)),
+        _ => crate::flutter_sys::load_release(&dir.join(RELEASE_ENGINE_LIB)),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineKind {
@@ -103,13 +122,6 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
-    pub fn library(self) -> &'static str {
-        match self {
-            EngineKind::Jit => JIT_ENGINE_LIB,
-            EngineKind::Aot => RELEASE_ENGINE_LIB,
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             EngineKind::Jit => "JIT",
@@ -134,7 +146,7 @@ pub fn ensure_release_engine_for_revision(
     let engine_path = cache_dir.join(RELEASE_ENGINE_LIB);
     let icu_path = cache_dir.join("icudtl.dat");
 
-    if engine_path.exists() && icu_path.exists() {
+    if aot_engine_lib(&cache_dir).is_some() && icu_path.exists() {
         return Ok(cache_dir);
     }
 
@@ -146,7 +158,7 @@ pub fn ensure_release_engine_for_revision(
         )
     })?;
 
-    if !engine_path.exists() {
+    if aot_engine_lib(&cache_dir).is_none() {
         let sdk_engine = sdk_root
             .filter(|root| {
                 std::fs::read_to_string(root.join("bin/internal/engine.version"))
@@ -433,22 +445,20 @@ pub fn resolve_engine_override(path: &Path, kind: EngineKind) -> Result<CustomEn
         )
     })?;
 
-    let required = kind.library();
+    let required = match kind {
+        EngineKind::Jit => JIT_ENGINE_LIB,
+        EngineKind::Aot => aot_engine_lib(&dir).ok_or_else(|| {
+            format!(
+                "{}: missing {} or {} required for {} mode",
+                dir.display(),
+                EMBEDDER_ENGINE_LIB,
+                RELEASE_ENGINE_LIB,
+                kind.label()
+            )
+        })?,
+    };
     let lib_path = dir.join(required);
     if !lib_path.is_file() {
-        let other = match kind {
-            EngineKind::Jit => RELEASE_ENGINE_LIB,
-            EngineKind::Aot => JIT_ENGINE_LIB,
-        };
-        if dir.join(other).is_file() {
-            return Err(format!(
-                "{}: engine kind mismatch: {} mode requires {}, but the directory contains {}",
-                dir.display(),
-                kind.label(),
-                required,
-                other
-            ));
-        }
         return Err(format!(
             "{}: missing {} required for {} mode",
             dir.display(),
