@@ -258,6 +258,7 @@ pub struct WaylandState {
     pub vsync_paused: bool,
     pub pending_frame_surfaces: HashSet<ObjectId>,
     pub last_frame_callback_request: Option<std::time::Instant>,
+    pub vsync_deadline: Option<std::time::Instant>,
     pub has_presented: bool,
     pub seat: Option<wl_seat::WlSeat>,
     pub pointer: Option<wl_pointer::WlPointer>,
@@ -394,6 +395,7 @@ impl WaylandState {
             vsync_paused: false,
             pending_frame_surfaces: HashSet::new(),
             last_frame_callback_request: None,
+            vsync_deadline: None,
             has_presented: false,
             seat: None,
             pointer: None,
@@ -647,13 +649,32 @@ impl WaylandState {
                 FlutterEngineOnVsync(engine_handle, baton, now, now + interval);
             }
         } else {
+            self.vsync_deadline = Some(std::time::Instant::now() + stale_limit);
             self.vsync_batons.push(baton);
+        }
+    }
+
+    pub fn vsync_timeout(&self) -> Option<std::time::Duration> {
+        self.vsync_deadline
+            .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()))
+    }
+
+    pub fn check_vsync_deadline(&mut self) {
+        if let Some(deadline) = self.vsync_deadline
+            && std::time::Instant::now() >= deadline
+        {
+            if self.vsync_batons.is_empty() {
+                self.vsync_deadline = None;
+            } else {
+                self.flush_vsync();
+            }
         }
     }
 
     pub fn flush_vsync(&mut self) {
         self.pending_frame_surfaces.clear();
         self.last_frame_callback_request = None;
+        self.vsync_deadline = None;
         let now = unsafe { FlutterEngineGetCurrentTime() };
         let target = now + self.vsync_interval_nanos();
         if let Some(engine) = &self.engine {

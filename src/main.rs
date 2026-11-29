@@ -988,13 +988,15 @@ fn run_command(command: Commands) -> Result<(), String> {
                     }
                 }
 
+                state.check_vsync_deadline();
+
                 let next_delay = if let Some(engine) = &state.engine {
                     state.task_runner.run_ready_tasks(engine.handle)
                 } else {
                     None
                 };
 
-                let timeout = if watcher.is_some() {
+                let mut timeout = if watcher.is_some() {
                     Some(
                         next_delay
                             .unwrap_or(std::time::Duration::from_millis(50))
@@ -1003,6 +1005,10 @@ fn run_command(command: Commands) -> Result<(), String> {
                 } else {
                     next_delay
                 };
+
+                if let Some(vsync_timeout) = state.vsync_timeout() {
+                    timeout = Some(timeout.map_or(vsync_timeout, |t| t.min(vsync_timeout)));
+                }
 
                 event_loop
                     .dispatch(timeout, &mut *state)
