@@ -32,6 +32,14 @@ class WallpaperLayer extends StatelessWidget {
         final assignment = controller.assignmentForOutput(
           useOutputAssignment ? output.id : null,
         );
+        final logical = output.logicalSize;
+        final scale = output.scale > 0 ? output.scale : 1;
+        final targetWidth = logical != null && logical.width > 0
+            ? (logical.width * scale).round()
+            : null;
+        final targetHeight = logical != null && logical.height > 0
+            ? (logical.height * scale).round()
+            : null;
         return LayerSurface(
           output: output,
           layer: WlLayer.background,
@@ -47,6 +55,8 @@ class WallpaperLayer extends StatelessWidget {
               assignment: assignment,
               backgroundColor: backgroundColor,
               filterQuality: filterQuality,
+              targetWidth: targetWidth,
+              targetHeight: targetHeight,
             ),
           ),
         );

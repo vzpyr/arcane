@@ -31,8 +31,9 @@ pub fn physical_size(width: u32, height: u32, scale: f64) -> (u32, u32) {
 pub enum RendererType {
     #[default]
     Auto,
-    Software,
     Vulkan,
+    Gl,
+    Software,
 }
 
 pub type EglInitFn = dyn Fn(*mut std::ffi::c_void) -> Result<Box<dyn RenderBackend>, String>;
@@ -60,20 +61,21 @@ pub fn select_backend(
             shm_init()
         }
     };
+    let vulkan_or_gl = || match vulkan::VulkanBackend::new(display_ptr) {
+        Ok(backend) => Box::new(backend),
+        Err(e) => {
+            crate::logging::warn(
+                "Failed to initialize Vulkan renderer, falling back to OpenGL",
+                Some("renderer"),
+                Some(&e),
+            );
+            gl_or_software()
+        }
+    };
     match renderer {
         RendererType::Software => shm_init(),
-        RendererType::Auto => gl_or_software(),
-        RendererType::Vulkan => match vulkan::VulkanBackend::new(display_ptr) {
-            Ok(backend) => Box::new(backend),
-            Err(e) => {
-                crate::logging::warn(
-                    "Failed to initialize Vulkan renderer, falling back to OpenGL",
-                    Some("renderer"),
-                    Some(&e),
-                );
-                gl_or_software()
-            }
-        },
+        RendererType::Gl => gl_or_software(),
+        RendererType::Auto | RendererType::Vulkan => vulkan_or_gl(),
     }
 }
 

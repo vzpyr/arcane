@@ -9,12 +9,16 @@ class WallpaperView extends StatefulWidget {
   final WallpaperAssignment? assignment;
   final Color backgroundColor;
   final FilterQuality filterQuality;
+  final int? targetWidth;
+  final int? targetHeight;
 
   const WallpaperView({
     super.key,
     required this.assignment,
     this.backgroundColor = const Color(0xFF000000),
     this.filterQuality = FilterQuality.medium,
+    this.targetWidth,
+    this.targetHeight,
   });
 
   @override
@@ -36,7 +40,9 @@ class _WallpaperViewState extends State<WallpaperView> {
   @override
   void didUpdateWidget(WallpaperView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.assignment?.wallpaperId != widget.assignment?.wallpaperId) {
+    if (oldWidget.assignment?.wallpaperId != widget.assignment?.wallpaperId ||
+        oldWidget.targetWidth != widget.targetWidth ||
+        oldWidget.targetHeight != widget.targetHeight) {
       _resolve();
     }
   }
@@ -49,7 +55,17 @@ class _WallpaperViewState extends State<WallpaperView> {
     final source = widget.assignment?.wallpaperId;
     if (source == null || source.isEmpty) return;
     final provider = wallpaperImageProvider(source);
-    final stream = provider.resolve(ImageConfiguration.empty);
+    final width = widget.targetWidth;
+    final height = widget.targetHeight;
+    final ImageProvider effective = width != null && height != null
+        ? ResizeImage(
+            provider,
+            width: width,
+            height: height,
+            policy: ResizeImagePolicy.fit,
+          )
+        : provider;
+    final stream = effective.resolve(ImageConfiguration.empty);
     final listener = ImageStreamListener(
       (info, synchronousCall) {
         final image = info.image.clone();

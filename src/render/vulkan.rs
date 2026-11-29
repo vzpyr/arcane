@@ -375,9 +375,6 @@ type FnDestroyDevice = unsafe extern "C" fn(VkDispatchable, *const c_void);
 type FnDestroyInstance = unsafe extern "C" fn(VkDispatchable, *const c_void);
 
 struct Vk {
-    _lib: libloading::Library,
-    get_instance_proc_addr: FnGetInstanceProcAddr,
-    create_instance: FnCreateInstance,
     create_device: FnCreateDevice,
     get_device_queue: FnGetDeviceQueue,
     create_wayland_surface: FnCreateWaylandSurface,
@@ -423,8 +420,14 @@ unsafe fn resolve<T: Copy>(
     Some(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&raw) })
 }
 
-impl Vk {
-    fn load() -> Result<Self, String> {
+struct VkLoader {
+    _lib: libloading::Library,
+    get_instance_proc_addr: FnGetInstanceProcAddr,
+    create_instance: FnCreateInstance,
+}
+
+impl VkLoader {
+    fn new() -> Result<Self, String> {
         let lib = unsafe { libloading::Library::new("libvulkan.so.1") }
             .or_else(|_| unsafe { libloading::Library::new("libvulkan.so") })
             .map_err(|e| format!("Failed to load libvulkan: {}", e))?;
@@ -450,232 +453,77 @@ impl Vk {
             _lib: lib,
             get_instance_proc_addr,
             create_instance,
-            create_device: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkCreateDevice",
-                )
-            }
-            .ok_or_else(|| "vkCreateDevice not resolvable".to_string())?,
-            get_device_queue: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkGetDeviceQueue",
-                )
-            }
-            .ok_or_else(|| "vkGetDeviceQueue not resolvable".to_string())?,
-            create_wayland_surface: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkCreateWaylandSurfaceKHR",
-                )
-            }
-            .ok_or_else(|| "vkCreateWaylandSurfaceKHR not resolvable".to_string())?,
+        })
+    }
+}
+
+impl Vk {
+    fn resolve(proc: FnGetInstanceProcAddr, instance: VkDispatchable) -> Result<Self, String> {
+        Ok(Self {
+            create_device: unsafe { resolve(proc, instance, "vkCreateDevice") }
+                .ok_or_else(|| "vkCreateDevice not resolvable".to_string())?,
+            get_device_queue: unsafe { resolve(proc, instance, "vkGetDeviceQueue") }
+                .ok_or_else(|| "vkGetDeviceQueue not resolvable".to_string())?,
+            create_wayland_surface: unsafe { resolve(proc, instance, "vkCreateWaylandSurfaceKHR") }
+                .ok_or_else(|| "vkCreateWaylandSurfaceKHR not resolvable".to_string())?,
             get_surface_capabilities: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
-                )
+                resolve(proc, instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")
             }
             .ok_or_else(|| {
                 "vkGetPhysicalDeviceSurfaceCapabilitiesKHR not resolvable".to_string()
             })?,
             get_surface_formats: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkGetPhysicalDeviceSurfaceFormatsKHR",
-                )
+                resolve(proc, instance, "vkGetPhysicalDeviceSurfaceFormatsKHR")
             }
             .ok_or_else(|| "vkGetPhysicalDeviceSurfaceFormatsKHR not resolvable".to_string())?,
-            create_swapchain: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkCreateSwapchainKHR",
-                )
-            }
-            .ok_or_else(|| "vkCreateSwapchainKHR not resolvable".to_string())?,
-            get_swapchain_images: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkGetSwapchainImagesKHR",
-                )
-            }
-            .ok_or_else(|| "vkGetSwapchainImagesKHR not resolvable".to_string())?,
-            acquire_next_image: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkAcquireNextImageKHR",
-                )
-            }
-            .ok_or_else(|| "vkAcquireNextImageKHR not resolvable".to_string())?,
-            queue_present: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkQueuePresentKHR",
-                )
-            }
-            .ok_or_else(|| "vkQueuePresentKHR not resolvable".to_string())?,
-            queue_submit: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkQueueSubmit",
-                )
-            }
-            .ok_or_else(|| "vkQueueSubmit not resolvable".to_string())?,
-            wait_for_fences: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkWaitForFences",
-                )
-            }
-            .ok_or_else(|| "vkWaitForFences not resolvable".to_string())?,
-            reset_fences: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkResetFences",
-                )
-            }
-            .ok_or_else(|| "vkResetFences not resolvable".to_string())?,
-            create_fence: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkCreateFence",
-                )
-            }
-            .ok_or_else(|| "vkCreateFence not resolvable".to_string())?,
-            destroy_fence: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkDestroyFence",
-                )
-            }
-            .ok_or_else(|| "vkDestroyFence not resolvable".to_string())?,
-            create_semaphore: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkCreateSemaphore",
-                )
-            }
-            .ok_or_else(|| "vkCreateSemaphore not resolvable".to_string())?,
-            destroy_semaphore: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkDestroySemaphore",
-                )
-            }
-            .ok_or_else(|| "vkDestroySemaphore not resolvable".to_string())?,
-            create_command_pool: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkCreateCommandPool",
-                )
-            }
-            .ok_or_else(|| "vkCreateCommandPool not resolvable".to_string())?,
-            destroy_command_pool: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkDestroyCommandPool",
-                )
-            }
-            .ok_or_else(|| "vkDestroyCommandPool not resolvable".to_string())?,
+            create_swapchain: unsafe { resolve(proc, instance, "vkCreateSwapchainKHR") }
+                .ok_or_else(|| "vkCreateSwapchainKHR not resolvable".to_string())?,
+            get_swapchain_images: unsafe { resolve(proc, instance, "vkGetSwapchainImagesKHR") }
+                .ok_or_else(|| "vkGetSwapchainImagesKHR not resolvable".to_string())?,
+            acquire_next_image: unsafe { resolve(proc, instance, "vkAcquireNextImageKHR") }
+                .ok_or_else(|| "vkAcquireNextImageKHR not resolvable".to_string())?,
+            queue_present: unsafe { resolve(proc, instance, "vkQueuePresentKHR") }
+                .ok_or_else(|| "vkQueuePresentKHR not resolvable".to_string())?,
+            queue_submit: unsafe { resolve(proc, instance, "vkQueueSubmit") }
+                .ok_or_else(|| "vkQueueSubmit not resolvable".to_string())?,
+            wait_for_fences: unsafe { resolve(proc, instance, "vkWaitForFences") }
+                .ok_or_else(|| "vkWaitForFences not resolvable".to_string())?,
+            reset_fences: unsafe { resolve(proc, instance, "vkResetFences") }
+                .ok_or_else(|| "vkResetFences not resolvable".to_string())?,
+            create_fence: unsafe { resolve(proc, instance, "vkCreateFence") }
+                .ok_or_else(|| "vkCreateFence not resolvable".to_string())?,
+            destroy_fence: unsafe { resolve(proc, instance, "vkDestroyFence") }
+                .ok_or_else(|| "vkDestroyFence not resolvable".to_string())?,
+            create_semaphore: unsafe { resolve(proc, instance, "vkCreateSemaphore") }
+                .ok_or_else(|| "vkCreateSemaphore not resolvable".to_string())?,
+            destroy_semaphore: unsafe { resolve(proc, instance, "vkDestroySemaphore") }
+                .ok_or_else(|| "vkDestroySemaphore not resolvable".to_string())?,
+            create_command_pool: unsafe { resolve(proc, instance, "vkCreateCommandPool") }
+                .ok_or_else(|| "vkCreateCommandPool not resolvable".to_string())?,
+            destroy_command_pool: unsafe { resolve(proc, instance, "vkDestroyCommandPool") }
+                .ok_or_else(|| "vkDestroyCommandPool not resolvable".to_string())?,
             allocate_command_buffers: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkAllocateCommandBuffers",
-                )
+                resolve(proc, instance, "vkAllocateCommandBuffers")
             }
             .ok_or_else(|| "vkAllocateCommandBuffers not resolvable".to_string())?,
-            begin_command_buffer: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkBeginCommandBuffer",
-                )
-            }
-            .ok_or_else(|| "vkBeginCommandBuffer not resolvable".to_string())?,
-            end_command_buffer: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkEndCommandBuffer",
-                )
-            }
-            .ok_or_else(|| "vkEndCommandBuffer not resolvable".to_string())?,
-            reset_command_buffer: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkResetCommandBuffer",
-                )
-            }
-            .ok_or_else(|| "vkResetCommandBuffer not resolvable".to_string())?,
-            cmd_pipeline_barrier: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkCmdPipelineBarrier",
-                )
-            }
-            .ok_or_else(|| "vkCmdPipelineBarrier not resolvable".to_string())?,
-            device_wait_idle: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkDeviceWaitIdle",
-                )
-            }
-            .ok_or_else(|| "vkDeviceWaitIdle not resolvable".to_string())?,
-            destroy_swapchain: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkDestroySwapchainKHR",
-                )
-            }
-            .ok_or_else(|| "vkDestroySwapchainKHR not resolvable".to_string())?,
-            destroy_surface: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkDestroySurfaceKHR",
-                )
-            }
-            .ok_or_else(|| "vkDestroySurfaceKHR not resolvable".to_string())?,
-            destroy_device: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkDestroyDevice",
-                )
-            }
-            .ok_or_else(|| "vkDestroyDevice not resolvable".to_string())?,
-            destroy_instance: unsafe {
-                resolve(
-                    get_instance_proc_addr,
-                    std::ptr::null_mut(),
-                    "vkDestroyInstance",
-                )
-            }
-            .ok_or_else(|| "vkDestroyInstance not resolvable".to_string())?,
+            begin_command_buffer: unsafe { resolve(proc, instance, "vkBeginCommandBuffer") }
+                .ok_or_else(|| "vkBeginCommandBuffer not resolvable".to_string())?,
+            end_command_buffer: unsafe { resolve(proc, instance, "vkEndCommandBuffer") }
+                .ok_or_else(|| "vkEndCommandBuffer not resolvable".to_string())?,
+            reset_command_buffer: unsafe { resolve(proc, instance, "vkResetCommandBuffer") }
+                .ok_or_else(|| "vkResetCommandBuffer not resolvable".to_string())?,
+            cmd_pipeline_barrier: unsafe { resolve(proc, instance, "vkCmdPipelineBarrier") }
+                .ok_or_else(|| "vkCmdPipelineBarrier not resolvable".to_string())?,
+            device_wait_idle: unsafe { resolve(proc, instance, "vkDeviceWaitIdle") }
+                .ok_or_else(|| "vkDeviceWaitIdle not resolvable".to_string())?,
+            destroy_swapchain: unsafe { resolve(proc, instance, "vkDestroySwapchainKHR") }
+                .ok_or_else(|| "vkDestroySwapchainKHR not resolvable".to_string())?,
+            destroy_surface: unsafe { resolve(proc, instance, "vkDestroySurfaceKHR") }
+                .ok_or_else(|| "vkDestroySurfaceKHR not resolvable".to_string())?,
+            destroy_device: unsafe { resolve(proc, instance, "vkDestroyDevice") }
+                .ok_or_else(|| "vkDestroyDevice not resolvable".to_string())?,
+            destroy_instance: unsafe { resolve(proc, instance, "vkDestroyInstance") }
+                .ok_or_else(|| "vkDestroyInstance not resolvable".to_string())?,
         })
     }
 }
@@ -727,6 +575,7 @@ struct VulkanView {
 }
 
 pub struct VulkanBackend {
+    _loader: VkLoader,
     vk: Vk,
     display: *mut c_void,
     instance: VkDispatchable,
@@ -748,7 +597,7 @@ fn zeroed<T: Copy>() -> T {
 
 impl VulkanBackend {
     pub fn new(display_ptr: *mut c_void) -> Result<Self, String> {
-        let vk = Vk::load()?;
+        let loader = VkLoader::new()?;
 
         let app_name = CString::new("arcane").unwrap();
         let engine_name = CString::new("arcane").unwrap();
@@ -783,12 +632,14 @@ impl VulkanBackend {
         };
 
         let mut instance: VkDispatchable = std::ptr::null_mut();
-        let res = unsafe { (vk.create_instance)(&create_info, std::ptr::null(), &mut instance) };
+        let res =
+            unsafe { (loader.create_instance)(&create_info, std::ptr::null(), &mut instance) };
         if res != VK_SUCCESS || instance.is_null() {
             return Err(format!("vkCreateInstance failed with code {}", res));
         }
 
-        let proc = vk.get_instance_proc_addr;
+        let proc = loader.get_instance_proc_addr;
+        let vk = Vk::resolve(proc, instance)?;
         let enumerate_devices: FnEnumeratePhysicalDevices = unsafe {
             resolve(proc, instance, "vkEnumeratePhysicalDevices")
         }
@@ -896,6 +747,7 @@ impl VulkanBackend {
         );
 
         Ok(Self {
+            _loader: loader,
             vk,
             display: display_ptr,
             instance,
