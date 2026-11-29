@@ -38,6 +38,8 @@ const VK_SHARING_MODE_EXCLUSIVE: u32 = 0;
 const VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR: u32 = 0x0000_0001;
 const VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR: u32 = 0x0000_0002;
 const VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR: u32 = 0x0000_0008;
+const VK_PRESENT_MODE_IMMEDIATE_KHR: u32 = 0;
+const VK_PRESENT_MODE_MAILBOX_KHR: u32 = 1;
 const VK_PRESENT_MODE_FIFO_KHR: u32 = 2;
 const VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: u32 = 0;
 const VK_FORMAT_B8G8R8A8_UNORM: u32 = 44;
@@ -52,7 +54,7 @@ const VK_COMMAND_BUFFER_LEVEL_PRIMARY: u32 = 0;
 const VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT: u32 = 0x0000_0002;
 const VK_FENCE_CREATE_SIGNALED_BIT: u32 = 0x0000_0001;
 const VK_QUEUE_FAMILY_IGNORED: u32 = 0xFFFF_FFFF;
-const VK_TIMEOUT: u64 = u64::MAX;
+const VK_WAIT_TIMEOUT_NS: u64 = 250_000_000;
 
 const VK_KHR_SURFACE_EXTENSION_NAME: &str = "VK_KHR_surface";
 const VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME: &str = "VK_KHR_wayland_surface";
@@ -311,6 +313,8 @@ type FnGetSurfaceCapabilities =
     unsafe extern "C" fn(VkDispatchable, VkHandle, *mut VkSurfaceCapabilitiesKHR) -> VkResult;
 type FnGetSurfaceFormats =
     unsafe extern "C" fn(VkDispatchable, VkHandle, *mut u32, *mut VkSurfaceFormatKHR) -> VkResult;
+type FnGetSurfacePresentModes =
+    unsafe extern "C" fn(VkDispatchable, VkHandle, *mut u32, *mut u32) -> VkResult;
 type FnCreateSwapchain = unsafe extern "C" fn(
     VkDispatchable,
     *const VkSwapchainCreateInfoKHR,
@@ -381,6 +385,7 @@ struct Vk {
     create_wayland_surface: FnCreateWaylandSurface,
     get_surface_capabilities: FnGetSurfaceCapabilities,
     get_surface_formats: FnGetSurfaceFormats,
+    get_surface_present_modes: FnGetSurfacePresentModes,
     create_swapchain: FnCreateSwapchain,
     get_swapchain_images: FnGetSwapchainImages,
     acquire_next_image: FnAcquireNextImage,
@@ -477,6 +482,12 @@ impl Vk {
                 resolve(proc, instance, "vkGetPhysicalDeviceSurfaceFormatsKHR")
             }
             .ok_or_else(|| "vkGetPhysicalDeviceSurfaceFormatsKHR not resolvable".to_string())?,
+            get_surface_present_modes: unsafe {
+                resolve(proc, instance, "vkGetPhysicalDeviceSurfacePresentModesKHR")
+            }
+            .ok_or_else(|| {
+                "vkGetPhysicalDeviceSurfacePresentModesKHR not resolvable".to_string()
+            })?,
             create_swapchain: unsafe { resolve(proc, instance, "vkCreateSwapchainKHR") }
                 .ok_or_else(|| "vkCreateSwapchainKHR not resolvable".to_string())?,
             get_swapchain_images: unsafe { resolve(proc, instance, "vkGetSwapchainImagesKHR") }
@@ -862,6 +873,35 @@ impl VulkanBackend {
                 VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
             };
 
+        let mut mode_count: u32 = 0;
+        unsafe {
+            (vk.get_surface_present_modes)(
+                physical_device,
+                view.surface,
+                &mut mode_count,
+                std::ptr::null_mut(),
+            )
+        };
+        let mut modes: Vec<u32> = vec![0; mode_count.max(1) as usize];
+        if mode_count > 0 {
+            unsafe {
+                (vk.get_surface_present_modes)(
+                    physical_device,
+                    view.surface,
+                    &mut mode_count,
+                    modes.as_mut_ptr(),
+                )
+            };
+        }
+        modes.truncate(mode_count as usize);
+        let present_mode = if modes.contains(&VK_PRESENT_MODE_MAILBOX_KHR) {
+            VK_PRESENT_MODE_MAILBOX_KHR
+        } else if modes.contains(&VK_PRESENT_MODE_IMMEDIATE_KHR) {
+            VK_PRESENT_MODE_IMMEDIATE_KHR
+        } else {
+            VK_PRESENT_MODE_FIFO_KHR
+        };
+
         let create_info = VkSwapchainCreateInfoKHR {
             s_type: VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
             p_next: std::ptr::null(),
@@ -878,7 +918,7 @@ impl VulkanBackend {
             p_queue_family_indices: std::ptr::null(),
             pre_transform: caps.current_transform,
             composite_alpha,
-            present_mode: VK_PRESENT_MODE_FIFO_KHR,
+            present_mode,
             clipped: 1,
             old_swapchain: view.swapchain,
         };
@@ -907,13 +947,15 @@ impl VulkanBackend {
             "Vulkan swapchain configured",
             Some("vulkan"),
             Some(&format!(
-                "size: {}x{}, format: {}, composite_alpha: 0x{:x} (supported: 0x{:x}), images: {}",
+                "size: {}x{}, format: {}, composite_alpha: 0x{:x} (supported: 0x{:x}), images: {}, present_mode: {} (modes: {:?})",
                 extent.width,
                 extent.height,
                 chosen.format,
                 composite_alpha,
                 caps.supported_composite_alpha,
-                image_count
+                image_count,
+                present_mode,
+                modes
             )),
         );
 
@@ -1284,7 +1326,9 @@ impl RenderBackend for VulkanBackend {
 
         let vk = &self.vk;
         unsafe {
-            if (vk.wait_for_fences)(self.device, 1, &view.fence, 1, VK_TIMEOUT) != VK_SUCCESS {
+            if (vk.wait_for_fences)(self.device, 1, &view.fence, 1, VK_WAIT_TIMEOUT_NS)
+                != VK_SUCCESS
+            {
                 return false;
             }
             if (vk.reset_fences)(self.device, 1, &view.fence) != VK_SUCCESS {
@@ -1294,7 +1338,7 @@ impl RenderBackend for VulkanBackend {
             let res = (vk.acquire_next_image)(
                 self.device,
                 view.swapchain,
-                VK_TIMEOUT,
+                VK_WAIT_TIMEOUT_NS,
                 view.image_available,
                 0,
                 &mut index,
