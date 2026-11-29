@@ -1,5 +1,6 @@
 pub mod egl;
 pub mod shm;
+pub mod vulkan;
 
 use crate::flutter_sys::*;
 use clap::ValueEnum;
@@ -31,6 +32,7 @@ pub enum RendererType {
     #[default]
     Auto,
     Software,
+    Vulkan,
 }
 
 pub type EglInitFn = dyn Fn(*mut std::ffi::c_void) -> Result<Box<dyn RenderBackend>, String>;
@@ -47,17 +49,29 @@ pub fn select_backend(
     egl_init: &EglInitFn,
     shm_init: &dyn Fn() -> Box<dyn RenderBackend>,
 ) -> Box<dyn RenderBackend> {
+    let gl_or_software = || match egl_init(display_ptr) {
+        Ok(backend) => backend,
+        Err(e) => {
+            crate::logging::warn(
+                "Failed to initialize EGL renderer, falling back to software renderer",
+                Some("renderer"),
+                Some(&e),
+            );
+            shm_init()
+        }
+    };
     match renderer {
         RendererType::Software => shm_init(),
-        RendererType::Auto => match egl_init(display_ptr) {
-            Ok(backend) => backend,
+        RendererType::Auto => gl_or_software(),
+        RendererType::Vulkan => match vulkan::VulkanBackend::new(display_ptr) {
+            Ok(backend) => Box::new(backend),
             Err(e) => {
                 crate::logging::warn(
-                    "Failed to initialize EGL renderer, falling back to software renderer",
+                    "Failed to initialize Vulkan renderer, falling back to OpenGL",
                     Some("renderer"),
                     Some(&e),
                 );
-                shm_init()
+                gl_or_software()
             }
         },
     }
@@ -118,6 +132,10 @@ pub trait RenderBackend {
     }
 
     fn get_proc_address(&self, procname: &str) -> *mut c_void;
+
+    fn vulkan_renderer_config(&self) -> Option<FlutterVulkanRendererConfig> {
+        None
+    }
 
     fn create_backing_store(
         &mut self,

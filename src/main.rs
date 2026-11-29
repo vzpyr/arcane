@@ -677,6 +677,16 @@ fn run_command(command: Commands) -> Result<(), String> {
                         },
                     },
                 },
+                FlutterRendererType_kVulkan => {
+                    let vulkan = state.render_backend.vulkan_renderer_config().ok_or_else(|| {
+                        "Vulkan renderer selected but the backend did not provide a renderer config"
+                            .to_string()
+                    })?;
+                    FlutterRendererConfig {
+                        type_: FlutterRendererType_kVulkan,
+                        __bindgen_anon_1: FlutterRendererConfig__bindgen_ty_1 { vulkan },
+                    }
+                }
                 _ => unreachable!(),
             };
 
