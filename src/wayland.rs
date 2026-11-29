@@ -2600,9 +2600,8 @@ impl WaylandState {
                     mime_data: mime_data.clone(),
                 },
             );
-        }
-
-        if let (Some(manager), Some(device)) = (&self.data_device_manager, &self.data_device) {
+        } else if let (Some(manager), Some(device)) = (&self.data_device_manager, &self.data_device)
+        {
             let id = self.next_data_object_id;
             self.next_data_object_id += 1;
             let source = manager.create_data_source(
@@ -5989,27 +5988,33 @@ impl OutputHandler for WaylandState {
     }
 }
 
+impl WaylandState {
+    fn ensure_seat_devices(&mut self, qh: &QueueHandle<Self>, seat: &wl_seat::WlSeat) {
+        self.seat = Some(seat.clone());
+        if self.data_device.is_none()
+            && let Some(manager) = &self.data_device_manager
+        {
+            let id = self.next_data_object_id;
+            self.next_data_object_id += 1;
+            self.data_device = Some(manager.get_data_device(seat, qh, DataDeviceData { id }));
+        }
+        if self.data_control_device.is_none()
+            && let Some(dcm) = &self.data_control_manager
+        {
+            self.data_control_device = Some(dcm.get_data_device(seat, qh, ()));
+        }
+        self.ensure_primary_selection_device(qh);
+        self.ensure_ext_data_control_device(qh);
+    }
+}
+
 impl SeatHandler for WaylandState {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seat_state
     }
 
     fn new_seat(&mut self, _conn: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
-        if self.data_device.is_none()
-            && let Some(manager) = &self.data_device_manager
-        {
-            let id = self.next_data_object_id;
-            self.next_data_object_id += 1;
-            self.data_device = Some(manager.get_data_device(&seat, qh, DataDeviceData { id }));
-        }
-        if self.data_control_device.is_none()
-            && let Some(dcm) = &self.data_control_manager
-        {
-            self.data_control_device = Some(dcm.get_data_device(&seat, qh, ()));
-        }
-        self.seat = Some(seat.clone());
-        self.ensure_primary_selection_device(qh);
-        self.ensure_ext_data_control_device(qh);
+        self.ensure_seat_devices(qh, &seat);
         self.create_text_input_v3(qh, &seat);
         self.emit_seat_info(&seat);
     }
@@ -6021,7 +6026,7 @@ impl SeatHandler for WaylandState {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
-        self.seat = Some(seat.clone());
+        self.ensure_seat_devices(qh, &seat);
         if capability == Capability::Pointer && self.pointer.is_none() {
             let pointer = self
                 .seat_state

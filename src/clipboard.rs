@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::{Arc, Mutex};
 
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
@@ -95,6 +95,13 @@ pub fn create_pipe() -> Option<(RawFd, RawFd)> {
 }
 
 pub fn write_owned_fd(fd: OwnedFd, bytes: &[u8]) {
+    let raw = fd.as_raw_fd();
+    unsafe {
+        let flags = libc::fcntl(raw, libc::F_GETFL);
+        if flags >= 0 && (flags & libc::O_NONBLOCK) != 0 {
+            libc::fcntl(raw, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+        }
+    }
     let mut file = File::from(fd);
     let _ = file.write_all(bytes);
     let _ = file.flush();
@@ -106,7 +113,13 @@ pub fn write_mime_data(mime_data: &MimeData, mime: &str, fd: OwnedFd) {
         .ok()
         .and_then(|data| data.get(mime).cloned())
         .unwrap_or_default();
-    write_owned_fd(fd, &bytes);
+    if bytes.len() <= 65_536 {
+        write_owned_fd(fd, &bytes);
+        return;
+    }
+    std::thread::spawn(move || {
+        write_owned_fd(fd, &bytes);
+    });
 }
 
 pub fn text_mime_types() -> [&'static str; 4] {
