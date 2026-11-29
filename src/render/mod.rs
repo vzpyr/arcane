@@ -49,20 +49,20 @@ pub fn select_backend(
     display_ptr: *mut std::ffi::c_void,
     egl_init: &EglInitFn,
     shm_init: &dyn Fn() -> Box<dyn RenderBackend>,
-) -> Box<dyn RenderBackend> {
+) -> Result<Box<dyn RenderBackend>, String> {
     let gl_or_software = || match egl_init(display_ptr) {
-        Ok(backend) => backend,
+        Ok(backend) => Ok(backend),
         Err(e) => {
             crate::logging::warn(
                 "Failed to initialize EGL renderer, falling back to software renderer",
                 Some("renderer"),
                 Some(&e),
             );
-            shm_init()
+            Ok(shm_init())
         }
     };
     let vulkan_or_gl = || match vulkan::VulkanBackend::new(display_ptr) {
-        Ok(backend) => Box::new(backend),
+        Ok(backend) => Ok(Box::new(backend) as Box<dyn RenderBackend>),
         Err(e) => {
             crate::logging::warn(
                 "Failed to initialize Vulkan renderer, falling back to OpenGL",
@@ -73,9 +73,14 @@ pub fn select_backend(
         }
     };
     match renderer {
-        RendererType::Software => shm_init(),
-        RendererType::Gl => gl_or_software(),
-        RendererType::Auto | RendererType::Vulkan => vulkan_or_gl(),
+        RendererType::Auto => vulkan_or_gl(),
+        RendererType::Vulkan => vulkan::VulkanBackend::new(display_ptr)
+            .map(|backend| Box::new(backend) as Box<dyn RenderBackend>)
+            .map_err(|e| format!("Failed to initialize Vulkan renderer: {}", e)),
+        RendererType::Gl => {
+            egl_init(display_ptr).map_err(|e| format!("Failed to initialize EGL renderer: {}", e))
+        }
+        RendererType::Software => Ok(shm_init()),
     }
 }
 
@@ -86,12 +91,11 @@ pub fn create_render_backend(
     egl_init: Option<&EglInitFn>,
 ) -> Result<Box<dyn RenderBackend>, String> {
     let init_fn = egl_init.unwrap_or(&default_egl_init);
-    let backend = select_backend(renderer, display_ptr, init_fn, &|| {
+    select_backend(renderer, display_ptr, init_fn, &|| {
         Box::new(shm::SoftwareBackend::new(
             smithay_client_toolkit::shm::Shm::from(shm.wl_shm().clone()),
         ))
-    });
-    Ok(backend)
+    })
 }
 
 pub trait RenderBackend {
