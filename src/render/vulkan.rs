@@ -580,7 +580,7 @@ struct VulkanView {
     has_image: bool,
     command_pool: VkHandle,
     command_buffer: VkHandle,
-    image_available: VkHandle,
+    acquire_fence: VkHandle,
     render_finished: VkHandle,
     fence: VkHandle,
     image_desc: Box<FlutterVulkanImage>,
@@ -1059,24 +1059,15 @@ impl RenderBackend for VulkanBackend {
             p_next: std::ptr::null(),
             flags: 0,
         };
-        let mut image_available: VkHandle = 0;
         let mut render_finished: VkHandle = 0;
         if unsafe {
             (self.vk.create_semaphore)(
                 self.device,
                 &sem_info,
                 std::ptr::null(),
-                &mut image_available,
+                &mut render_finished,
             )
         } != VK_SUCCESS
-            || unsafe {
-                (self.vk.create_semaphore)(
-                    self.device,
-                    &sem_info,
-                    std::ptr::null(),
-                    &mut render_finished,
-                )
-            } != VK_SUCCESS
         {
             unsafe { (self.vk.destroy_command_pool)(self.device, command_pool, std::ptr::null()) };
             unsafe { (self.vk.destroy_surface)(self.instance, vk_surface, std::ptr::null()) };
@@ -1089,8 +1080,22 @@ impl RenderBackend for VulkanBackend {
             flags: VK_FENCE_CREATE_SIGNALED_BIT,
         };
         let mut fence: VkHandle = 0;
+        let mut acquire_fence: VkHandle = 0;
+        let unsignaled_fence_info = VkFenceCreateInfo {
+            s_type: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+            p_next: std::ptr::null(),
+            flags: 0,
+        };
         if unsafe { (self.vk.create_fence)(self.device, &fence_info, std::ptr::null(), &mut fence) }
             != VK_SUCCESS
+            || unsafe {
+                (self.vk.create_fence)(
+                    self.device,
+                    &unsignaled_fence_info,
+                    std::ptr::null(),
+                    &mut acquire_fence,
+                )
+            } != VK_SUCCESS
         {
             unsafe { (self.vk.destroy_command_pool)(self.device, command_pool, std::ptr::null()) };
             unsafe { (self.vk.destroy_surface)(self.instance, vk_surface, std::ptr::null()) };
@@ -1108,7 +1113,7 @@ impl RenderBackend for VulkanBackend {
             has_image: false,
             command_pool,
             command_buffer,
-            image_available,
+            acquire_fence,
             render_finished,
             fence,
             image_desc: Box::new(FlutterVulkanImage {
@@ -1168,7 +1173,7 @@ impl RenderBackend for VulkanBackend {
             unsafe {
                 (self.vk.device_wait_idle)(self.device);
                 (self.vk.destroy_fence)(self.device, view.fence, std::ptr::null());
-                (self.vk.destroy_semaphore)(self.device, view.image_available, std::ptr::null());
+                (self.vk.destroy_fence)(self.device, view.acquire_fence, std::ptr::null());
                 (self.vk.destroy_semaphore)(self.device, view.render_finished, std::ptr::null());
                 (self.vk.destroy_command_pool)(self.device, view.command_pool, std::ptr::null());
                 if view.swapchain != 0 {
@@ -1247,13 +1252,12 @@ impl RenderBackend for VulkanBackend {
                 return false;
             }
 
-            let wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
             let submit = VkSubmitInfo {
                 s_type: VK_STRUCTURE_TYPE_SUBMIT_INFO,
                 p_next: std::ptr::null(),
-                wait_semaphore_count: 1,
-                p_wait_semaphores: &view.image_available,
-                p_wait_dst_stage_mask: &wait_stage,
+                wait_semaphore_count: 0,
+                p_wait_semaphores: std::ptr::null(),
+                p_wait_dst_stage_mask: std::ptr::null(),
                 command_buffer_count: 1,
                 p_command_buffers: &view.command_buffer,
                 signal_semaphore_count: 1,
@@ -1334,13 +1338,16 @@ impl RenderBackend for VulkanBackend {
             if (vk.reset_fences)(self.device, 1, &view.fence) != VK_SUCCESS {
                 return false;
             }
+            if (vk.reset_fences)(self.device, 1, &view.acquire_fence) != VK_SUCCESS {
+                return false;
+            }
             let mut index: u32 = 0;
             let res = (vk.acquire_next_image)(
                 self.device,
                 view.swapchain,
                 VK_WAIT_TIMEOUT_NS,
-                view.image_available,
                 0,
+                view.acquire_fence,
                 &mut index,
             );
             if res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR {
@@ -1349,6 +1356,11 @@ impl RenderBackend for VulkanBackend {
                 return false;
             }
             if res != VK_SUCCESS {
+                return false;
+            }
+            if (vk.wait_for_fences)(self.device, 1, &view.acquire_fence, 1, VK_WAIT_TIMEOUT_NS)
+                != VK_SUCCESS
+            {
                 return false;
             }
             view.image_index = index;
