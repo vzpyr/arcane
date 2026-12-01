@@ -194,6 +194,10 @@ unsafe extern "C" fn engine_log_message_callback(
                 set_vm_service_url(url);
             }
             crate::logging::info("VM service URL", Some("engine"), Some(clean_msg));
+        } else if let Some(rest) = clean_msg.strip_prefix("[error] ") {
+            crate::logging::error(rest, Some(context), None);
+        } else if let Some(rest) = clean_msg.strip_prefix("[warn] ") {
+            crate::logging::warn(rest, Some(context), None);
         } else {
             crate::logging::debug(clean_msg, Some(context), None);
         }
