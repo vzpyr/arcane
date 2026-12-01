@@ -85,12 +85,14 @@ class FileChooserOptions {
               DBusString(filter.name),
               DBusArray(
                 DBusSignature('(us)'),
-                filter.rules.map(
-                  (rule) => DBusStruct([
-                    DBusUint32(rule.type),
-                    DBusArray.string(rule.patterns),
-                  ]),
-                ),
+                [
+                  for (final rule in filter.rules)
+                    for (final pattern in rule.patterns)
+                      DBusStruct([
+                        DBusUint32(rule.type),
+                        DBusString(pattern),
+                      ]),
+                ],
               ),
             ]),
           ),
