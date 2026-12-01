@@ -316,7 +316,8 @@ class FileChooserService {
   }
 
   String _requestPath(String token) {
-    final sender = _bus.session.uniqueName.replaceAll('.', '_');
+    final sender =
+        _bus.session.uniqueName.replaceFirst(':', '').replaceAll('.', '_');
     return '/org/freedesktop/portal/desktop/request/$sender/$token';
   }
 
