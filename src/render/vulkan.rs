@@ -60,6 +60,56 @@ const VK_KHR_SURFACE_EXTENSION_NAME: &str = "VK_KHR_surface";
 const VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME: &str = "VK_KHR_wayland_surface";
 const VK_KHR_SWAPCHAIN_EXTENSION_NAME: &str = "VK_KHR_swapchain";
 
+const ICD_DIRS: [&str; 3] = [
+    "/etc/vulkan/icd.d",
+    "/usr/local/share/vulkan/icd.d",
+    "/usr/share/vulkan/icd.d",
+];
+
+pub fn prune_software_drivers() {
+    if std::env::var_os("VK_LOADER_DRIVERS_DISABLE").is_some() {
+        return;
+    }
+    let mut disabled = Vec::new();
+    let mut hardware = false;
+    for dir in ICD_DIRS {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let Some(library) = manifest["ICD"]["library_path"].as_str() else {
+                continue;
+            };
+            let name = std::path::Path::new(library)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if name.contains("lvp") || name.contains("lavapipe") || name.contains("swiftshader") {
+                if let Some(file) = path.file_name() {
+                    disabled.push(file.to_string_lossy().to_string());
+                }
+            } else {
+                hardware = true;
+            }
+        }
+    }
+    if hardware && !disabled.is_empty() {
+        unsafe {
+            std::env::set_var("VK_LOADER_DRIVERS_DISABLE", disabled.join(","));
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct VkExtent2D {

@@ -17,6 +17,7 @@ pub mod ipc;
 pub mod keyboard_shortcuts_inhibit;
 pub mod logging;
 pub mod manifest;
+pub mod memory;
 pub mod output_management;
 pub mod output_power_management;
 pub mod outputs;
@@ -295,6 +296,7 @@ fn install_fatal_signal_handlers() {
 }
 
 fn main() {
+    crate::memory::tune_allocator();
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if args.len() <= 1 {
         let help = render_general_help();
@@ -560,6 +562,7 @@ fn run_command(command: Commands) -> Result<(), String> {
             let registry_state = RegistryState::new(&globals);
 
             let wayland_display_ptr = conn.backend().display_ptr() as *mut std::ffi::c_void;
+            crate::render::vulkan::prune_software_drivers();
             let render_backend =
                 create_render_backend(validated.renderer, wayland_display_ptr, &shm, None)?;
             let renderer_name = render_backend.name();
@@ -949,6 +952,7 @@ fn run_command(command: Commands) -> Result<(), String> {
             );
 
             crate::logging::debug("Entering event loop", Some("engine"), None);
+            let mut trim_at = std::time::Instant::now();
             while !state.exit {
                 if let Some(ref mut w) = watcher {
                     w.poll_events();
@@ -986,6 +990,11 @@ fn run_command(command: Commands) -> Result<(), String> {
                             }
                         });
                     }
+                }
+
+                if trim_at.elapsed() >= std::time::Duration::from_secs(120) {
+                    trim_at = std::time::Instant::now();
+                    crate::memory::trim_allocator();
                 }
 
                 state.check_vsync_deadline();
