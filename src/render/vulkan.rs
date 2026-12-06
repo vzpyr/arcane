@@ -22,8 +22,10 @@ const VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO: u32 = 1;
 const VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO: u32 = 2;
 const VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO: u32 = 3;
 const VK_STRUCTURE_TYPE_SUBMIT_INFO: u32 = 4;
+const VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO: u32 = 5;
 const VK_STRUCTURE_TYPE_FENCE_CREATE_INFO: u32 = 8;
 const VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO: u32 = 9;
+const VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO: u32 = 14;
 const VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO: u32 = 39;
 const VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO: u32 = 40;
 const VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: u32 = 42;
@@ -33,7 +35,13 @@ const VK_STRUCTURE_TYPE_PRESENT_INFO_KHR: u32 = 1000001001;
 const VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR: u32 = 1000006000;
 
 const VK_QUEUE_GRAPHICS_BIT: u32 = 0x0000_0001;
+const VK_IMAGE_USAGE_TRANSFER_SRC_BIT: u32 = 0x0000_0001;
+const VK_IMAGE_USAGE_TRANSFER_DST_BIT: u32 = 0x0000_0002;
 const VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT: u32 = 0x0000_0010;
+const VK_IMAGE_TYPE_2D: u32 = 1;
+const VK_SAMPLE_COUNT_1_BIT: u32 = 1;
+const VK_IMAGE_TILING_OPTIMAL: u32 = 0;
+const VK_IMAGE_LAYOUT_UNDEFINED: u32 = 0;
 const VK_SHARING_MODE_EXCLUSIVE: u32 = 0;
 const VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR: u32 = 0x0000_0001;
 const VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR: u32 = 0x0000_0002;
@@ -215,6 +223,66 @@ struct VkSurfaceCapabilitiesKHR {
 struct VkSurfaceFormatKHR {
     format: u32,
     color_space: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VkImageCreateInfo {
+    s_type: u32,
+    p_next: *const c_void,
+    flags: u32,
+    image_type: u32,
+    format: u32,
+    extent: VkExtent3D,
+    mip_levels: u32,
+    array_layers: u32,
+    samples: u32,
+    tiling: u32,
+    usage: u32,
+    sharing_mode: u32,
+    queue_family_index_count: u32,
+    p_queue_family_indices: *const u32,
+    initial_layout: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VkMemoryRequirements {
+    size: u64,
+    alignment: u64,
+    memory_type_bits: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VkMemoryAllocateInfo {
+    s_type: u32,
+    p_next: *const c_void,
+    allocation_size: u64,
+    memory_type_index: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VkMemoryType {
+    property_flags: u32,
+    heap_index: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VkMemoryHeap {
+    size: u64,
+    flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VkPhysicalDeviceMemoryProperties {
+    memory_type_count: u32,
+    memory_types: [VkMemoryType; 32],
+    memory_heap_count: u32,
+    memory_heaps: [VkMemoryHeap; 16],
 }
 
 #[repr(C)]
@@ -428,6 +496,25 @@ type FnDestroySwapchain = unsafe extern "C" fn(VkDispatchable, VkHandle, *const 
 type FnDestroySurface = unsafe extern "C" fn(VkDispatchable, VkHandle, *const c_void);
 type FnDestroyDevice = unsafe extern "C" fn(VkDispatchable, *const c_void);
 type FnDestroyInstance = unsafe extern "C" fn(VkDispatchable, *const c_void);
+type FnGetPhysicalDeviceMemoryProperties =
+    unsafe extern "C" fn(VkDispatchable, *mut VkPhysicalDeviceMemoryProperties);
+type FnCreateImage = unsafe extern "C" fn(
+    VkDispatchable,
+    *const VkImageCreateInfo,
+    *const c_void,
+    *mut VkHandle,
+) -> VkResult;
+type FnDestroyImage = unsafe extern "C" fn(VkDispatchable, VkHandle, *const c_void);
+type FnGetImageMemoryRequirements =
+    unsafe extern "C" fn(VkDispatchable, VkHandle, *mut VkMemoryRequirements);
+type FnAllocateMemory = unsafe extern "C" fn(
+    VkDispatchable,
+    *const VkMemoryAllocateInfo,
+    *const c_void,
+    *mut VkHandle,
+) -> VkResult;
+type FnFreeMemory = unsafe extern "C" fn(VkDispatchable, VkHandle, *const c_void);
+type FnBindImageMemory = unsafe extern "C" fn(VkDispatchable, VkHandle, VkHandle, u64) -> VkResult;
 
 struct Vk {
     create_device: FnCreateDevice,
@@ -459,6 +546,13 @@ struct Vk {
     destroy_surface: FnDestroySurface,
     destroy_device: FnDestroyDevice,
     destroy_instance: FnDestroyInstance,
+    get_physical_device_memory_properties: FnGetPhysicalDeviceMemoryProperties,
+    create_image: FnCreateImage,
+    destroy_image: FnDestroyImage,
+    get_image_memory_requirements: FnGetImageMemoryRequirements,
+    allocate_memory: FnAllocateMemory,
+    free_memory: FnFreeMemory,
+    bind_image_memory: FnBindImageMemory,
 }
 
 static GET_INSTANCE_PROC_ADDR: OnceLock<FnGetInstanceProcAddr> = OnceLock::new();
@@ -586,6 +680,24 @@ impl Vk {
                 .ok_or_else(|| "vkDestroyDevice not resolvable".to_string())?,
             destroy_instance: unsafe { resolve(proc, instance, "vkDestroyInstance") }
                 .ok_or_else(|| "vkDestroyInstance not resolvable".to_string())?,
+            get_physical_device_memory_properties: unsafe {
+                resolve(proc, instance, "vkGetPhysicalDeviceMemoryProperties")
+            }
+            .ok_or_else(|| "vkGetPhysicalDeviceMemoryProperties not resolvable".to_string())?,
+            create_image: unsafe { resolve(proc, instance, "vkCreateImage") }
+                .ok_or_else(|| "vkCreateImage not resolvable".to_string())?,
+            destroy_image: unsafe { resolve(proc, instance, "vkDestroyImage") }
+                .ok_or_else(|| "vkDestroyImage not resolvable".to_string())?,
+            get_image_memory_requirements: unsafe {
+                resolve(proc, instance, "vkGetImageMemoryRequirements")
+            }
+            .ok_or_else(|| "vkGetImageMemoryRequirements not resolvable".to_string())?,
+            allocate_memory: unsafe { resolve(proc, instance, "vkAllocateMemory") }
+                .ok_or_else(|| "vkAllocateMemory not resolvable".to_string())?,
+            free_memory: unsafe { resolve(proc, instance, "vkFreeMemory") }
+                .ok_or_else(|| "vkFreeMemory not resolvable".to_string())?,
+            bind_image_memory: unsafe { resolve(proc, instance, "vkBindImageMemory") }
+                .ok_or_else(|| "vkBindImageMemory not resolvable".to_string())?,
         })
     }
 }
@@ -636,6 +748,14 @@ struct VulkanView {
     image_desc: Box<FlutterVulkanImage>,
 }
 
+struct DummyVulkanTarget {
+    image: VkHandle,
+    memory: VkHandle,
+    width: u32,
+    height: u32,
+    image_desc: Box<FlutterVulkanImage>,
+}
+
 pub struct VulkanBackend {
     _loader: VkLoader,
     vk: Vk,
@@ -651,6 +771,7 @@ pub struct VulkanBackend {
     device_extensions: Vec<CString>,
     device_extension_ptrs: Vec<*const c_char>,
     views: HashMap<i64, VulkanView>,
+    dummy_target: Option<DummyVulkanTarget>,
 }
 
 fn zeroed<T: Copy>() -> T {
@@ -823,6 +944,7 @@ impl VulkanBackend {
             device_extensions,
             device_extension_ptrs,
             views: HashMap::new(),
+            dummy_target: None,
         })
     }
 
@@ -845,6 +967,109 @@ impl VulkanBackend {
             get_next_image_callback: Some(vulkan_get_next_image),
             present_image_callback: Some(vulkan_present_image),
         }
+    }
+
+    fn ensure_dummy_target(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Option<*const FlutterVulkanImage> {
+        if let Some(ref existing) = self.dummy_target
+            && existing.width == width
+            && existing.height == height
+        {
+            return Some(&*existing.image_desc);
+        }
+
+        if let Some(old) = self.dummy_target.take() {
+            unsafe {
+                let _ = (self.vk.device_wait_idle)(self.device);
+                (self.vk.destroy_image)(self.device, old.image, std::ptr::null());
+                (self.vk.free_memory)(self.device, old.memory, std::ptr::null());
+            }
+        }
+
+        let image_info = VkImageCreateInfo {
+            s_type: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            p_next: std::ptr::null(),
+            flags: 0,
+            image_type: VK_IMAGE_TYPE_2D,
+            format: VK_FORMAT_B8G8R8A8_UNORM,
+            extent: VkExtent3D {
+                width,
+                height,
+                depth: 1,
+            },
+            mip_levels: 1,
+            array_layers: 1,
+            samples: VK_SAMPLE_COUNT_1_BIT,
+            tiling: VK_IMAGE_TILING_OPTIMAL,
+            usage: VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            sharing_mode: VK_SHARING_MODE_EXCLUSIVE,
+            queue_family_index_count: 0,
+            p_queue_family_indices: std::ptr::null(),
+            initial_layout: VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+
+        let mut image: VkHandle = 0;
+        if unsafe { (self.vk.create_image)(self.device, &image_info, std::ptr::null(), &mut image) }
+            != VK_SUCCESS
+        {
+            return None;
+        }
+
+        let mut reqs = zeroed::<VkMemoryRequirements>();
+        unsafe { (self.vk.get_image_memory_requirements)(self.device, image, &mut reqs) };
+
+        let mut props = zeroed::<VkPhysicalDeviceMemoryProperties>();
+        unsafe {
+            (self.vk.get_physical_device_memory_properties)(self.physical_device, &mut props)
+        };
+
+        let memory_type_index = (0..props.memory_type_count)
+            .find(|&i| (reqs.memory_type_bits & (1u32 << i)) != 0)
+            .unwrap_or(0);
+
+        let alloc_info = VkMemoryAllocateInfo {
+            s_type: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            p_next: std::ptr::null(),
+            allocation_size: reqs.size,
+            memory_type_index,
+        };
+
+        let mut memory: VkHandle = 0;
+        if unsafe {
+            (self.vk.allocate_memory)(self.device, &alloc_info, std::ptr::null(), &mut memory)
+        } != VK_SUCCESS
+        {
+            unsafe { (self.vk.destroy_image)(self.device, image, std::ptr::null()) };
+            return None;
+        }
+
+        if unsafe { (self.vk.bind_image_memory)(self.device, image, memory, 0) } != VK_SUCCESS {
+            unsafe {
+                (self.vk.destroy_image)(self.device, image, std::ptr::null());
+                (self.vk.free_memory)(self.device, memory, std::ptr::null());
+            }
+            return None;
+        }
+
+        let image_desc = Box::new(FlutterVulkanImage {
+            struct_size: std::mem::size_of::<FlutterVulkanImage>(),
+            image,
+            format: VK_FORMAT_B8G8R8A8_UNORM,
+        });
+        let ptr: *const FlutterVulkanImage = &*image_desc;
+        self.dummy_target = Some(DummyVulkanTarget {
+            image,
+            memory,
+            width,
+            height,
+            image_desc,
+        });
+        Some(ptr)
     }
 
     fn build_swapchain(
@@ -901,11 +1126,18 @@ impl VulkanBackend {
         }
 
         let extent = if caps.current_extent.width != u32::MAX {
-            caps.current_extent
+            VkExtent2D {
+                width: caps.current_extent.width.max(1),
+                height: caps.current_extent.height.max(1),
+            }
         } else {
             VkExtent2D {
-                width: width.clamp(caps.min_image_extent.width, caps.max_image_extent.width),
-                height: height.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
+                width: width
+                    .clamp(caps.min_image_extent.width, caps.max_image_extent.width)
+                    .max(1),
+                height: height
+                    .clamp(caps.min_image_extent.height, caps.max_image_extent.height)
+                    .max(1),
             }
         };
 
@@ -1021,6 +1253,22 @@ impl VulkanBackend {
 
         Ok(())
     }
+}
+
+fn populate_vulkan_backing_store(
+    backing_store_out: &mut FlutterBackingStore,
+    image: *const FlutterVulkanImage,
+) {
+    backing_store_out.struct_size = std::mem::size_of::<FlutterBackingStore>();
+    backing_store_out.user_data = std::ptr::null_mut();
+    backing_store_out.type_ = FlutterBackingStoreType_kFlutterBackingStoreTypeVulkan;
+    backing_store_out.did_update = true;
+    backing_store_out.__bindgen_anon_1.vulkan = FlutterVulkanBackingStore {
+        struct_size: std::mem::size_of::<FlutterVulkanBackingStore>(),
+        image,
+        user_data: std::ptr::null_mut(),
+        destruction_callback: None,
+    };
 }
 
 impl RenderBackend for VulkanBackend {
@@ -1313,6 +1561,9 @@ impl RenderBackend for VulkanBackend {
                 signal_semaphore_count: 1,
                 p_signal_semaphores: &view.render_finished,
             };
+            if (vk.reset_fences)(self.device, 1, &view.fence) != VK_SUCCESS {
+                return false;
+            }
             if (vk.queue_submit)(self.queue, 1, &submit, view.fence) != VK_SUCCESS {
                 return false;
             }
@@ -1330,6 +1581,7 @@ impl RenderBackend for VulkanBackend {
             let res = (vk.queue_present)(self.queue, &present_info);
             if res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR {
                 let (w, h) = (view.width, view.height);
+                let _ = (vk.device_wait_idle)(self.device);
                 let _ = Self::build_swapchain(vk, self.physical_device, self.device, view, w, h);
             } else if res != VK_SUCCESS {
                 crate::logging::error(
@@ -1372,45 +1624,57 @@ impl RenderBackend for VulkanBackend {
         }
 
         let Some(view) = self.views.get_mut(&view_id) else {
-            return false;
+            let Some(dummy_image) = self.ensure_dummy_target(req_w, req_h) else {
+                return false;
+            };
+            populate_vulkan_backing_store(backing_store_out, dummy_image);
+            return true;
         };
         if view.swapchain == 0 || view.images.is_empty() {
             return false;
         }
 
         let vk = &self.vk;
+        let physical_device = self.physical_device;
+        let device = self.device;
         unsafe {
-            if (vk.wait_for_fences)(self.device, 1, &view.fence, 1, VK_WAIT_TIMEOUT_NS)
-                != VK_SUCCESS
-            {
+            if (vk.wait_for_fences)(device, 1, &view.fence, 1, VK_WAIT_TIMEOUT_NS) != VK_SUCCESS {
                 return false;
             }
-            if (vk.reset_fences)(self.device, 1, &view.fence) != VK_SUCCESS {
-                return false;
-            }
-            if (vk.reset_fences)(self.device, 1, &view.acquire_fence) != VK_SUCCESS {
-                return false;
-            }
+            let mut acquired = false;
             let mut index: u32 = 0;
-            let res = (vk.acquire_next_image)(
-                self.device,
-                view.swapchain,
-                VK_WAIT_TIMEOUT_NS,
-                0,
-                view.acquire_fence,
-                &mut index,
-            );
-            if res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR {
-                let (w, h) = (view.width, view.height);
-                let _ = Self::build_swapchain(vk, self.physical_device, self.device, view, w, h);
-                return false;
+            for attempt in 0..2 {
+                if (vk.reset_fences)(device, 1, &view.acquire_fence) != VK_SUCCESS {
+                    return false;
+                }
+                let res = (vk.acquire_next_image)(
+                    device,
+                    view.swapchain,
+                    VK_WAIT_TIMEOUT_NS,
+                    0,
+                    view.acquire_fence,
+                    &mut index,
+                );
+                if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) && attempt == 0 {
+                    let (w, h) = (view.width, view.height);
+                    let _ = (vk.device_wait_idle)(device);
+                    if Self::build_swapchain(vk, physical_device, device, view, w, h).is_err() {
+                        return false;
+                    }
+                    continue;
+                }
+                if res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR {
+                    return false;
+                }
+                if (vk.wait_for_fences)(device, 1, &view.acquire_fence, 1, VK_WAIT_TIMEOUT_NS)
+                    != VK_SUCCESS
+                {
+                    return false;
+                }
+                acquired = true;
+                break;
             }
-            if res != VK_SUCCESS {
-                return false;
-            }
-            if (vk.wait_for_fences)(self.device, 1, &view.acquire_fence, 1, VK_WAIT_TIMEOUT_NS)
-                != VK_SUCCESS
-            {
+            if !acquired {
                 return false;
             }
             view.image_index = index;
@@ -1419,17 +1683,7 @@ impl RenderBackend for VulkanBackend {
             view.image_desc.format = view.format;
         }
 
-        backing_store_out.struct_size = std::mem::size_of::<FlutterBackingStore>();
-        backing_store_out.user_data = std::ptr::null_mut();
-        backing_store_out.type_ = FlutterBackingStoreType_kFlutterBackingStoreTypeVulkan;
-        backing_store_out.did_update = true;
-        backing_store_out.__bindgen_anon_1.vulkan = FlutterVulkanBackingStore {
-            struct_size: std::mem::size_of::<FlutterVulkanBackingStore>(),
-            image: &*view.image_desc,
-            user_data: std::ptr::null_mut(),
-            destruction_callback: None,
-        };
-
+        populate_vulkan_backing_store(backing_store_out, &*view.image_desc);
         true
     }
 
@@ -1446,6 +1700,12 @@ impl Drop for VulkanBackend {
         let view_ids: Vec<i64> = self.views.keys().copied().collect();
         for view_id in view_ids {
             self.destroy_surface(view_id);
+        }
+        if let Some(dummy) = self.dummy_target.take() {
+            unsafe {
+                (self.vk.destroy_image)(self.device, dummy.image, std::ptr::null());
+                (self.vk.free_memory)(self.device, dummy.memory, std::ptr::null());
+            }
         }
         unsafe {
             (self.vk.destroy_device)(self.device, std::ptr::null());
