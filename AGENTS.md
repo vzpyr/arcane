@@ -103,6 +103,7 @@ arcane/
     │           ├── system/              # /proc, /sys, df system stats
     │           ├── tray/                # StatusNotifierWatcher, StatusNotifierItem, DBusMenu
     │           └── upower/              # org.freedesktop.UPower
+    ├── arcane_airpods/       # Apple AirPods AAP L2CAP over FFI + BLE Continuity service
     ├── arcane_apps/          # .desktop entries, icon themes, launching, URL opening
     ├── arcane_extra/         # Optional experimental D-Bus services
     ├── arcane_hyprland/      # Pure-Dart Hyprland IPC client, typed events, reactive state
@@ -280,7 +281,7 @@ Before declaring a protocol complete:
   2. **Primitive Gate**: Exposes raw PipeWire primitives (graph objects, `spa_pod` params, raw `properties` maps, raw `Float32List` PCM and peak floats). Rejects FFT, visualizer math, Cava smoothing, equalizers, and routing policy.
   3. **Single-Library Gate**: Uses `libpipewire-0.3` via Dart FFI only. Rejects `libwireplumber`, `libcava`, ALSA, JACK, and PulseAudio.
 - **Audio file playback**: Notification chimes and other audio file playback are app-level Flutter functionality (`pub.dev`), not an `arcane` service.
-- **Sibling packages**: native FFI, Flutter-dependent, HTTP, non-daemon libraries, and optional compositor IPC clients live in their own sibling packages (`arcane_pam`, `arcane_pipewire`, `arcane_wallpaper`, `arcane_weather`, `arcane_apps`, `arcane_hyprland`).
+- **Sibling packages**: native FFI, Flutter-dependent, HTTP, non-daemon libraries, and optional compositor IPC clients live in their own sibling packages (`arcane_airpods`, `arcane_pam`, `arcane_pipewire`, `arcane_wallpaper`, `arcane_weather`, `arcane_apps`, `arcane_hyprland`).
 - **Compositor IPC boundary**: `packages/arcane_hyprland` is an optional pure-Dart Hyprland unix-socket client for queries, typed events, reactive state, and escape-hatch commands. `hyprctl` subprocesses and polling timers are forbidden. Compositor-specific Wayland protocols remain out of scope for the Rust host; generic Wayland protocols belong in Arcane core.
 - **Out of scope**: everything outside this scope (control-center daemons, software centers, hardware niche daemons, portal backends) is strictly out of scope for this repository. Users can use `ArcaneBus` directly or `arcane_extra`.
 - **Consumer requirement**: never add a new service module without a named shell widget consumer.

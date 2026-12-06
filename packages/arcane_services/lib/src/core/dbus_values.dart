@@ -168,6 +168,36 @@ List<String> nativeStringList(Object? value) =>
 List<int> nativeIntList(Object? value) =>
     value is List ? value.map(nativeInt).whereType<int>().toList() : const [];
 
+Uint8List nativeByteList(Object? value) {
+  if (value is Uint8List) return value;
+  if (value is! List) return Uint8List(0);
+  return Uint8List.fromList(
+    value.map(nativeInt).whereType<int>().toList(growable: false),
+  );
+}
+
+Map<int, Uint8List> nativeIntBytesMap(Object? value) {
+  if (value is! Map || value.isEmpty) return const {};
+  final result = <int, Uint8List>{};
+  for (final entry in value.entries) {
+    final key = nativeInt(entry.key);
+    if (key == null) continue;
+    result[key] = nativeByteList(entry.value);
+  }
+  return Map.unmodifiable(result);
+}
+
+Map<String, Uint8List> nativeStringBytesMap(Object? value) {
+  if (value is! Map || value.isEmpty) return const {};
+  final result = <String, Uint8List>{};
+  for (final entry in value.entries) {
+    final key = nativeString(entry.key);
+    if (key == null) continue;
+    result[key] = nativeByteList(entry.value);
+  }
+  return Map.unmodifiable(result);
+}
+
 Map<String, Object?> nativeStringMap(Object? value) {
   if (value is! Map) return const {};
   return value.map((key, child) => MapEntry(key.toString(), child));

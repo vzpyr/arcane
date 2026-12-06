@@ -1,0 +1,12 @@
+name: arcane_airpods
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: '>=3.1.0 <4.0.0'
+
+dependencies:
+  arcane_services:
+    path: ../arcane_services
+  dbus: ^0.8.1
+  ffi: ^2.1.0

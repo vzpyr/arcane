@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../core/dbus_values.dart';
 
 class BluetoothAdapterInfo {
@@ -95,6 +97,10 @@ class BluetoothDeviceInfo {
   final bool servicesResolved;
   final bool wakeAllowed;
   final int? batteryPercentage;
+  final Map<int, Uint8List> manufacturerData;
+  final Map<String, Uint8List> serviceData;
+  final Map<int, Uint8List> advertisingData;
+  final List<int> advertisingFlags;
 
   const BluetoothDeviceInfo({
     required this.path,
@@ -118,6 +124,10 @@ class BluetoothDeviceInfo {
     this.servicesResolved = false,
     this.wakeAllowed = false,
     this.batteryPercentage,
+    this.manufacturerData = const {},
+    this.serviceData = const {},
+    this.advertisingData = const {},
+    this.advertisingFlags = const [],
   });
 
   factory BluetoothDeviceInfo.fromNative(
@@ -147,6 +157,12 @@ class BluetoothDeviceInfo {
       servicesResolved: nativeBool(values['ServicesResolved']) ?? false,
       wakeAllowed: nativeBool(values['WakeAllowed']) ?? false,
       batteryPercentage: batteryPercentage,
+      manufacturerData: nativeIntBytesMap(values['ManufacturerData']),
+      serviceData: nativeStringBytesMap(values['ServiceData']),
+      advertisingData: nativeIntBytesMap(values['AdvertisingData']),
+      advertisingFlags: List.unmodifiable(
+        nativeByteList(values['AdvertisingFlags']),
+      ),
     );
   }
 
@@ -177,6 +193,10 @@ class BluetoothDeviceInfo {
       wakeAllowed: wakeAllowed,
       batteryPercentage:
           clearBattery ? null : batteryPercentage ?? this.batteryPercentage,
+      manufacturerData: manufacturerData,
+      serviceData: serviceData,
+      advertisingData: advertisingData,
+      advertisingFlags: advertisingFlags,
     );
   }
 
