@@ -13,7 +13,8 @@ class AirpodsService {
     BluetoothService? bluetoothService,
     this.bleStaleTimeout = const Duration(seconds: 20),
     this.l2capConnectRetryDelay = const Duration(milliseconds: 1200),
-    this.maxConnectAttempts = 5,
+    this.maxL2capRetryDelay = const Duration(seconds: 15),
+    this.errorReportAttempts = 3,
   })  : _bluetooth = bluetoothService ?? BluetoothService(),
         _ownsBluetooth = bluetoothService == null;
 
@@ -21,7 +22,8 @@ class AirpodsService {
   final bool _ownsBluetooth;
   final Duration bleStaleTimeout;
   final Duration l2capConnectRetryDelay;
-  final int maxConnectAttempts;
+  final Duration maxL2capRetryDelay;
+  final int errorReportAttempts;
 
   final StreamController<AirpodsSnapshot> _stateController =
       StreamController<AirpodsSnapshot>.broadcast();
@@ -46,6 +48,7 @@ class AirpodsService {
       {};
 
   L2capClient? _l2capClient;
+  Future<void>? _closeFuture;
   StreamSubscription<Uint8List>? _l2capPacketSub;
   StreamSubscription<String>? _l2capErrorSub;
   StreamSubscription<void>? _l2capClosedSub;
@@ -55,6 +58,8 @@ class AirpodsService {
 
   String? _activeDevicePath;
   String? _activeMac;
+  String? _connectingMac;
+  int _connectGeneration = 0;
   int _connectAttempt = 0;
   bool _started = false;
   bool _disposed = false;
@@ -489,8 +494,11 @@ class AirpodsService {
 
       if (deviceChanged ||
           (_l2capClient == null &&
+              _connectingMac != mac &&
               _retryTimer == null &&
               !_state.isAapConnected)) {
+        _retryTimer?.cancel();
+        _retryTimer = null;
         _connectAttempt = 0;
         unawaited(_connectAap(mac));
       }
@@ -674,8 +682,17 @@ class AirpodsService {
 
   Future<void> _connectAap(String mac) async {
     if (_disposed) return;
+    final generation = ++_connectGeneration;
+    _connectingMac = mac;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     await _closeL2capClient();
-    if (_disposed || _activeMac != mac) return;
+    if (_disposed || _activeMac != mac || generation != _connectGeneration) {
+      if (_connectingMac == mac && generation == _connectGeneration) {
+        _connectingMac = null;
+      }
+      return;
+    }
 
     _handshakeAcked = false;
     _featuresAcked = false;
@@ -698,6 +715,7 @@ class AirpodsService {
       if (_disposed) return;
       _featureFallbackTimer?.cancel();
       _featureFallbackTimer = null;
+      if (!connected) return;
       if (_l2capClient == client) {
         _l2capClient = null;
         if (_state.isAapConnected) {
@@ -710,34 +728,60 @@ class AirpodsService {
     });
 
     final ok = await client.connect();
-    if (!ok || _disposed || _activeMac != mac || _l2capClient != client) {
+    if (!ok ||
+        _disposed ||
+        _activeMac != mac ||
+        generation != _connectGeneration ||
+        _l2capClient != client) {
       if (_l2capClient == client) {
         await _closeL2capClient();
-        if (_activeMac == mac && _state.isBluetoothConnected) {
-          if (_connectAttempt >= maxConnectAttempts &&
-              pendingConnectError != null &&
-              !_errorController.isClosed) {
-            _errorController.add(pendingConnectError!);
-          }
-          _scheduleRetry(mac);
+      } else {
+        await client.dispose();
+      }
+      if (_connectingMac == mac && generation == _connectGeneration) {
+        _connectingMac = null;
+      }
+      if (!_disposed &&
+          _activeMac == mac &&
+          generation == _connectGeneration &&
+          _state.isBluetoothConnected) {
+        if (_connectAttempt + 1 >= errorReportAttempts &&
+            pendingConnectError != null &&
+            !_errorController.isClosed) {
+          _errorController.add(pendingConnectError!);
         }
+        _scheduleRetry(mac);
       }
       return;
     }
 
     connected = true;
+    _connectingMac = null;
     _connectAttempt = 0;
     _updateState(_state.copyWith(isAapConnected: true));
     client.sendPacket(AirpodsProtocol.handshakePacket());
   }
 
+  Duration _retryDelayForAttempt(int attempt) {
+    final shift = (attempt - 1).clamp(0, 6);
+    final scaledMs = l2capConnectRetryDelay.inMilliseconds * (1 << shift);
+    final cappedMs = scaledMs > maxL2capRetryDelay.inMilliseconds
+        ? maxL2capRetryDelay.inMilliseconds
+        : scaledMs;
+    return Duration(milliseconds: cappedMs);
+  }
+
   void _scheduleRetry(String mac) {
-    if (_disposed || _connectAttempt >= maxConnectAttempts) return;
+    if (_disposed || _activeMac != mac || !_state.isBluetoothConnected) return;
     _connectAttempt++;
     _retryTimer?.cancel();
-    _retryTimer = Timer(l2capConnectRetryDelay, () {
+    _retryTimer = Timer(_retryDelayForAttempt(_connectAttempt), () {
       _retryTimer = null;
-      if (_disposed || _activeMac != mac || !_state.isBluetoothConnected) {
+      if (_disposed ||
+          _activeMac != mac ||
+          !_state.isBluetoothConnected ||
+          _connectingMac == mac ||
+          _l2capClient != null) {
         return;
       }
       unawaited(_connectAap(mac));
@@ -745,22 +789,47 @@ class AirpodsService {
   }
 
   Future<void> _closeL2capClient() async {
-    _featureFallbackTimer?.cancel();
-    _featureFallbackTimer = null;
-    await _l2capPacketSub?.cancel();
-    _l2capPacketSub = null;
-    await _l2capErrorSub?.cancel();
-    _l2capErrorSub = null;
-    await _l2capClosedSub?.cancel();
-    _l2capClosedSub = null;
+    final pendingClose = _closeFuture;
+    if (pendingClose != null) {
+      await pendingClose;
+    }
     final client = _l2capClient;
-    _l2capClient = null;
-    if (client != null) {
-      await client.dispose();
+    if (client == null &&
+        _l2capPacketSub == null &&
+        _l2capErrorSub == null &&
+        _l2capClosedSub == null &&
+        _featureFallbackTimer == null) {
+      return;
+    }
+    Future<void> runClose() async {
+      _featureFallbackTimer?.cancel();
+      _featureFallbackTimer = null;
+      await _l2capPacketSub?.cancel();
+      _l2capPacketSub = null;
+      await _l2capErrorSub?.cancel();
+      _l2capErrorSub = null;
+      await _l2capClosedSub?.cancel();
+      _l2capClosedSub = null;
+      _l2capClient = null;
+      if (client != null) {
+        await client.dispose();
+      }
+    }
+
+    final closeFuture = runClose();
+    _closeFuture = closeFuture;
+    try {
+      await closeFuture;
+    } finally {
+      if (_closeFuture == closeFuture) {
+        _closeFuture = null;
+      }
     }
   }
 
   Future<void> _disconnectAap() async {
+    _connectGeneration++;
+    _connectingMac = null;
     _retryTimer?.cancel();
     _retryTimer = null;
     _activeDevicePath = null;
@@ -1141,6 +1210,8 @@ class AirpodsService {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _connectGeneration++;
+    _connectingMac = null;
     _retryTimer?.cancel();
     _retryTimer = null;
     _bleExpiryTimer?.cancel();

@@ -171,6 +171,12 @@ class _L2capWorker {
               sendPort.send(['error', 'L2CAP connect error (errno $sockErr)']);
               return -1;
             }
+            if ((pollPtr[0].revents & (pollErr | pollHup)) != 0 &&
+                (pollPtr[0].revents & pollOut) == 0) {
+              L2capBindings.close(fd);
+              sendPort.send(['error', 'L2CAP connect closed']);
+              return -1;
+            }
             break;
           }
         }
@@ -285,6 +291,9 @@ class _L2capWorker {
         final cmdByte = L2capBindings.recv(wakeupFd, header, 1, msgNoSignal);
         if (cmdByte <= 0) {
           final err = L2capBindings.errno;
+          if (cmdByte < 0 && err == eIntr) {
+            continue;
+          }
           if (cmdByte < 0 && (err == eAgain || err == eWouldBlock)) {
             return;
           }
