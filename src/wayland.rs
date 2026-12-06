@@ -265,6 +265,7 @@ pub struct WaylandState {
     pub keyboard: Option<wl_keyboard::WlKeyboard>,
     pub last_pointer_button_serial: Option<u32>,
     pub last_keyboard_serial: Option<u32>,
+    pub shutdown_acknowledged: bool,
     pub exit: bool,
 }
 
@@ -402,6 +403,7 @@ impl WaylandState {
             keyboard: None,
             last_pointer_button_serial: None,
             last_keyboard_serial: None,
+            shutdown_acknowledged: false,
             exit: false,
         }
     }
@@ -919,6 +921,10 @@ impl WaylandState {
             "popupGrab" => self.handle_popup_grab(call.args, response_handle),
             "popupReposition" => self.handle_popup_reposition(call.args, response_handle),
             "destroySurface" => self.handle_destroy_surface(call.args, response_handle),
+            "shutdownAcknowledged" => {
+                self.shutdown_acknowledged = true;
+                self.respond_ok(response_handle);
+            }
             "setInputRegions" => self.handle_set_input_regions(call.args, response_handle),
             "setBlurRegions" => self.handle_set_blur_regions(call.args, response_handle),
             "backgroundEffectGet" => self.handle_background_effect_get(call.args, response_handle),

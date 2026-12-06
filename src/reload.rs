@@ -15,6 +15,10 @@ use crate::wayland::WaylandState;
 static RELOAD_SLOT: AtomicBool = AtomicBool::new(false);
 
 pub enum ReloadMessage {
+    JitHotReloaded {
+        outcome: ReloadOutcome,
+        client_stream: Option<UnixStream>,
+    },
     JitReady {
         project_dir: PathBuf,
         assets_dir: PathBuf,
@@ -28,6 +32,79 @@ pub enum ReloadMessage {
         error: String,
         client_stream: Option<UnixStream>,
     },
+}
+
+pub enum JitCompileAndReload {
+    HotReloaded(ReloadOutcome),
+    RestartRequired(PathBuf),
+}
+
+pub fn compile_and_reload_jit(
+    project_dir: &Path,
+    flutter_bin: &Path,
+) -> Result<JitCompileAndReload, String> {
+    let assets_dir = compile_jit_bundle(project_dir, flutter_bin)?;
+    if let Some(vm_url) = get_vm_service_url() {
+        match execute_jit_reload(&assets_dir, &vm_url) {
+            Ok(outcome) => {
+                match outcome {
+                    ReloadOutcome::HotReload => {
+                        crate::logging::info("Hot reload completed", Some("reload"), None);
+                    }
+                    ReloadOutcome::EngineRestart => {
+                        crate::logging::info("Engine restart completed", Some("reload"), None);
+                    }
+                }
+                return Ok(JitCompileAndReload::HotReloaded(outcome));
+            }
+            Err(e) => {
+                crate::logging::warn(
+                    "VM service reload failed, falling back to in-place engine restart",
+                    Some("reload"),
+                    Some(&e),
+                );
+            }
+        }
+    } else {
+        crate::logging::warn(
+            "VM service URL not available, falling back to in-place engine restart",
+            Some("reload"),
+            None,
+        );
+    }
+    Ok(JitCompileAndReload::RestartRequired(assets_dir))
+}
+
+pub fn spawn_jit_reload_worker(
+    project_dir: PathBuf,
+    flutter_bin: PathBuf,
+    tx: calloop::channel::Sender<ReloadMessage>,
+    client_stream: Option<UnixStream>,
+) {
+    std::thread::spawn(move || {
+        let reload_res = compile_and_reload_jit(&project_dir, &flutter_bin);
+        match reload_res {
+            Ok(JitCompileAndReload::HotReloaded(outcome)) => {
+                let _ = tx.send(ReloadMessage::JitHotReloaded {
+                    outcome,
+                    client_stream,
+                });
+            }
+            Ok(JitCompileAndReload::RestartRequired(assets_dir)) => {
+                let _ = tx.send(ReloadMessage::JitReady {
+                    project_dir,
+                    assets_dir,
+                    client_stream,
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(ReloadMessage::Failed {
+                    error: e,
+                    client_stream,
+                });
+            }
+        }
+    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,6 +302,23 @@ pub fn recreate_engine(
     vsync_callback: VsyncCallback,
     state_ptr: *mut c_void,
 ) -> Result<(), String> {
+    state.shutdown_acknowledged = false;
+    if let Some(engine) = &state.engine {
+        let encoded = crate::bridge::StandardMethodCodec::encode_method_call(
+            "shutdown",
+            &crate::bridge::Value::Null,
+        );
+        engine.send_platform_message("arcane", &encoded);
+    }
+    if let Some(engine_handle) = state.engine.as_ref().map(|e| e.handle) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !state.shutdown_acknowledged && std::time::Instant::now() < deadline {
+            let _ = state.task_runner.run_ready_tasks(engine_handle);
+            state.flush_vsync();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    state.flush_vsync();
     if let Some(engine) = state.engine.take() {
         drop(engine);
     }
@@ -278,36 +372,6 @@ pub fn apply_jit_reload(
 ) -> Result<ReloadOutcome, String> {
     if state.active_lock.is_some() {
         return Err("Cannot reload while the session is locked".to_string());
-    }
-
-    let vm_url = get_vm_service_url();
-    if let Some(url) = vm_url {
-        match execute_jit_reload(assets_dir, &url) {
-            Ok(outcome) => {
-                match outcome {
-                    ReloadOutcome::HotReload => {
-                        crate::logging::info("Hot reload completed", Some("reload"), None);
-                    }
-                    ReloadOutcome::EngineRestart => {
-                        crate::logging::info("Engine restart completed", Some("reload"), None);
-                    }
-                }
-                return Ok(outcome);
-            }
-            Err(e) => {
-                crate::logging::warn(
-                    "VM service reload failed, falling back to in-place engine restart",
-                    Some("reload"),
-                    Some(&e),
-                );
-            }
-        }
-    } else {
-        crate::logging::warn(
-            "VM service URL not available, falling back to in-place engine restart",
-            Some("reload"),
-            None,
-        );
     }
 
     let mut updated_config = engine_config.clone();

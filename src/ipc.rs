@@ -464,7 +464,7 @@ pub fn client_send(display: &str, message: &str, payload: Option<&str>) -> Resul
 
 pub fn client_reload(display: &str) -> Result<(), String> {
     crate::logging::info("Reload requested", Some("instance"), None);
-    let resp = send_ipc_request(display, "reload", Duration::from_secs(30))?;
+    let resp = send_ipc_request(display, "reload", Duration::from_secs(60))?;
     if resp.ok {
         crate::logging::info("Reload finished", Some("instance"), None);
         Ok(())
