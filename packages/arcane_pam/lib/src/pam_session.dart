@@ -27,8 +27,12 @@ class PamSession {
     required String password,
     String serviceName = 'login',
     List<String>? responses,
+    Map<PamItemType, String> items = const {},
   }) async {
     final receivePort = ReceivePort();
+    final encodedItems = {
+      for (final entry in items.entries) entry.key.name: entry.value,
+    };
     final isolate = await Isolate.spawn(
       _pamSessionMain,
       [
@@ -37,6 +41,7 @@ class PamSession {
         username,
         password,
         responses ?? const <String>[],
+        encodedItems,
       ],
     );
     isolate.addErrorListener(receivePort.sendPort);
@@ -57,6 +62,14 @@ class PamSession {
           openCompleter.completeError(
             const PamException(-1, 'PAM isolate exited'),
           );
+        } else if (!closeCompleter.isCompleted) {
+          closeCompleter.complete(
+            const PamResult(
+              status: PamStatus.unknown,
+              code: -1,
+              message: 'PAM isolate exited',
+            ),
+          );
         }
         return;
       }
@@ -69,14 +82,14 @@ class PamSession {
             receivePort,
             subscription,
             closeCompleter,
-            _resultFromMap(message['result'] as Map),
+            pamResultFromMap(message['result'] as Map),
           );
           if (!openCompleter.isCompleted) {
             openCompleter.complete(session);
           }
           break;
         case 'error':
-          final result = _resultFromMap(message['result'] as Map);
+          final result = pamResultFromMap(message['result'] as Map);
           if (!openCompleter.isCompleted) {
             openCompleter.completeError(
               PamException(result.code, result.message, result: result),
@@ -88,7 +101,7 @@ class PamSession {
         case 'closed':
           if (!closeCompleter.isCompleted) {
             closeCompleter.complete(
-              _resultFromMap(message['result'] as Map),
+              pamResultFromMap(message['result'] as Map),
             );
           }
           break;
@@ -113,8 +126,10 @@ class PamSession {
   }
 
   Future<void> dispose() async {
-    if (!_closed) {
-      _closed = true;
+    if (_closed) return;
+    try {
+      await close();
+    } catch (_) {
       await _subscription.cancel();
       _receivePort.close();
       _isolate.kill(priority: Isolate.immediate);
@@ -128,6 +143,7 @@ Future<void> _pamSessionMain(List<Object?> args) async {
   final username = args[2] as String;
   final password = args[3] as String;
   final responses = (args[4] as List).cast<String>();
+  final rawItems = (args[5] as Map).cast<String, String>();
   final commands = ReceivePort();
   final bindings = PamBindings();
   final conversation = PamConversation(
@@ -136,6 +152,7 @@ Future<void> _pamSessionMain(List<Object?> args) async {
     responses: responses,
   );
   PamHandle? handle;
+  var credEstablished = false;
   var code = 0;
   try {
     handle = bindings.start(
@@ -143,6 +160,13 @@ Future<void> _pamSessionMain(List<Object?> args) async {
       username: username,
       conversation: conversation,
     );
+    for (final entry in rawItems.entries) {
+      final itemType = PamItemType.values.firstWhere(
+        (item) => item.name == entry.key,
+        orElse: () => PamItemType.tty,
+      );
+      handle.setStringItem(itemType, entry.value);
+    }
     code = handle.authenticate();
     if (code != 0) {
       reply.send(_errorMessage(_result(handle, code, conversation)));
@@ -158,26 +182,31 @@ Future<void> _pamSessionMain(List<Object?> args) async {
       reply.send(_errorMessage(_result(handle, code, conversation)));
       return;
     }
+    credEstablished = true;
     code = handle.openSession();
     if (code != 0) {
+      handle.setCred(pamDeleteCred);
+      credEstablished = false;
       reply.send(_errorMessage(_result(handle, code, conversation)));
       return;
     }
     reply.send({
       'type': 'opened',
       'sendPort': commands.sendPort,
-      'result': _resultMap(
+      'result': pamResultMap(
         PamResult.success(
           messages: List.unmodifiable(conversation.messages),
+          username: handle.getStringItem(PamItemType.user),
         ),
       ),
     });
     await for (final message in commands) {
       if (message == 'close') {
         final closeResult = _closeSession(handle!, conversation);
+        credEstablished = false;
         reply.send({
           'type': 'closed',
-          'result': _resultMap(closeResult),
+          'result': pamResultMap(closeResult),
         });
         handle = null;
         break;
@@ -217,6 +246,9 @@ Future<void> _pamSessionMain(List<Object?> args) async {
       ),
     );
   } finally {
+    if (credEstablished && handle != null) {
+      handle.setCred(pamDeleteCred);
+    }
     handle?.end(code);
     commands.close();
   }
@@ -224,8 +256,9 @@ Future<void> _pamSessionMain(List<Object?> args) async {
 
 PamResult _closeSession(
   PamHandle handle,
-  PamConversation conversation,
+  PamConversationHandler conversation,
 ) {
+  final resolvedUser = handle.getStringItem(PamItemType.user);
   final closeCode = handle.closeSession();
   final credentialCode = handle.setCred(pamDeleteCred);
   final code = closeCode != 0 ? closeCode : credentialCode;
@@ -237,41 +270,44 @@ PamResult _closeSession(
     code: finalCode,
     message: finalCode == code ? message : 'PAM error $finalCode',
     messages: List.unmodifiable(conversation.messages),
+    username: resolvedUser,
   );
 }
 
 PamResult _result(
   PamHandle handle,
   int code,
-  PamConversation conversation,
+  PamConversationHandler conversation,
 ) {
   return PamResult(
     status: pamStatusFromCode(code),
     code: code,
     message: handle.message(code),
     messages: List.unmodifiable(conversation.messages),
+    username: handle.getStringItem(PamItemType.user),
   );
 }
 
 Map<String, Object?> _errorMessage(PamResult result) {
   return {
     'type': 'error',
-    'result': _resultMap(result),
+    'result': pamResultMap(result),
   };
 }
 
-Map<String, Object?> _resultMap(PamResult result) {
+Map<String, Object?> pamResultMap(PamResult result) {
   return {
     'status': result.status.name,
     'code': result.code,
     'message': result.message,
+    'username': result.username,
     'messages': result.messages
         .map((message) => [message.style.name, message.text])
         .toList(),
   };
 }
 
-PamResult _resultFromMap(Map<Object?, Object?> map) {
+PamResult pamResultFromMap(Map<Object?, Object?> map) {
   final statusName = map['status']?.toString() ?? PamStatus.unknown.name;
   final status = PamStatus.values.firstWhere(
     (value) => value.name == statusName,
@@ -297,5 +333,6 @@ PamResult _resultFromMap(Map<Object?, Object?> map) {
     code: map['code'] is int ? map['code'] as int : 0,
     message: map['message']?.toString() ?? '',
     messages: List.unmodifiable(messages),
+    username: map['username']?.toString(),
   );
 }

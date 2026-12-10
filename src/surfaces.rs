@@ -152,6 +152,7 @@ impl Drop for LockSurfaceState {
             &mut self.fractional_scale,
         );
         self.lock_surface.destroy();
+        self.wl_surface.destroy();
     }
 }
 

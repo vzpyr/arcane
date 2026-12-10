@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:ffi';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
@@ -8,6 +11,10 @@ const _pamSuccess = 0;
 const _pamConvErr = 19;
 const pamEstablishCred = 0x0002;
 const pamDeleteCred = 0x0004;
+const pamChangeExpiredAuthtok = 0x0020;
+
+const _eintr = 4;
+const _cancelSentinel = 0xFFFFFFFF;
 
 final class _PamMessage extends Struct {
   @Int32()
@@ -68,6 +75,16 @@ typedef _PamAcctMgmtNative = Int32 Function(Pointer<Void> handle, Int32 flags);
 
 typedef _PamAcctMgmtDart = int Function(Pointer<Void> handle, int flags);
 
+typedef _PamChauthtokNative = Int32 Function(
+  Pointer<Void> handle,
+  Int32 flags,
+);
+
+typedef _PamChauthtokDart = int Function(
+  Pointer<Void> handle,
+  int flags,
+);
+
 typedef _PamSetCredNative = Int32 Function(Pointer<Void> handle, Int32 flags);
 
 typedef _PamSetCredDart = int Function(Pointer<Void> handle, int flags);
@@ -86,6 +103,30 @@ typedef _PamCloseSessionNative = Int32 Function(
 
 typedef _PamCloseSessionDart = int Function(Pointer<Void> handle, int flags);
 
+typedef _PamSetItemNative = Int32 Function(
+  Pointer<Void> handle,
+  Int32 itemType,
+  Pointer<Void> item,
+);
+
+typedef _PamSetItemDart = int Function(
+  Pointer<Void> handle,
+  int itemType,
+  Pointer<Void> item,
+);
+
+typedef _PamGetItemNative = Int32 Function(
+  Pointer<Void> handle,
+  Int32 itemType,
+  Pointer<Pointer<Void>> item,
+);
+
+typedef _PamGetItemDart = int Function(
+  Pointer<Void> handle,
+  int itemType,
+  Pointer<Pointer<Void>> item,
+);
+
 typedef _PamStrerrorNative = Pointer<Utf8> Function(
   Pointer<Void> handle,
   Int32 code,
@@ -96,7 +137,162 @@ typedef _PamStrerrorDart = Pointer<Utf8> Function(
   int code,
 );
 
-class PamConversation {
+typedef _PipeNative = Int32 Function(Pointer<Int32> fds);
+typedef _PipeDart = int Function(Pointer<Int32> fds);
+typedef _ReadNative = IntPtr Function(
+  Int32 fd,
+  Pointer<Uint8> buffer,
+  Size count,
+);
+typedef _ReadDart = int Function(
+  int fd,
+  Pointer<Uint8> buffer,
+  int count,
+);
+typedef _WriteNative = IntPtr Function(
+  Int32 fd,
+  Pointer<Uint8> buffer,
+  Size count,
+);
+typedef _WriteDart = int Function(
+  int fd,
+  Pointer<Uint8> buffer,
+  int count,
+);
+typedef _CloseNative = Int32 Function(Int32 fd);
+typedef _CloseDart = int Function(int fd);
+typedef _ErrnoLocNative = Pointer<Int32> Function();
+typedef _ErrnoLocDart = Pointer<Int32> Function();
+
+class PamPipe {
+  PamPipe._(this.readFd, this.writeFd);
+
+  final int readFd;
+  final int writeFd;
+
+  static final DynamicLibrary _libc = DynamicLibrary.process();
+  static final _PipeDart _pipe =
+      _libc.lookupFunction<_PipeNative, _PipeDart>('pipe');
+  static final _ReadDart _read =
+      _libc.lookupFunction<_ReadNative, _ReadDart>('read');
+  static final _WriteDart _write =
+      _libc.lookupFunction<_WriteNative, _WriteDart>('write');
+  static final _CloseDart _close =
+      _libc.lookupFunction<_CloseNative, _CloseDart>('close');
+  static final _ErrnoLocDart _errnoLoc =
+      _libc.lookupFunction<_ErrnoLocNative, _ErrnoLocDart>('__errno_location');
+
+  static PamPipe create() {
+    final fds = calloc<Int32>(2);
+    try {
+      if (_pipe(fds) != 0) {
+        throw const PamException(-1, 'Could not create PAM pipe');
+      }
+      return PamPipe._(fds[0], fds[1]);
+    } finally {
+      calloc.free(fds);
+    }
+  }
+
+  static void closeFd(int fd) {
+    if (fd >= 0) {
+      _close(fd);
+    }
+  }
+
+  static bool writeResponse(int writeFd, String value) {
+    final encoded = utf8.encode(value);
+    final total = 4 + encoded.length;
+    final buf = calloc<Uint8>(total);
+    try {
+      final data = buf.asTypedList(total);
+      final header = ByteData.sublistView(data, 0, 4);
+      header.setUint32(0, encoded.length, Endian.host);
+      data.setRange(4, total, encoded);
+      return _writeExact(writeFd, buf, total);
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  static bool writeCancel(int writeFd) {
+    final buf = calloc<Uint8>(4);
+    try {
+      final data = buf.asTypedList(4);
+      ByteData.sublistView(data, 0, 4)
+          .setUint32(0, _cancelSentinel, Endian.host);
+      return _writeExact(writeFd, buf, 4);
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  static String? readResponse(int readFd) {
+    final headerBuf = calloc<Uint8>(4);
+    try {
+      if (!_readExact(readFd, headerBuf, 4)) return null;
+      final header = ByteData.sublistView(headerBuf.asTypedList(4), 0, 4);
+      final length = header.getUint32(0, Endian.host);
+      if (length == _cancelSentinel) return null;
+      if (length == 0) return '';
+      final bodyBuf = calloc<Uint8>(length);
+      try {
+        if (!_readExact(readFd, bodyBuf, length)) return null;
+        return utf8.decode(
+          bodyBuf.asTypedList(length),
+          allowMalformed: true,
+        );
+      } finally {
+        calloc.free(bodyBuf);
+      }
+    } finally {
+      calloc.free(headerBuf);
+    }
+  }
+
+  static bool _readExact(int fd, Pointer<Uint8> buf, int count) {
+    var offset = 0;
+    while (offset < count) {
+      final n = _read(fd, buf + offset, count - offset);
+      if (n > 0) {
+        offset += n;
+        continue;
+      }
+      if (n == 0) return false;
+      if (_errnoLoc().value == _eintr) continue;
+      return false;
+    }
+    return true;
+  }
+
+  static bool _writeExact(int fd, Pointer<Uint8> buf, int count) {
+    var offset = 0;
+    while (offset < count) {
+      final n = _write(fd, buf + offset, count - offset);
+      if (n > 0) {
+        offset += n;
+        continue;
+      }
+      if (n == 0) return false;
+      if (_errnoLoc().value == _eintr) continue;
+      return false;
+    }
+    return true;
+  }
+}
+
+abstract interface class PamConversationHandler {
+  List<PamMessageInfo> get messages;
+
+  int callback(
+    int numMsg,
+    Pointer<Pointer<_PamMessage>> msg,
+    Pointer<Pointer<_PamResponse>> resp,
+    Pointer<Void> appdata,
+  );
+}
+
+class PamConversation implements PamConversationHandler {
   PamConversation({
     required this.username,
     required this.password,
@@ -106,6 +302,8 @@ class PamConversation {
   final String username;
   final String password;
   final List<String> _responses;
+
+  @override
   final List<PamMessageInfo> messages = [];
 
   bool unsupported = false;
@@ -127,6 +325,7 @@ class PamConversation {
     };
   }
 
+  @override
   int callback(
     int numMsg,
     Pointer<Pointer<_PamMessage>> msg,
@@ -169,16 +368,92 @@ class PamConversation {
       return _pamConvErr;
     }
   }
+}
 
-  void _freeResponses(
-    List<Pointer<Utf8>> allocated,
-    Pointer<_PamResponse> responses,
+class PamStreamingConversation implements PamConversationHandler {
+  PamStreamingConversation({
+    required this.replyPort,
+    required this.readFd,
+  });
+
+  final SendPort replyPort;
+  final int readFd;
+
+  @override
+  final List<PamMessageInfo> messages = [];
+
+  @override
+  int callback(
+    int numMsg,
+    Pointer<Pointer<_PamMessage>> msg,
+    Pointer<Pointer<_PamResponse>> resp,
+    Pointer<Void> appdata,
   ) {
-    for (final pointer in allocated) {
-      malloc.free(pointer);
+    if (numMsg <= 0) {
+      resp.value = nullptr;
+      return _pamSuccess;
     }
-    calloc.free(responses);
+    final responses = calloc<_PamResponse>(numMsg);
+    final allocated = <Pointer<Utf8>>[];
+    try {
+      for (var index = 0; index < numMsg; index++) {
+        final message = msg[index].ref;
+        final style = pamPromptStyleFromCode(message.msgStyle);
+        final text = message.msg == nullptr ? '' : message.msg.toDartString();
+        messages.add(PamMessageInfo(style: style, text: text));
+        final entry = (responses + index).ref;
+        entry.respRetcode = 0;
+
+        switch (style) {
+          case PamPromptStyle.textInfo:
+          case PamPromptStyle.error:
+            replyPort.send({
+              'type': 'message',
+              'style': style.name,
+              'text': text,
+            });
+            entry.resp = nullptr;
+          case PamPromptStyle.echoOff:
+          case PamPromptStyle.echoOn:
+            replyPort.send({
+              'type': 'prompt',
+              'style': style.name,
+              'text': text,
+            });
+            final answer = PamPipe.readResponse(readFd);
+            if (answer == null) {
+              _freeResponses(allocated, responses);
+              resp.value = nullptr;
+              return _pamConvErr;
+            }
+            final pointer = answer.toNativeUtf8(allocator: malloc);
+            allocated.add(pointer);
+            entry.resp = pointer;
+          case PamPromptStyle.binary:
+          case PamPromptStyle.unknown:
+            _freeResponses(allocated, responses);
+            resp.value = nullptr;
+            return _pamConvErr;
+        }
+      }
+      resp.value = responses;
+      return _pamSuccess;
+    } catch (_) {
+      _freeResponses(allocated, responses);
+      resp.value = nullptr;
+      return _pamConvErr;
+    }
   }
+}
+
+void _freeResponses(
+  List<Pointer<Utf8>> allocated,
+  Pointer<_PamResponse> responses,
+) {
+  for (final pointer in allocated) {
+    malloc.free(pointer);
+  }
+  calloc.free(responses);
 }
 
 class PamBindings {
@@ -223,6 +498,11 @@ class PamBindings {
     'pam_acct_mgmt',
   );
 
+  late final _PamChauthtokDart _pamChauthtok =
+      _library.lookupFunction<_PamChauthtokNative, _PamChauthtokDart>(
+    'pam_chauthtok',
+  );
+
   late final _PamSetCredDart _pamSetCred =
       _library.lookupFunction<_PamSetCredNative, _PamSetCredDart>(
     'pam_setcred',
@@ -238,6 +518,16 @@ class PamBindings {
     'pam_close_session',
   );
 
+  late final _PamSetItemDart _pamSetItem =
+      _library.lookupFunction<_PamSetItemNative, _PamSetItemDart>(
+    'pam_set_item',
+  );
+
+  late final _PamGetItemDart _pamGetItem =
+      _library.lookupFunction<_PamGetItemNative, _PamGetItemDart>(
+    'pam_get_item',
+  );
+
   late final _PamStrerrorDart _pamStrerror =
       _library.lookupFunction<_PamStrerrorNative, _PamStrerrorDart>(
     'pam_strerror',
@@ -246,7 +536,7 @@ class PamBindings {
   PamHandle start({
     required String serviceName,
     required String username,
-    required PamConversation conversation,
+    required PamConversationHandler conversation,
   }) {
     final callable = NativeCallable<_PamConvNative>.isolateLocal(
       conversation.callback,
@@ -316,11 +606,33 @@ class PamHandle {
 
   int acctMgmt() => _bindings._pamAcctMgmt(_handle, 0);
 
+  int chauthtok({int flags = 0}) => _bindings._pamChauthtok(_handle, flags);
+
   int setCred(int flags) => _bindings._pamSetCred(_handle, flags);
 
   int openSession() => _bindings._pamOpenSession(_handle, 0);
 
   int closeSession() => _bindings._pamCloseSession(_handle, 0);
+
+  int setStringItem(PamItemType itemType, String value) {
+    final native = value.toNativeUtf8();
+    try {
+      return _bindings._pamSetItem(_handle, itemType.code, native.cast());
+    } finally {
+      malloc.free(native);
+    }
+  }
+
+  String? getStringItem(PamItemType itemType) {
+    final pointer = calloc<Pointer<Void>>();
+    try {
+      final code = _bindings._pamGetItem(_handle, itemType.code, pointer);
+      if (code != _pamSuccess || pointer.value == nullptr) return null;
+      return pointer.value.cast<Utf8>().toDartString();
+    } finally {
+      calloc.free(pointer);
+    }
+  }
 
   String message(int code) => _bindings.messageForHandle(_handle, code);
 

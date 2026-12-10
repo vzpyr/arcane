@@ -92,6 +92,20 @@ PamPromptStyle pamPromptStyleFromCode(int code) {
   };
 }
 
+enum PamItemType {
+  service(1),
+  user(2),
+  tty(3),
+  rhost(4),
+  ruser(8),
+  userPrompt(9),
+  xdisplay(11);
+
+  const PamItemType(this.code);
+
+  final int code;
+}
+
 class PamMessageInfo {
   final PamPromptStyle style;
   final String text;
@@ -106,23 +120,59 @@ class PamMessageInfo {
   bool get isInfo => style == PamPromptStyle.textInfo;
 }
 
+sealed class PamAuthEvent {
+  const PamAuthEvent();
+}
+
+final class PamPromptEvent extends PamAuthEvent {
+  const PamPromptEvent({
+    required this.prompt,
+    required this.echoOn,
+  });
+
+  final String prompt;
+  final bool echoOn;
+}
+
+final class PamInfoEvent extends PamAuthEvent {
+  const PamInfoEvent(this.message);
+
+  final String message;
+}
+
+final class PamErrorEvent extends PamAuthEvent {
+  const PamErrorEvent(this.message);
+
+  final String message;
+}
+
+final class PamCompletedEvent extends PamAuthEvent {
+  const PamCompletedEvent(this.result);
+
+  final PamResult result;
+}
+
 class PamResult {
   final PamStatus status;
   final int code;
   final String message;
   final List<PamMessageInfo> messages;
+  final String? username;
 
   const PamResult({
     required this.status,
     required this.code,
     required this.message,
     this.messages = const [],
+    this.username,
   });
 
   bool get isSuccess => status == PamStatus.success;
 
-  const PamResult.success({this.messages = const []})
-      : status = PamStatus.success,
+  const PamResult.success({
+    this.messages = const [],
+    this.username,
+  })  : status = PamStatus.success,
         code = 0,
         message = 'Success';
 }

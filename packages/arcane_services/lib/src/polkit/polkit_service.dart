@@ -37,10 +37,117 @@ class PolkitSubject {
     );
   }
 
-  static Future<PolkitSubject?> currentSession() async {
-    final session = io.Platform.environment['XDG_SESSION_ID'];
-    if (session == null || session.isEmpty) return null;
-    return PolkitSubject.unixSession(sessionId: session);
+  factory PolkitSubject.fromDBus(DBusValue? value) {
+    final unwrapped = unwrapVariant(value);
+    if (unwrapped is! DBusStruct || unwrapped.children.length < 2) {
+      return const PolkitSubject(kind: 'unix-process', details: {});
+    }
+    return PolkitSubject(
+      kind: stringValue(unwrapped.children[0]) ?? 'unix-process',
+      details: nativeMap(variantDictValue(unwrapped.children[1])),
+    );
+  }
+
+  String? get sessionId => nativeString(details['session-id']);
+
+  int? get pid => nativeInt(details['pid']);
+
+  static Future<PolkitSubject?> currentSession({ArcaneBus? bus}) async {
+    final envSession = io.Platform.environment['XDG_SESSION_ID'];
+    if (envSession != null && envSession.trim().isNotEmpty) {
+      return PolkitSubject.unixSession(sessionId: envSession.trim());
+    }
+    final resolvedBus = bus ?? ArcaneBus();
+    final ownsBus = bus == null;
+    try {
+      final manager = DBusRemoteObject(
+        resolvedBus.system,
+        name: 'org.freedesktop.login1',
+        path: const DBusObjectPath.unchecked('/org/freedesktop/login1'),
+      );
+      try {
+        final reply = await manager.callMethod(
+          'org.freedesktop.login1.Manager',
+          'GetSessionByPID',
+          [DBusUint32(io.pid)],
+          replySignature: DBusSignature('o'),
+        );
+        final path = objectPathValue(
+          reply.returnValues.isEmpty ? null : reply.returnValues.first,
+        );
+        if (path != null && path.isNotEmpty) {
+          final sessionObj = DBusRemoteObject(
+            resolvedBus.system,
+            name: 'org.freedesktop.login1',
+            path: DBusObjectPath(path),
+          );
+          final idValue = await sessionObj.getProperty(
+            'org.freedesktop.login1.Session',
+            'Id',
+            signature: DBusSignature('s'),
+          );
+          final id = stringValue(idValue);
+          if (id != null && id.isNotEmpty) {
+            return PolkitSubject.unixSession(sessionId: id);
+          }
+        }
+      } on DBusMethodResponseException {}
+
+      final uid = await _currentRealUid();
+      if (uid != null) {
+        try {
+          final reply = await manager.callMethod(
+            'org.freedesktop.login1.Manager',
+            'GetUser',
+            [DBusUint32(uid)],
+            replySignature: DBusSignature('o'),
+          );
+          final userPath = objectPathValue(
+            reply.returnValues.isEmpty ? null : reply.returnValues.first,
+          );
+          if (userPath != null && userPath.isNotEmpty) {
+            final userObj = DBusRemoteObject(
+              resolvedBus.system,
+              name: 'org.freedesktop.login1',
+              path: DBusObjectPath(userPath),
+            );
+            final displayValue = await userObj.getProperty(
+              'org.freedesktop.login1.User',
+              'Display',
+              signature: DBusSignature('(so)'),
+            );
+            final unwrapped = unwrapVariant(displayValue);
+            if (unwrapped is DBusStruct && unwrapped.children.isNotEmpty) {
+              final id = stringValue(unwrapped.children.first);
+              if (id != null && id.isNotEmpty) {
+                return PolkitSubject.unixSession(sessionId: id);
+              }
+            }
+          }
+        } on DBusMethodResponseException {}
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      if (ownsBus) {
+        await resolvedBus.close();
+      }
+    }
+  }
+
+  static Future<int?> _currentRealUid() async {
+    try {
+      final status = await io.File('/proc/self/status').readAsString();
+      for (final line in status.split('\n')) {
+        if (!line.startsWith('Uid:')) continue;
+        final parts = line.substring(4).trim().split(RegExp(r'\s+'));
+        if (parts.isNotEmpty) {
+          return int.tryParse(parts.first);
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   static Future<PolkitSubject> current() async {
@@ -99,6 +206,12 @@ class PolkitIdentity {
     );
   }
 
+  int? get uid => nativeInt(details['uid']);
+
+  int? get gid => nativeInt(details['gid']);
+
+  String? get sessionId => nativeString(details['session-id']);
+
   DBusStruct toDBus() {
     final values = <String, DBusValue>{};
     for (final entry in details.entries) {
@@ -151,6 +264,29 @@ class PolkitActionDescription {
   });
 }
 
+class PolkitTemporaryAuthorization {
+  final String id;
+  final String actionId;
+  final PolkitSubject subject;
+  final DateTime timeObtained;
+  final DateTime timeExpires;
+
+  const PolkitTemporaryAuthorization({
+    required this.id,
+    required this.actionId,
+    required this.subject,
+    required this.timeObtained,
+    required this.timeExpires,
+  });
+
+  Duration remainingAt(DateTime now) {
+    final diff = timeExpires.difference(now);
+    return diff.isNegative ? Duration.zero : diff;
+  }
+
+  bool isExpiredAt(DateTime now) => !now.isBefore(timeExpires);
+}
+
 class PolkitAuthenticationRequest {
   final String actionId;
   final String message;
@@ -176,12 +312,16 @@ class PolkitService {
   static const authorityInterface = 'org.freedesktop.PolicyKit1.Authority';
   static const agentInterface =
       'org.freedesktop.PolicyKit1.AuthenticationAgent';
+  static const errorCancelled = 'org.freedesktop.PolicyKit1.Error.Cancelled';
+  static const errorFailed = 'org.freedesktop.PolicyKit1.Error.Failed';
   static const _authorityPath =
       DBusObjectPath.unchecked('/org/freedesktop/PolicyKit1/Authority');
 
   final ArcaneBus _bus;
   final StreamController<void> _changedController =
       StreamController<void>.broadcast();
+  final StreamController<bool> _availabilityController =
+      StreamController<bool>.broadcast();
 
   late final DBusRemoteObject _authority = DBusRemoteObject(
     _bus.system,
@@ -196,7 +336,11 @@ class PolkitService {
 
   Stream<void> get onChanged => _changedController.stream;
 
+  Stream<bool> get onAvailabilityChanged => _availabilityController.stream;
+
   bool get isAvailable => _available;
+
+  ArcaneBus get bus => _bus;
 
   String get objectPath => _authorityPath.value;
 
@@ -207,14 +351,26 @@ class PolkitService {
     _started = true;
     _available = await _bus.hasSystemName(busName);
     _nameSubscription = _bus.watchSystemName(busName, (present) {
-      _available = present;
+      if (_available != present) {
+        _available = present;
+        if (!_availabilityController.isClosed) {
+          _availabilityController.add(present);
+        }
+        if (!_changedController.isClosed) {
+          _changedController.add(null);
+        }
+      }
     });
     _subscription = DBusRemoteObjectSignalStream(
       object: _authority,
       interface: authorityInterface,
       name: 'Changed',
     ).listen(
-      (signal) => _changedController.add(null),
+      (signal) {
+        if (!_changedController.isClosed) {
+          _changedController.add(null);
+        }
+      },
       onError: (Object error) {},
     );
   }
@@ -224,9 +380,18 @@ class PolkitService {
     required String actionId,
     Map<String, String> details = const {},
     bool allowUserInteraction = false,
+    bool alwaysCheck = false,
     String cancellationId = '',
   }) async {
     ensureServiceAvailable(_available, busName);
+    if (subject.kind == 'unix-session') {
+      throw ArgumentError.value(
+        subject,
+        'subject',
+        'CheckAuthorization requires a unix-process or system-bus-name subject',
+      );
+    }
+    final flags = (allowUserInteraction ? 1 : 0) | (alwaysCheck ? 2 : 0);
     final reply = await _authority.callMethod(
       authorityInterface,
       'CheckAuthorization',
@@ -234,7 +399,7 @@ class PolkitService {
         subject.toDBus(),
         DBusString(actionId),
         _stringDict(details),
-        DBusUint32(allowUserInteraction ? 1 : 0),
+        DBusUint32(flags),
         DBusString(cancellationId),
       ],
       replySignature: DBusSignature('(bba{ss})'),
@@ -314,6 +479,30 @@ class PolkitService {
     );
   }
 
+  Future<void> registerAuthenticationAgentWithOptions({
+    required PolkitSubject subject,
+    required String locale,
+    required String objectPath,
+    Map<String, DBusValue> options = const {},
+    bool fallback = false,
+  }) async {
+    ensureServiceAvailable(_available, busName);
+    final resolvedOptions = Map<String, DBusValue>.from(options);
+    if (fallback) {
+      resolvedOptions['fallback'] = const DBusBoolean(true);
+    }
+    await _authority.callMethod(
+      authorityInterface,
+      'RegisterAuthenticationAgentWithOptions',
+      [
+        subject.toDBus(),
+        DBusString(locale),
+        DBusString(objectPath),
+        DBusDict.stringVariant(resolvedOptions),
+      ],
+    );
+  }
+
   Future<void> unregisterAuthenticationAgent({
     required PolkitSubject subject,
     required String objectPath,
@@ -323,6 +512,56 @@ class PolkitService {
       authorityInterface,
       'UnregisterAuthenticationAgent',
       [subject.toDBus(), DBusString(objectPath)],
+    );
+  }
+
+  Future<List<PolkitTemporaryAuthorization>> enumerateTemporaryAuthorizations({
+    required PolkitSubject subject,
+  }) async {
+    if (!_available) return const [];
+    final reply = await _authority.callMethod(
+      authorityInterface,
+      'EnumerateTemporaryAuthorizations',
+      [subject.toDBus()],
+      replySignature: DBusSignature('a(ss(sa{sv})tt)'),
+    );
+    final value = reply.returnValues.isEmpty ? null : reply.returnValues.first;
+    if (value is! DBusArray) return const [];
+    return value.children.whereType<DBusStruct>().map((entry) {
+      final children = entry.children;
+      final obtained = children.length > 3 ? intValue(children[3]) ?? 0 : 0;
+      final expires = children.length > 4 ? intValue(children[4]) ?? 0 : 0;
+      return PolkitTemporaryAuthorization(
+        id: children.isNotEmpty ? stringValue(children[0]) ?? '' : '',
+        actionId: children.length > 1 ? stringValue(children[1]) ?? '' : '',
+        subject: children.length > 2
+            ? PolkitSubject.fromDBus(children[2])
+            : const PolkitSubject(kind: 'unix-session', details: {}),
+        timeObtained:
+            DateTime.fromMillisecondsSinceEpoch(obtained * 1000, isUtc: true),
+        timeExpires:
+            DateTime.fromMillisecondsSinceEpoch(expires * 1000, isUtc: true),
+      );
+    }).toList();
+  }
+
+  Future<void> revokeTemporaryAuthorizations({
+    required PolkitSubject subject,
+  }) async {
+    ensureServiceAvailable(_available, busName);
+    await _authority.callMethod(
+      authorityInterface,
+      'RevokeTemporaryAuthorizations',
+      [subject.toDBus()],
+    );
+  }
+
+  Future<void> revokeTemporaryAuthorizationById(String id) async {
+    ensureServiceAvailable(_available, busName);
+    await _authority.callMethod(
+      authorityInterface,
+      'RevokeTemporaryAuthorizationById',
+      [DBusString(id)],
     );
   }
 
@@ -387,6 +626,7 @@ class PolkitService {
   Future<void> dispose() async {
     await stop();
     await _changedController.close();
+    await _availabilityController.close();
   }
 }
 
