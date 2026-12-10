@@ -48,6 +48,8 @@
 
 # how to use
 
+you need to download/install a flutter sdk and add it to your `PATH` (required for jit mode and building aot bundles, not for running prebuilt aot bundles).
+
 ### development (jit)
 
 run a flutter project directly. changes can be watched and hot-reloaded automatically:
