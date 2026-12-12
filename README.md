@@ -24,6 +24,7 @@
 - [`arcane_extra`](packages/arcane_extra): modemmanager, iwd, networkd, systemd units, greetd, rtkit, suspend modes, location, file chooser, fprint, atspi, and lact (experimental)
 - [`arcane_apps`](packages/arcane_apps): `.desktop` entries, icon theme lookup, application launching, url opening, and file manager reveal
 - [`arcane_hyprland`](packages/arcane_hyprland): direct hyprland ipc with typed events, reactive state, and raw commands
+- [`arcane_mango`](packages/arcane_mango): direct mangowm ipc with one-shot queries, persistent streams, and raw commands
 - [`arcane_pam`](packages/arcane_pam): libpam authentication
 - [`arcane_pipewire`](packages/arcane_pipewire): libpipewire audio graph, volumes, defaults, raw audio capture, and capture indicators
 - [`arcane_wallpaper`](packages/arcane_wallpaper): background-layer wallpaper library with cropping and per-output assignments
