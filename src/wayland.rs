@@ -175,6 +175,15 @@ pub struct ScreencopyFrameState {
     pub damage: Vec<(u32, u32, u32, u32)>,
     pub linux_dmabuf: Option<(u32, u32, u32)>,
     pub buffer_done: bool,
+    pub output_id: i64,
+    pub cache_for_lock: bool,
+}
+
+pub struct LockBackdrop {
+    pub pool: RawPool,
+    pub buffer: wayland_client::protocol::wl_buffer::WlBuffer,
+    pub width: u32,
+    pub height: u32,
 }
 
 pub struct WaylandState {
@@ -205,6 +214,7 @@ pub struct WaylandState {
     pub next_lock_id: u64,
     pub screencopy_manager: Option<ZwlrScreencopyManagerV1>,
     pub active_screencopies: HashMap<u32, ScreencopyFrameState>,
+    pub lock_backdrops: HashMap<i64, LockBackdrop>,
     pub next_screencopy_id: u32,
     pub background_effect_state: BackgroundEffectState,
     pub background_effects: HashMap<u64, SurfaceBackgroundEffect>,
@@ -337,6 +347,7 @@ impl WaylandState {
             next_lock_id: 1,
             screencopy_manager,
             active_screencopies: HashMap::new(),
+            lock_backdrops: HashMap::new(),
             next_screencopy_id: 1,
             background_effect_state,
             background_effects: HashMap::new(),
@@ -752,6 +763,25 @@ impl WaylandState {
         true
     }
 
+    fn configure_surface_size(
+        &self,
+        view_id: i64,
+        wl_surf: &wl_surface::WlSurface,
+        w: u32,
+        h: u32,
+        scale: f64,
+    ) {
+        if let Some(surface) = self.surfaces.get(view_id) {
+            if let Some(vp) = surface.viewport() {
+                if w > 0 && h > 0 {
+                    vp.set_destination(w as i32, h as i32);
+                }
+            } else if self.fractional_scale_manager.is_none() {
+                wl_surf.set_buffer_scale(scale.round() as i32);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn sync_configured_surface(
         &mut self,
@@ -763,15 +793,7 @@ impl WaylandState {
         is_initial: bool,
         kind: &str,
     ) {
-        if let Some(surface) = self.surfaces.get(view_id) {
-            if let Some(vp) = surface.viewport() {
-                if w > 0 && h > 0 {
-                    vp.set_destination(w as i32, h as i32);
-                }
-            } else if self.fractional_scale_manager.is_none() {
-                wl_surf.set_buffer_scale(scale.round() as i32);
-            }
-        }
+        self.configure_surface_size(view_id, wl_surf, w, h, scale);
 
         let (phys_w, phys_h) = physical_size(w, h, scale);
         if is_initial {
@@ -2104,6 +2126,10 @@ impl WaylandState {
         let lock = manager.lock(&self.qh, ());
         let lock_id = self.next_lock_id;
         self.next_lock_id += 1;
+        let outputs: Vec<wl_output::WlOutput> = self.output_state.outputs().collect();
+        for output in outputs {
+            self.insert_lock_surface(&lock, output, None);
+        }
         self.active_lock = Some(lock);
         self.active_lock_id = Some(lock_id);
         self.lock_locked = false;
@@ -2122,12 +2148,65 @@ impl WaylandState {
         );
     }
 
+    fn insert_lock_surface(
+        &mut self,
+        lock: &ExtSessionLockV1,
+        target_output: wl_output::WlOutput,
+        pending_reply_handle: Option<usize>,
+    ) -> i64 {
+        let view_id = self.surfaces.next_view_id();
+        let wl_surface = self.compositor_state.create_surface(&self.qh);
+        let lock_surface = lock.get_lock_surface(
+            &wl_surface,
+            &target_output,
+            &self.qh,
+            LockSurfaceData { view_id },
+        );
+
+        let scale = self
+            .output_state
+            .info(&target_output)
+            .map(|i| i.scale_factor.max(1) as f64)
+            .unwrap_or(1.0);
+
+        let viewport = self
+            .viewporter
+            .as_ref()
+            .map(|vp| vp.get_viewport(&wl_surface, &self.qh, ()));
+
+        let fractional_scale = self.fractional_scale_manager.as_ref().map(|fsm| {
+            fsm.get_fractional_scale(&wl_surface, &self.qh, FractionalScaleData { view_id })
+        });
+
+        self.surfaces.insert(
+            view_id,
+            ManagedSurface::Lock(LockSurfaceState {
+                lock_surface,
+                wl_surface,
+                configured: false,
+                view_created: false,
+                width: 0,
+                height: 0,
+                scale,
+                target_output,
+                viewport,
+                fractional_scale,
+                pending_reply_handle,
+                blur_surface: None,
+                backdrop_pool: None,
+                backdrop_buffer: None,
+            }),
+        );
+        view_id
+    }
+
     fn handle_destroy_session_lock(
         &mut self,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
         if let Some(lock) = self.active_lock.take() {
             self.cleanup_lock_surfaces();
+            self.lock_backdrops.clear();
             lock.unlock_and_destroy();
             self.active_lock_id = None;
             self.lock_locked = false;
@@ -2147,7 +2226,7 @@ impl WaylandState {
         args: Value,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
-        let Some(lock) = &self.active_lock else {
+        let Some(lock) = self.active_lock.clone() else {
             if let Some(engine) = &self.engine {
                 let err = StandardMethodCodec::encode_error_envelope(
                     "INVALID_STATE",
@@ -2184,47 +2263,60 @@ impl WaylandState {
             return;
         };
 
-        let view_id = self.surfaces.next_view_id();
-        let wl_surface = self.compositor_state.create_surface(&self.qh);
-        let lock_surface = lock.get_lock_surface(
-            &wl_surface,
-            &target_output,
-            &self.qh,
-            LockSurfaceData { view_id },
-        );
+        let existing = self
+            .surfaces
+            .iter()
+            .find_map(|(&id, surface)| match surface {
+                ManagedSurface::Lock(state) if state.target_output == target_output => Some((
+                    id,
+                    state.configured,
+                    state.view_created,
+                    state.width,
+                    state.height,
+                    state.scale,
+                    state.wl_surface.clone(),
+                )),
+                _ => None,
+            });
+        if let Some((view_id, configured, view_created, width, height, scale, wl_surface)) =
+            existing
+        {
+            if configured && !view_created {
+                if let Some(ManagedSurface::Lock(state)) = self.surfaces.get_mut(view_id) {
+                    state.pending_reply_handle = Some(response_handle as usize);
+                }
+                self.sync_configured_surface(
+                    view_id,
+                    &wl_surface,
+                    width,
+                    height,
+                    scale,
+                    true,
+                    "lock",
+                );
+                if let Some(ManagedSurface::Lock(state)) = self.surfaces.get_mut(view_id) {
+                    state.view_created = true;
+                }
+                self.flush_vsync();
+                let _ = self.conn.flush();
+                return;
+            }
+            if configured {
+                if let Some(engine) = &self.engine
+                    && !response_handle.is_null()
+                {
+                    let success =
+                        StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
+                    engine.send_platform_message_response(response_handle, &success);
+                }
+            } else if let Some(ManagedSurface::Lock(state)) = self.surfaces.get_mut(view_id) {
+                state.pending_reply_handle = Some(response_handle as usize);
+            }
+            let _ = self.conn.flush();
+            return;
+        }
 
-        let scale = self
-            .output_state
-            .info(&target_output)
-            .map(|i| i.scale_factor.max(1) as f64)
-            .unwrap_or(1.0);
-
-        let viewport = self
-            .viewporter
-            .as_ref()
-            .map(|vp| vp.get_viewport(&wl_surface, &self.qh, ()));
-
-        let fractional_scale = self.fractional_scale_manager.as_ref().map(|fsm| {
-            fsm.get_fractional_scale(&wl_surface, &self.qh, FractionalScaleData { view_id })
-        });
-
-        self.surfaces.insert(
-            view_id,
-            ManagedSurface::Lock(LockSurfaceState {
-                lock_surface,
-                wl_surface: wl_surface.clone(),
-                configured: false,
-                width: 0,
-                height: 0,
-                scale,
-                target_output,
-                viewport,
-                fractional_scale,
-                pending_reply_handle: Some(response_handle as usize),
-                blur_surface: None,
-            }),
-        );
-
+        self.insert_lock_surface(&lock, target_output, Some(response_handle as usize));
         let _ = self.conn.flush();
     }
 
@@ -2235,6 +2327,7 @@ impl WaylandState {
         if let Some(lock) = self.active_lock.take() {
             let lock_id = self.active_lock_id.take().unwrap_or(0);
             self.cleanup_lock_surfaces();
+            self.lock_backdrops.clear();
             lock.unlock_and_destroy();
             self.lock_locked = false;
             self.emit(
@@ -2305,7 +2398,7 @@ impl WaylandState {
             ]),
         );
 
-        let (is_initial, w, h, scale, wl_surf) = {
+        let (is_initial, w, h, scale, wl_surf, pending) = {
             let Some(ManagedSurface::Lock(state)) = self.surfaces.get_mut(view_id) else {
                 return;
             };
@@ -2319,12 +2412,92 @@ impl WaylandState {
                 state.height,
                 state.scale,
                 state.wl_surface.clone(),
+                state.pending_reply_handle.is_some(),
             )
         };
 
+        if is_initial && !pending {
+            self.configure_surface_size(view_id, &wl_surf, w, h, scale);
+            self.attach_lock_backdrop(view_id, &wl_surf, w, h, scale);
+            self.flush_vsync();
+            let _ = self.conn.flush();
+            return;
+        }
+
         self.sync_configured_surface(view_id, &wl_surf, w, h, scale, is_initial, "lock");
+        if is_initial {
+            if let Some(ManagedSurface::Lock(state)) = self.surfaces.get_mut(view_id) {
+                state.view_created = true;
+            }
+            self.attach_lock_backdrop(view_id, &wl_surf, w, h, scale);
+        }
 
         self.flush_vsync();
+        let _ = self.conn.flush();
+    }
+
+    fn attach_lock_backdrop(
+        &mut self,
+        view_id: i64,
+        wl_surf: &wl_surface::WlSurface,
+        width: u32,
+        height: u32,
+        scale: f64,
+    ) {
+        let output_id = match self.surfaces.get(view_id) {
+            Some(ManagedSurface::Lock(state)) => self
+                .output_state
+                .info(&state.target_output)
+                .map(|info| info.id as i64)
+                .unwrap_or(0),
+            _ => return,
+        };
+        let Some(backdrop) = self.lock_backdrops.remove(&output_id) else {
+            crate::logging::info(
+                "No lock backdrop available",
+                Some("lock"),
+                Some(&format!("output_id: {}", output_id)),
+            );
+            return;
+        };
+        let LockBackdrop {
+            pool,
+            buffer,
+            width: backdrop_width,
+            height: backdrop_height,
+        } = backdrop;
+        let (phys_w, phys_h) = physical_size(width, height, scale);
+        let has_viewport = match self.surfaces.get(view_id) {
+            Some(ManagedSurface::Lock(state)) => state.viewport.is_some(),
+            _ => false,
+        };
+        if !has_viewport && (backdrop_width != phys_w || backdrop_height != phys_h) {
+            crate::logging::info(
+                "Lock backdrop size mismatch",
+                Some("lock"),
+                Some(&format!(
+                    "backdrop: {}x{}, surface: {}x{}",
+                    backdrop_width, backdrop_height, phys_w, phys_h
+                )),
+            );
+            buffer.destroy();
+            return;
+        }
+        wl_surf.attach(Some(&buffer), 0, 0);
+        wl_surf.damage_buffer(0, 0, backdrop_width as i32, backdrop_height as i32);
+        wl_surf.commit();
+        crate::logging::info(
+            "Attached lock backdrop",
+            Some("lock"),
+            Some(&format!(
+                "view_id: {}, size: {}x{}",
+                view_id, backdrop_width, backdrop_height
+            )),
+        );
+        if let Some(ManagedSurface::Lock(state)) = self.surfaces.get_mut(view_id) {
+            state.backdrop_pool = Some(pool);
+            state.backdrop_buffer = Some(buffer);
+        }
         let _ = self.conn.flush();
     }
 
@@ -2374,6 +2547,15 @@ impl WaylandState {
             .get_map_value("overlayCursor")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let cache_for_lock = args
+            .get_map_value("cacheForLock")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let target_output_id = self
+            .output_state
+            .info(&target_output)
+            .map(|info| info.id as i64)
+            .unwrap_or(0);
 
         let id = self.next_screencopy_id;
         self.next_screencopy_id += 1;
@@ -2441,6 +2623,8 @@ impl WaylandState {
                 damage: Vec::new(),
                 linux_dmabuf: None,
                 buffer_done: false,
+                output_id: target_output_id,
+                cache_for_lock,
             },
         );
 
@@ -7894,6 +8078,7 @@ impl wayland_client::Dispatch<ExtSessionLockV1, ()> for WaylandState {
                 crate::logging::warn("Session lock finished by compositor", Some("lock"), None);
                 let lock_id = state.active_lock_id.unwrap_or(0);
                 state.cleanup_lock_surfaces();
+                state.lock_backdrops.clear();
                 state.active_lock = None;
                 state.active_lock_id = None;
                 state.lock_locked = false;
@@ -8129,6 +8314,24 @@ impl wayland_client::Dispatch<ZwlrScreencopyFrameV1, ScreencopyFrameData> for Wa
                         }
                         chunk[3] = 255;
                     }
+                }
+
+                if entry.cache_for_lock
+                    && entry.output_id != 0
+                    && w > 0
+                    && h > 0
+                    && entry.auto_destroy
+                    && let (Some(pool), Some(buffer)) = (entry.pool.take(), entry.buffer.take())
+                {
+                    state.lock_backdrops.insert(
+                        entry.output_id,
+                        LockBackdrop {
+                            pool,
+                            buffer,
+                            width: w,
+                            height: h,
+                        },
+                    );
                 }
 
                 let damage = Value::List(

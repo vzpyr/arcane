@@ -686,11 +686,13 @@ class ShellBridge {
   Future<ScreenSnapshot> captureOutput(
     int outputId, {
     bool overlayCursor = false,
+    bool cacheForLock = false,
     Rect? region,
   }) async {
     final result = await _invoke<Map>('captureOutput', {
       'output': outputId,
       'overlayCursor': overlayCursor,
+      if (cacheForLock) 'cacheForLock': true,
       if (region != null)
         'region': {
           'x': region.left,
