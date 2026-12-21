@@ -21,6 +21,7 @@ class MangoIpc {
   bool _started = false;
   bool _available = false;
   bool _disposed = false;
+  final Set<Socket> _watchSockets = {};
 
   String? get socketPath => _socketPath;
 
@@ -51,6 +52,7 @@ class MangoIpc {
     _ensureNotDisposed();
     _started = false;
     _available = false;
+    _closeWatchSockets();
   }
 
   Future<String> request(String command) async {
@@ -85,31 +87,112 @@ class MangoIpc {
     return _decodeObject(line, command);
   }
 
-  Stream<Map<String, dynamic>> watch(String command) async* {
+  Stream<Map<String, dynamic>> watch(String command) {
     _ensureAvailable();
     Socket? socket;
-    try {
-      socket = await _connect();
-      socket.add(utf8.encode('$command\n'));
-      await socket.flush();
-      await for (final line in socket
-          .cast<List<int>>()
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .transform(const LineSplitter())) {
-        if (line.trim().isEmpty) continue;
-        yield _decodeObject(line, command);
+    StreamSubscription<String>? lineSubscription;
+    var cancelled = false;
+    late final StreamController<Map<String, dynamic>> controller;
+
+    void closeSocket() {
+      final active = socket;
+      socket = null;
+      if (active != null) {
+        _watchSockets.remove(active);
+        active.destroy();
       }
-    } on MangoException {
-      rethrow;
-    } catch (error) {
-      throw MangoIpcException(
-        'Mango IPC watch failed',
-        command: command,
-        cause: error,
-      );
-    } finally {
-      socket?.destroy();
     }
+
+    controller = StreamController<Map<String, dynamic>>(
+      onListen: () async {
+        try {
+          if (cancelled || _disposed || !_available) {
+            if (!controller.isClosed) await controller.close();
+            return;
+          }
+          final connected = await _connect();
+          if (cancelled || _disposed || !_available) {
+            connected.destroy();
+            if (!controller.isClosed) await controller.close();
+            return;
+          }
+          socket = connected;
+          _watchSockets.add(connected);
+          connected.add(utf8.encode('$command\n'));
+          await connected.flush();
+          if (cancelled || _disposed || !_available) {
+            closeSocket();
+            if (!controller.isClosed) await controller.close();
+            return;
+          }
+          lineSubscription = connected
+              .cast<List<int>>()
+              .transform(const Utf8Decoder(allowMalformed: true))
+              .transform(const LineSplitter())
+              .listen(
+            (line) {
+              if (cancelled || controller.isClosed) return;
+              if (line.trim().isEmpty) return;
+              try {
+                controller.add(_decodeObject(line, command));
+              } catch (error, stackTrace) {
+                controller.addError(error, stackTrace);
+              }
+            },
+            onError: (Object error, StackTrace stackTrace) {
+              if (cancelled || controller.isClosed) return;
+              controller.addError(
+                MangoIpcException(
+                  'Mango IPC watch failed',
+                  command: command,
+                  cause: error,
+                ),
+                stackTrace,
+              );
+            },
+            onDone: () {
+              closeSocket();
+              if (!controller.isClosed) {
+                unawaited(controller.close());
+              }
+            },
+            cancelOnError: false,
+          );
+        } on MangoException catch (error, stackTrace) {
+          closeSocket();
+          if (!cancelled && !controller.isClosed) {
+            controller.addError(error, stackTrace);
+          }
+          if (!controller.isClosed) {
+            await controller.close();
+          }
+        } catch (error, stackTrace) {
+          closeSocket();
+          if (!cancelled && !controller.isClosed) {
+            controller.addError(
+              MangoIpcException(
+                'Mango IPC watch failed',
+                command: command,
+                cause: error,
+              ),
+              stackTrace,
+            );
+          }
+          if (!controller.isClosed) {
+            await controller.close();
+          }
+        }
+      },
+      onCancel: () async {
+        cancelled = true;
+        final sub = lineSubscription;
+        lineSubscription = null;
+        closeSocket();
+        await sub?.cancel();
+      },
+    );
+
+    return controller.stream;
   }
 
   Future<String?> getKeyboardLayout() async {
@@ -144,6 +227,15 @@ class MangoIpc {
     _disposed = true;
     _started = false;
     _available = false;
+    _closeWatchSockets();
+  }
+
+  void _closeWatchSockets() {
+    final sockets = _watchSockets.toList(growable: false);
+    _watchSockets.clear();
+    for (final socket in sockets) {
+      socket.destroy();
+    }
   }
 
   Future<Socket> _connect() async {
