@@ -302,7 +302,8 @@ pub fn recreate_engine(
     vsync_callback: VsyncCallback,
     state_ptr: *mut c_void,
 ) -> Result<(), String> {
-    state.shutdown_acknowledged = false;
+    let shutdown_acknowledged = state.shutdown_acknowledged.clone();
+    shutdown_acknowledged.store(false, std::sync::atomic::Ordering::Release);
     if let Some(engine) = &state.engine {
         let encoded = crate::bridge::StandardMethodCodec::encode_method_call(
             "shutdown",
@@ -311,14 +312,21 @@ pub fn recreate_engine(
         engine.send_platform_message("arcane", &encoded);
     }
     if let Some(engine_handle) = state.engine.as_ref().map(|e| e.handle) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while !state.shutdown_acknowledged && std::time::Instant::now() < deadline {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !shutdown_acknowledged.load(std::sync::atomic::Ordering::Acquire)
+            && std::time::Instant::now() < deadline
+        {
             let _ = state.task_runner.run_ready_tasks(engine_handle);
-            state.flush_vsync();
             std::thread::sleep(Duration::from_millis(1));
         }
+        if !shutdown_acknowledged.load(std::sync::atomic::Ordering::Acquire) {
+            crate::logging::warn(
+                "Timed out waiting for Dart shutdown acknowledgment during reload",
+                Some("reload"),
+                None,
+            );
+        }
     }
-    state.flush_vsync();
     if let Some(engine) = state.engine.take() {
         drop(engine);
     }

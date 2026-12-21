@@ -275,7 +275,7 @@ pub struct WaylandState {
     pub keyboard: Option<wl_keyboard::WlKeyboard>,
     pub last_pointer_button_serial: Option<u32>,
     pub last_keyboard_serial: Option<u32>,
-    pub shutdown_acknowledged: bool,
+    pub shutdown_acknowledged: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub exit: bool,
 }
 
@@ -414,7 +414,7 @@ impl WaylandState {
             keyboard: None,
             last_pointer_button_serial: None,
             last_keyboard_serial: None,
-            shutdown_acknowledged: false,
+            shutdown_acknowledged: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             exit: false,
         }
     }
@@ -944,7 +944,8 @@ impl WaylandState {
             "popupReposition" => self.handle_popup_reposition(call.args, response_handle),
             "destroySurface" => self.handle_destroy_surface(call.args, response_handle),
             "shutdownAcknowledged" => {
-                self.shutdown_acknowledged = true;
+                self.shutdown_acknowledged
+                    .store(true, std::sync::atomic::Ordering::Release);
                 self.respond_ok(response_handle);
             }
             "setInputRegions" => self.handle_set_input_regions(call.args, response_handle),
