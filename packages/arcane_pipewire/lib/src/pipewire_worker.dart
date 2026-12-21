@@ -508,6 +508,10 @@ class _PipewireWorker {
       _links.clear();
       final bindings = _bindings;
       if (bindings != null) {
+        if (_idleSource != nullptr && _loop != nullptr) {
+          bindings.loopDestroySource(_loop, _idleSource);
+        }
+        _idleSource = nullptr;
         if (_ioSource != nullptr && _loop != nullptr) {
           bindings.loopDestroySource(_loop, _ioSource);
         }

@@ -244,10 +244,13 @@ class PipewireService {
     final stopped = Completer<void>();
     _stopped = stopped;
     try {
-      if (_writeFd != null) {
+      final writeFd = _writeFd;
+      _writeFd = null;
+      if (writeFd != null) {
         try {
-          _writeCommand(const {'cmd': 'stop'});
+          _writeCommandToFd(writeFd, const {'cmd': 'stop'});
         } catch (_) {}
+        LibcBindings.close(writeFd);
       }
       if (!_exited) {
         await stopped.future.timeout(const Duration(seconds: 2));
@@ -259,9 +262,6 @@ class PipewireService {
     _isolate = null;
     _receive?.close();
     _receive = null;
-    final writeFd = _writeFd;
-    _writeFd = null;
-    if (writeFd != null) LibcBindings.close(writeFd);
     _readFd = null;
     _available = false;
     _state = const PipewireState.empty();
@@ -333,6 +333,10 @@ class PipewireService {
         'PipeWire worker is not running',
       );
     }
+    _writeCommandToFd(fd, command);
+  }
+
+  void _writeCommandToFd(int fd, Map<String, Object?> command) {
     final bytes = utf8.encode('${jsonEncode(command)}\n');
     final buffer = malloc<Uint8>(bytes.length);
     try {
@@ -370,6 +374,7 @@ class PipewireService {
   void _onMessage(Object? message) {
     if (message == null) {
       _exited = true;
+      _completeStopped();
       if (_started) _setUnavailable('PipeWire worker exited');
       return;
     }
