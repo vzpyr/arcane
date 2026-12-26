@@ -1,5 +1,7 @@
 import 'dart:ui';
+
 import 'package:flutter/widgets.dart';
+
 import 'blur_region.dart';
 import 'bridge.dart';
 import 'input_region.dart';
@@ -58,7 +60,8 @@ class LayerSurfaceController {
   }
 
   Future<void> setKeyboardInteractivity(
-      WlKeyboardInteractivity interactivity) async {
+    WlKeyboardInteractivity interactivity,
+  ) async {
     final id = _viewId;
     if (id == null) return;
     await ShellBridge.instance.layerSetKeyboardInteractivity(id, interactivity);
@@ -71,9 +74,9 @@ class LayerSurfaceController {
   }
 
   Stream<LayerSurfaceConfigureEvent> get onConfigure => ShellBridge.instance
-          .onEventNamed('layer.configure')
-          .where((event) => (event.data?['viewId'] as num?)?.toInt() == _viewId)
-          .map((event) {
+      .onEventNamed('layer.configure')
+      .where((event) => (event.data?['viewId'] as num?)?.toInt() == _viewId)
+      .map((event) {
         final data = event.data ?? const <String, dynamic>{};
         return LayerSurfaceConfigureEvent(
           viewId: (data['viewId'] as num?)?.toInt() ?? 0,
@@ -134,21 +137,21 @@ class _LayerSurfaceState extends State<LayerSurface>
   int _generation = 0;
 
   Map<String, dynamic> _makeConfig() => {
-        'output': widget.output?.id,
-        'layer': widget.layer.index,
-        'namespace': widget.namespace,
-        'anchor': widget.anchor.toMap(),
-        'width': widget.size?.width ?? 0.0,
-        'height': widget.size?.height ?? 0.0,
-        'exclusiveZone': widget.exclusiveZone,
-        'margin': {
-          'top': widget.margin.top,
-          'bottom': widget.margin.bottom,
-          'left': widget.margin.left,
-          'right': widget.margin.right,
-        },
-        'keyboardInteractivity': widget.keyboardInteractivity.index,
-      };
+    'output': widget.output?.id,
+    'layer': widget.layer.index,
+    'namespace': widget.namespace,
+    'anchor': widget.anchor.toMap(),
+    'width': widget.size?.width ?? 0.0,
+    'height': widget.size?.height ?? 0.0,
+    'exclusiveZone': widget.exclusiveZone,
+    'margin': {
+      'top': widget.margin.top,
+      'bottom': widget.margin.bottom,
+      'left': widget.margin.left,
+      'right': widget.margin.right,
+    },
+    'keyboardInteractivity': widget.keyboardInteractivity.index,
+  };
 
   @override
   void initState() {
@@ -266,11 +269,118 @@ class _LayerSurfaceState extends State<LayerSurface>
       view: _view!,
       child: BlurRegionScope(
         registry: _blurRegistry!,
-        child: InputRegionScope(
-          registry: _registry!,
-          child: widget.child,
-        ),
+        child: InputRegionScope(registry: _registry!, child: widget.child),
       ),
     );
+  }
+}
+
+class SolidLayerSurface extends StatefulWidget {
+  final WlOutput? output;
+  final WlLayer layer;
+  final String namespace;
+  final WlEdges anchor;
+  final Size? size;
+  final int exclusiveZone;
+  final EdgeInsets margin;
+  final Color color;
+
+  const SolidLayerSurface({
+    super.key,
+    this.output,
+    this.layer = WlLayer.top,
+    this.namespace = 'arcane-solid-layer',
+    this.anchor = const WlEdges.all(),
+    this.size,
+    this.exclusiveZone = 0,
+    this.margin = EdgeInsets.zero,
+    this.color = const Color(0x00000000),
+  });
+
+  @override
+  State<SolidLayerSurface> createState() => _SolidLayerSurfaceState();
+}
+
+class _SolidLayerSurfaceState extends State<SolidLayerSurface> {
+  int? _viewId;
+  int _generation = 0;
+
+  Map<String, dynamic> _makeConfig() {
+    final argb = widget.color.toARGB32();
+    return {
+      'output': widget.output?.id,
+      'layer': widget.layer.index,
+      'namespace': widget.namespace,
+      'anchor': widget.anchor.toMap(),
+      'width': widget.size?.width ?? 0.0,
+      'height': widget.size?.height ?? 0.0,
+      'exclusiveZone': widget.exclusiveZone,
+      'margin': {
+        'top': widget.margin.top,
+        'bottom': widget.margin.bottom,
+        'left': widget.margin.left,
+        'right': widget.margin.right,
+      },
+      'color': argb,
+    };
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _createSurface();
+  }
+
+  Future<void> _createSurface() async {
+    final generation = ++_generation;
+    final viewId = await ShellBridge.instance.createSolidLayerSurface(
+      _makeConfig(),
+    );
+    if (!mounted || generation != _generation) {
+      ShellBridge.instance.destroySurface(viewId);
+      return;
+    }
+    _viewId = viewId;
+  }
+
+  void _destroySurface() {
+    _generation++;
+    final viewId = _viewId;
+    _viewId = null;
+    if (viewId != null) {
+      ShellBridge.instance.destroySurface(viewId);
+    }
+  }
+
+  @override
+  void didUpdateWidget(SolidLayerSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.layer != widget.layer ||
+        oldWidget.namespace != widget.namespace ||
+        oldWidget.output != widget.output) {
+      _destroySurface();
+      _createSurface();
+      return;
+    }
+    final viewId = _viewId;
+    if (viewId != null &&
+        (oldWidget.anchor != widget.anchor ||
+            oldWidget.size != widget.size ||
+            oldWidget.exclusiveZone != widget.exclusiveZone ||
+            oldWidget.margin != widget.margin ||
+            oldWidget.color != widget.color)) {
+      ShellBridge.instance.updateSolidLayerSurface(viewId, _makeConfig());
+    }
+  }
+
+  @override
+  void dispose() {
+    _destroySurface();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return const ViewCollection(views: []);
   }
 }

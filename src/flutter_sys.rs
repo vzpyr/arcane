@@ -2222,6 +2222,10 @@ pub unsafe fn FlutterEngineDeinitialize(engine: FlutterEngine) -> FlutterEngineR
     (api().Deinitialize.unwrap())(engine)
 }
 
+pub unsafe fn FlutterEngineNotifyLowMemoryWarning(engine: FlutterEngine) -> FlutterEngineResult {
+    (api().NotifyLowMemoryWarning.unwrap())(engine)
+}
+
 pub unsafe fn FlutterEngineRunInitialized(engine: FlutterEngine) -> FlutterEngineResult {
     (api().RunInitialized.unwrap())(engine)
 }

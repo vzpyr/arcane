@@ -412,6 +412,12 @@ impl FlutterEngineWrapper {
         unsafe { FlutterEngineRemoveView(self.handle, &info) };
     }
 
+    pub fn notify_low_memory_warning(&self) {
+        unsafe {
+            FlutterEngineNotifyLowMemoryWarning(self.handle);
+        }
+    }
+
     pub fn send_window_metrics(&self, view_id: i64, width: usize, height: usize, pixel_ratio: f64) {
         let metrics = FlutterWindowMetricsEvent {
             struct_size: std::mem::size_of::<FlutterWindowMetricsEvent>(),

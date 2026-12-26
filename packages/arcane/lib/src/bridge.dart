@@ -1,6 +1,8 @@
 import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+
 import 'screencopy.dart';
 import 'types.dart';
 
@@ -31,12 +33,7 @@ class ArcaneUnsupportedProtocolException extends ArcaneBridgeException {
     String message, {
     String? method,
     Object? cause,
-  }) : super(
-          message,
-          method: method,
-          code: 'UNSUPPORTED',
-          cause: cause,
-        );
+  }) : super(message, method: method, code: 'UNSUPPORTED', cause: cause);
 }
 
 class ShellMessage {
@@ -44,11 +41,7 @@ class ShellMessage {
   final String? payload;
   final Map<String, dynamic>? data;
 
-  const ShellMessage({
-    required this.name,
-    this.payload,
-    this.data,
-  });
+  const ShellMessage({required this.name, this.payload, this.data});
 
   String get message => name;
 
@@ -92,7 +85,7 @@ class ShellBridge {
   final StreamController<List<String>> _clipboardController =
       StreamController<List<String>>.broadcast();
   final StreamController<Map<dynamic, dynamic>>
-      _foreignToplevelUpdatedController =
+  _foreignToplevelUpdatedController =
       StreamController<Map<dynamic, dynamic>>.broadcast();
   final StreamController<int> _foreignToplevelClosedController =
       StreamController<int>.broadcast();
@@ -141,11 +134,13 @@ class ShellBridge {
 
   ShellBridge._() {
     _channel.setMethodCallHandler(_handleMethodCall);
-    getOutputs().then((list) {
-      if (list.isNotEmpty) {
-        _outputsController.add(list);
-      }
-    }).catchError((Object _) {});
+    getOutputs()
+        .then((list) {
+          if (list.isNotEmpty) {
+            _outputsController.add(list);
+          }
+        })
+        .catchError((Object _) {});
   }
 
   Future<dynamic> _handleMethodCall(MethodCall call) async {
@@ -222,15 +217,13 @@ class ShellBridge {
       default:
         final arguments = call.arguments;
         if (arguments is Map) {
-          _eventController.add(ShellMessage(
-            name: call.method,
-            data: _asStringMap(arguments),
-          ));
+          _eventController.add(
+            ShellMessage(name: call.method, data: _asStringMap(arguments)),
+          );
         } else {
-          _eventController.add(ShellMessage(
-            name: call.method,
-            payload: arguments?.toString(),
-          ));
+          _eventController.add(
+            ShellMessage(name: call.method, payload: arguments?.toString()),
+          );
         }
         break;
     }
@@ -299,11 +292,29 @@ class ShellBridge {
   }
 
   Future<void> updateLayerSurface(
-      int viewId, Map<String, dynamic> config) async {
-    await _invoke('updateLayerSurface', {
+    int viewId,
+    Map<String, dynamic> config,
+  ) async {
+    await _invoke('updateLayerSurface', {'viewId': viewId, 'config': config});
+  }
+
+  Future<int> createSolidLayerSurface(Map<String, dynamic> config) async {
+    final result = await _invoke<int>('createSolidLayerSurface', config);
+    return _require(result, 'createSolidLayerSurface');
+  }
+
+  Future<void> updateSolidLayerSurface(
+    int viewId,
+    Map<String, dynamic> config,
+  ) async {
+    await _invoke('updateSolidLayerSurface', {
       'viewId': viewId,
       'config': config,
     });
+  }
+
+  Future<void> notifyLowMemoryWarning() async {
+    await _invoke('notifyLowMemoryWarning', const <String, dynamic>{});
   }
 
   Future<int> createWindow(Map<String, dynamic> config) async {
@@ -312,10 +323,7 @@ class ShellBridge {
   }
 
   Future<void> updateWindow(int viewId, Map<String, dynamic> config) async {
-    await _invoke('updateWindow', {
-      'viewId': viewId,
-      'config': config,
-    });
+    await _invoke('updateWindow', {'viewId': viewId, 'config': config});
   }
 
   Future<void> windowSetParent(int viewId, {int? parentViewId}) async {
@@ -325,8 +333,12 @@ class ShellBridge {
     });
   }
 
-  Future<void> windowShowWindowMenu(int viewId, int x, int y,
-      {int? serial}) async {
+  Future<void> windowShowWindowMenu(
+    int viewId,
+    int x,
+    int y, {
+    int? serial,
+  }) async {
     await _invoke('windowShowWindowMenu', {
       'viewId': viewId,
       if (serial != null) 'serial': serial,
@@ -391,10 +403,7 @@ class ShellBridge {
   }
 
   Future<void> layerSetLayer(int viewId, int layer) async {
-    await _invoke('layerSetLayer', {
-      'viewId': viewId,
-      'layer': layer,
-    });
+    await _invoke('layerSetLayer', {'viewId': viewId, 'layer': layer});
   }
 
   Future<void> layerSetExclusiveZone(int viewId, int exclusiveZone) async {
@@ -422,7 +431,9 @@ class ShellBridge {
   }
 
   Future<void> layerSetKeyboardInteractivity(
-      int viewId, WlKeyboardInteractivity interactivity) async {
+    int viewId,
+    WlKeyboardInteractivity interactivity,
+  ) async {
     await _invoke('layerSetKeyboardInteractivity', {
       'viewId': viewId,
       'keyboardInteractivity': interactivity.index,
@@ -443,17 +454,11 @@ class ShellBridge {
   }
 
   Future<void> updatePopup(int viewId, Map<String, dynamic> config) async {
-    await _invoke('updatePopup', {
-      'viewId': viewId,
-      'config': config,
-    });
+    await _invoke('updatePopup', {'viewId': viewId, 'config': config});
   }
 
   Future<void> popupGrab(int viewId, int serial) async {
-    await _invoke('popupGrab', {
-      'viewId': viewId,
-      'serial': serial,
-    });
+    await _invoke('popupGrab', {'viewId': viewId, 'serial': serial});
   }
 
   Future<void> popupReposition(
@@ -498,36 +503,34 @@ class ShellBridge {
     List<Map<String, double>>? serialized;
     if (rects != null) {
       serialized = rects
-          .map((r) => {
-                'x': r.left,
-                'y': r.top,
-                'width': r.width,
-                'height': r.height,
-              })
+          .map(
+            (r) => {
+              'x': r.left,
+              'y': r.top,
+              'width': r.width,
+              'height': r.height,
+            },
+          )
           .toList();
     }
-    await _invoke('setInputRegions', {
-      'viewId': viewId,
-      'regions': serialized,
-    });
+    await _invoke('setInputRegions', {'viewId': viewId, 'regions': serialized});
   }
 
   Future<void> setBlurRegions(int viewId, List<Rect>? rects) async {
     List<Map<String, double>>? serialized;
     if (rects != null) {
       serialized = rects
-          .map((r) => {
-                'x': r.left,
-                'y': r.top,
-                'width': r.width,
-                'height': r.height,
-              })
+          .map(
+            (r) => {
+              'x': r.left,
+              'y': r.top,
+              'width': r.width,
+              'height': r.height,
+            },
+          )
           .toList();
     }
-    await _invoke('setBlurRegions', {
-      'viewId': viewId,
-      'regions': serialized,
-    });
+    await _invoke('setBlurRegions', {'viewId': viewId, 'regions': serialized});
   }
 
   Future<int> backgroundEffectGet(int viewId) async {
@@ -538,16 +541,20 @@ class ShellBridge {
   }
 
   Future<void> backgroundEffectSetBlurRegion(
-      int effectId, List<Rect>? rects) async {
+    int effectId,
+    List<Rect>? rects,
+  ) async {
     List<Map<String, double>>? serialized;
     if (rects != null) {
       serialized = rects
-          .map((r) => {
-                'x': r.left,
-                'y': r.top,
-                'width': r.width,
-                'height': r.height,
-              })
+          .map(
+            (r) => {
+              'x': r.left,
+              'y': r.top,
+              'width': r.width,
+              'height': r.height,
+            },
+          )
           .toList();
     }
     await _invoke('backgroundEffectSetBlurRegion', {
@@ -557,9 +564,7 @@ class ShellBridge {
   }
 
   Future<void> backgroundEffectDestroy(int effectId) async {
-    await _invoke('backgroundEffectDestroy', {
-      'effectId': effectId,
-    });
+    await _invoke('backgroundEffectDestroy', {'effectId': effectId});
   }
 
   Future<void> startWindowDrag(int viewId) async {
@@ -567,9 +572,7 @@ class ShellBridge {
   }
 
   Future<void> setCursorShape(CursorShape shape) async {
-    await _invoke('setCursorShape', {
-      'shape': shape.shapeName,
-    });
+    await _invoke('setCursorShape', {'shape': shape.shapeName});
   }
 
   Future<int> cursorShapeGetPointerDevice() async {
@@ -577,8 +580,11 @@ class ShellBridge {
     return result ?? 0;
   }
 
-  Future<void> cursorShapeDeviceSetShape(int deviceId, CursorShape shape,
-      {int? serial}) async {
+  Future<void> cursorShapeDeviceSetShape(
+    int deviceId,
+    CursorShape shape, {
+    int? serial,
+  }) async {
     await _invoke('cursorShapeDeviceSetShape', {
       'deviceId': deviceId,
       'shape': shape.shapeName,
@@ -587,9 +593,7 @@ class ShellBridge {
   }
 
   Future<void> cursorShapeDeviceDestroy(int deviceId) async {
-    await _invoke('cursorShapeDeviceDestroy', {
-      'deviceId': deviceId,
-    });
+    await _invoke('cursorShapeDeviceDestroy', {'deviceId': deviceId});
   }
 
   Future<String> requestActivationToken({int? viewId, String? appId}) async {
@@ -601,10 +605,7 @@ class ShellBridge {
   }
 
   Future<void> activateSurface(int viewId, String token) async {
-    await _invoke('activateSurface', {
-      'viewId': viewId,
-      'token': token,
-    });
+    await _invoke('activateSurface', {'viewId': viewId, 'token': token});
   }
 
   Future<int> createActivationToken() async {
@@ -634,22 +635,20 @@ class ShellBridge {
   }
 
   Future<void> activationTokenCommit(int tokenId) async {
-    await _invoke('activationTokenCommit', {
-      'tokenId': tokenId,
-    });
+    await _invoke('activationTokenCommit', {'tokenId': tokenId});
   }
 
   Future<void> activationTokenDestroy(int tokenId) async {
-    await _invoke('activationTokenDestroy', {
-      'tokenId': tokenId,
-    });
+    await _invoke('activationTokenDestroy', {'tokenId': tokenId});
   }
 
   Future<List<WlOutput>> getOutputs() async {
     final result = await _invoke<List>('getOutputs');
     if (result != null) {
-      final list =
-          result.whereType<Map>().map(WlOutput.fromMap).toList(growable: false);
+      final list = result
+          .whereType<Map>()
+          .map(WlOutput.fromMap)
+          .toList(growable: false);
       _currentOutputs = list;
       return list;
     }
@@ -657,9 +656,7 @@ class ShellBridge {
   }
 
   Future<WlOutput?> getOutput(int outputId) async {
-    final result = await _invoke<Map>('getOutput', {
-      'outputId': outputId,
-    });
+    final result = await _invoke<Map>('getOutput', {'outputId': outputId});
     return result == null ? null : WlOutput.fromMap(result);
   }
 
@@ -726,21 +723,18 @@ class ShellBridge {
     bool autoCopy = true,
     bool autoDestroy = true,
   }) async {
-    final result = await _invoke<int>(
-      'screencopyCaptureOutputRegion',
-      {
-        'output': outputId,
-        'overlayCursor': overlayCursor,
-        'autoCopy': autoCopy,
-        'autoDestroy': autoDestroy,
-        'region': {
-          'x': region.left,
-          'y': region.top,
-          'width': region.width,
-          'height': region.height,
-        },
+    final result = await _invoke<int>('screencopyCaptureOutputRegion', {
+      'output': outputId,
+      'overlayCursor': overlayCursor,
+      'autoCopy': autoCopy,
+      'autoDestroy': autoDestroy,
+      'region': {
+        'x': region.left,
+        'y': region.top,
+        'width': region.width,
+        'height': region.height,
       },
-    );
+    });
     return result ?? 0;
   }
 
@@ -752,9 +746,7 @@ class ShellBridge {
   }
 
   Future<void> screencopyDestroy(int frameId) async {
-    await _invoke('screencopyDestroy', {
-      'frameId': frameId,
-    });
+    await _invoke('screencopyDestroy', {'frameId': frameId});
   }
 
   Future<String?> getGlobalClipboardText() async {
@@ -762,15 +754,11 @@ class ShellBridge {
   }
 
   Future<void> setGlobalClipboardText(String text) async {
-    await _invoke('setGlobalClipboardText', {
-      'text': text,
-    });
+    await _invoke('setGlobalClipboardText', {'text': text});
   }
 
   Future<Uint8List?> getClipboardData(String mimeType) async {
-    return await _invoke<Uint8List>('getClipboardData', {
-      'mimeType': mimeType,
-    });
+    return await _invoke<Uint8List>('getClipboardData', {'mimeType': mimeType});
   }
 
   Future<List<String>> getClipboardMimeTypes() async {
@@ -779,16 +767,11 @@ class ShellBridge {
   }
 
   Future<void> setClipboardData(String mimeType, Uint8List bytes) async {
-    await _invoke('setClipboardData', {
-      'mimeType': mimeType,
-      'bytes': bytes,
-    });
+    await _invoke('setClipboardData', {'mimeType': mimeType, 'bytes': bytes});
   }
 
   Future<void> setClipboardMimeData(Map<String, Uint8List> mimeData) async {
-    await _invoke('setClipboardMimeData', {
-      'mimeData': mimeData,
-    });
+    await _invoke('setClipboardMimeData', {'mimeData': mimeData});
   }
 
   Future<int> dataSourceCreate() async {
@@ -804,7 +787,10 @@ class ShellBridge {
   }
 
   Future<void> dataSourceSetData(
-      int sourceId, String mimeType, Uint8List bytes) async {
+    int sourceId,
+    String mimeType,
+    Uint8List bytes,
+  ) async {
     await _invoke('dataSourceSetData', {
       'sourceId': sourceId,
       'mimeType': mimeType,
@@ -820,9 +806,7 @@ class ShellBridge {
   }
 
   Future<void> dataSourceDestroy(int sourceId) async {
-    await _invoke('dataSourceDestroy', {
-      'sourceId': sourceId,
-    });
+    await _invoke('dataSourceDestroy', {'sourceId': sourceId});
   }
 
   Future<int> dataDeviceGet() async {
@@ -846,8 +830,11 @@ class ShellBridge {
     });
   }
 
-  Future<void> dataDeviceSetSelection(int deviceId,
-      {int? sourceId, required int serial}) async {
+  Future<void> dataDeviceSetSelection(
+    int deviceId, {
+    int? sourceId,
+    required int serial,
+  }) async {
     await _invoke('dataDeviceSetSelection', {
       'deviceId': deviceId,
       if (sourceId != null) 'sourceId': sourceId,
@@ -856,13 +843,14 @@ class ShellBridge {
   }
 
   Future<void> dataDeviceRelease(int deviceId) async {
-    await _invoke('dataDeviceRelease', {
-      'deviceId': deviceId,
-    });
+    await _invoke('dataDeviceRelease', {'deviceId': deviceId});
   }
 
-  Future<void> dataOfferAccept(int offerId, int serial,
-      {String? mimeType}) async {
+  Future<void> dataOfferAccept(
+    int offerId,
+    int serial, {
+    String? mimeType,
+  }) async {
     await _invoke('dataOfferAccept', {
       'offerId': offerId,
       'serial': serial,
@@ -878,19 +866,18 @@ class ShellBridge {
   }
 
   Future<void> dataOfferDestroy(int offerId) async {
-    await _invoke('dataOfferDestroy', {
-      'offerId': offerId,
-    });
+    await _invoke('dataOfferDestroy', {'offerId': offerId});
   }
 
   Future<void> dataOfferFinish(int offerId) async {
-    await _invoke('dataOfferFinish', {
-      'offerId': offerId,
-    });
+    await _invoke('dataOfferFinish', {'offerId': offerId});
   }
 
-  Future<void> dataOfferSetActions(int offerId, int actions,
-      {int preferredAction = 0}) async {
+  Future<void> dataOfferSetActions(
+    int offerId,
+    int actions, {
+    int preferredAction = 0,
+  }) async {
     await _invoke('dataOfferSetActions', {
       'offerId': offerId,
       'actions': actions,
@@ -911,7 +898,10 @@ class ShellBridge {
   }
 
   Future<void> dataControlSourceSetData(
-      int sourceId, String mimeType, Uint8List bytes) async {
+    int sourceId,
+    String mimeType,
+    Uint8List bytes,
+  ) async {
     await _invoke('dataControlSourceSetData', {
       'sourceId': sourceId,
       'mimeType': mimeType,
@@ -920,9 +910,7 @@ class ShellBridge {
   }
 
   Future<void> dataControlSourceDestroy(int sourceId) async {
-    await _invoke('dataControlSourceDestroy', {
-      'sourceId': sourceId,
-    });
+    await _invoke('dataControlSourceDestroy', {'sourceId': sourceId});
   }
 
   Future<void> dataControlSetSelection(int? sourceId) async {
@@ -953,7 +941,9 @@ class ShellBridge {
   }
 
   Future<Uint8List?> dataControlOfferReceive(
-      int offerId, String mimeType) async {
+    int offerId,
+    String mimeType,
+  ) async {
     return await _invoke<Uint8List>('dataControlOfferReceive', {
       'offerId': offerId,
       'mimeType': mimeType,
@@ -961,35 +951,24 @@ class ShellBridge {
   }
 
   Future<void> dataControlOfferDestroy(int offerId) async {
-    await _invoke('dataControlOfferDestroy', {
-      'offerId': offerId,
-    });
+    await _invoke('dataControlOfferDestroy', {'offerId': offerId});
   }
 
   Future<int> gammaGetSize(int outputId) async {
-    final result = await _invoke<int>('gammaGetSize', {
-      'outputId': outputId,
-    });
+    final result = await _invoke<int>('gammaGetSize', {'outputId': outputId});
     return result ?? 0;
   }
 
   Future<void> gammaSetRamps(int outputId, Uint8List ramps) async {
-    await _invoke('gammaSetRamps', {
-      'outputId': outputId,
-      'ramps': ramps,
-    });
+    await _invoke('gammaSetRamps', {'outputId': outputId, 'ramps': ramps});
   }
 
   Future<void> gammaReset(int outputId) async {
-    await _invoke('gammaReset', {
-      'outputId': outputId,
-    });
+    await _invoke('gammaReset', {'outputId': outputId});
   }
 
   Future<void> gammaDestroy(int outputId) async {
-    await _invoke('gammaDestroy', {
-      'outputId': outputId,
-    });
+    await _invoke('gammaDestroy', {'outputId': outputId});
   }
 
   Future<List<Map<dynamic, dynamic>>> foreignToplevelGetList() async {
@@ -999,9 +978,7 @@ class ShellBridge {
   }
 
   Future<void> foreignToplevelActivate(int handleId) async {
-    await _invoke('foreignToplevelActivate', {
-      'handleId': handleId,
-    });
+    await _invoke('foreignToplevelActivate', {'handleId': handleId});
   }
 
   Future<void> foreignToplevelSetMaximized(int handleId, bool maximized) async {
@@ -1012,9 +989,7 @@ class ShellBridge {
   }
 
   Future<void> foreignToplevelUnsetMaximized(int handleId) async {
-    await _invoke('foreignToplevelUnsetMaximized', {
-      'handleId': handleId,
-    });
+    await _invoke('foreignToplevelUnsetMaximized', {'handleId': handleId});
   }
 
   Future<void> foreignToplevelSetMinimized(int handleId, bool minimized) async {
@@ -1025,13 +1000,14 @@ class ShellBridge {
   }
 
   Future<void> foreignToplevelUnsetMinimized(int handleId) async {
-    await _invoke('foreignToplevelUnsetMinimized', {
-      'handleId': handleId,
-    });
+    await _invoke('foreignToplevelUnsetMinimized', {'handleId': handleId});
   }
 
-  Future<void> foreignToplevelSetFullscreen(int handleId, bool fullscreen,
-      {int? outputId}) async {
+  Future<void> foreignToplevelSetFullscreen(
+    int handleId,
+    bool fullscreen, {
+    int? outputId,
+  }) async {
     await _invoke('foreignToplevelSetFullscreen', {
       'handleId': handleId,
       'fullscreen': fullscreen,
@@ -1040,21 +1016,15 @@ class ShellBridge {
   }
 
   Future<void> foreignToplevelUnsetFullscreen(int handleId) async {
-    await _invoke('foreignToplevelUnsetFullscreen', {
-      'handleId': handleId,
-    });
+    await _invoke('foreignToplevelUnsetFullscreen', {'handleId': handleId});
   }
 
   Future<void> foreignToplevelClose(int handleId) async {
-    await _invoke('foreignToplevelClose', {
-      'handleId': handleId,
-    });
+    await _invoke('foreignToplevelClose', {'handleId': handleId});
   }
 
   Future<void> foreignToplevelDestroy(int handleId) async {
-    await _invoke('foreignToplevelDestroy', {
-      'handleId': handleId,
-    });
+    await _invoke('foreignToplevelDestroy', {'handleId': handleId});
   }
 
   Future<void> foreignToplevelStop() async {
@@ -1062,7 +1032,10 @@ class ShellBridge {
   }
 
   Future<void> foreignToplevelSetRectangle(
-      int handleId, int viewId, Rect rect) async {
+    int handleId,
+    int viewId,
+    Rect rect,
+  ) async {
     await _invoke('foreignToplevelSetRectangle', {
       'handleId': handleId,
       'viewId': viewId,
@@ -1074,9 +1047,7 @@ class ShellBridge {
   }
 
   Future<void> setScrollSpeedMultiplier(double multiplier) async {
-    await _invoke('setScrollSpeedMultiplier', {
-      'multiplier': multiplier,
-    });
+    await _invoke('setScrollSpeedMultiplier', {'multiplier': multiplier});
   }
 
   Future<Map<String, dynamic>> idleGetInfo() async {
@@ -1094,8 +1065,10 @@ class ShellBridge {
     await _invoke('idleDestroyInhibitManager');
   }
 
-  Future<int> idleCreateNotification(int timeoutMs,
-      {bool inputOnly = false}) async {
+  Future<int> idleCreateNotification(
+    int timeoutMs, {
+    bool inputOnly = false,
+  }) async {
     final result = await _invoke<int>('idleCreateNotification', {
       'timeout': timeoutMs,
       'inputOnly': inputOnly,
@@ -1117,9 +1090,7 @@ class ShellBridge {
   }
 
   Future<void> idleDestroyInhibitor(int inhibitorId) async {
-    await _invoke('idleDestroyInhibitor', {
-      'inhibitorId': inhibitorId,
-    });
+    await _invoke('idleDestroyInhibitor', {'inhibitorId': inhibitorId});
   }
 
   Future<Map<String, dynamic>> extForeignToplevelGetList() async {
@@ -1134,9 +1105,7 @@ class ShellBridge {
   }
 
   Future<void> extForeignToplevelDestroyHandle(int handleId) async {
-    await _invoke('extForeignToplevelDestroyHandle', {
-      'handleId': handleId,
-    });
+    await _invoke('extForeignToplevelDestroyHandle', {'handleId': handleId});
   }
 
   Future<void> extForeignToplevelDestroyList() async {
@@ -1165,9 +1134,7 @@ class ShellBridge {
   }
 
   Future<void> imageCaptureDestroySource(int sourceId) async {
-    await _invoke('imageCaptureDestroySource', {
-      'sourceId': sourceId,
-    });
+    await _invoke('imageCaptureDestroySource', {'sourceId': sourceId});
   }
 
   Future<int> imageCaptureCreateSession(
@@ -1183,18 +1150,18 @@ class ShellBridge {
   }
 
   Future<int> imageCaptureCreatePointerCursorSession(int sourceId) async {
-    final result = await _channel
-        .invokeMethod<int>('imageCaptureCreatePointerCursorSession', {
-      'sourceId': sourceId,
-    });
+    final result = await _channel.invokeMethod<int>(
+      'imageCaptureCreatePointerCursorSession',
+      {'sourceId': sourceId},
+    );
     return result ?? 0;
   }
 
   Future<int> imageCaptureCursorSessionGetSession(int cursorSessionId) async {
-    final result = await _channel
-        .invokeMethod<int>('imageCaptureCursorSessionGetSession', {
-      'cursorSessionId': cursorSessionId,
-    });
+    final result = await _channel.invokeMethod<int>(
+      'imageCaptureCursorSessionGetSession',
+      {'cursorSessionId': cursorSessionId},
+    );
     return result ?? 0;
   }
 
@@ -1217,9 +1184,7 @@ class ShellBridge {
   }
 
   Future<void> imageCaptureDestroySession(int sessionId) async {
-    await _invoke('imageCaptureDestroySession', {
-      'sessionId': sessionId,
-    });
+    await _invoke('imageCaptureDestroySession', {'sessionId': sessionId});
   }
 
   Future<Map<String, dynamic>> imageCaptureSessionGetInfo(int sessionId) async {
@@ -1249,9 +1214,7 @@ class ShellBridge {
   }
 
   Future<void> imageCaptureFrameAttachBuffer(int frameId) async {
-    await _invoke('imageCaptureFrameAttachBuffer', {
-      'frameId': frameId,
-    });
+    await _invoke('imageCaptureFrameAttachBuffer', {'frameId': frameId});
   }
 
   Future<void> imageCaptureFrameDamageBuffer(int frameId, Rect rect) async {
@@ -1265,15 +1228,11 @@ class ShellBridge {
   }
 
   Future<void> imageCaptureFrameCapture(int frameId) async {
-    await _invoke('imageCaptureFrameCapture', {
-      'frameId': frameId,
-    });
+    await _invoke('imageCaptureFrameCapture', {'frameId': frameId});
   }
 
   Future<void> imageCaptureFrameDestroy(int frameId) async {
-    await _invoke('imageCaptureFrameDestroy', {
-      'frameId': frameId,
-    });
+    await _invoke('imageCaptureFrameDestroy', {'frameId': frameId});
   }
 
   Future<Map<String, dynamic>> textInputV3GetState() async {
@@ -1297,7 +1256,10 @@ class ShellBridge {
   }
 
   Future<void> textInputV3SetSurroundingText(
-      String text, int cursor, int anchor) async {
+    String text,
+    int cursor,
+    int anchor,
+  ) async {
     await _invoke('textInputV3SetSurroundingText', {
       'text': text,
       'cursor': cursor,
@@ -1306,9 +1268,7 @@ class ShellBridge {
   }
 
   Future<void> textInputV3SetTextChangeCause(int cause) async {
-    await _invoke('textInputV3SetTextChangeCause', {
-      'cause': cause,
-    });
+    await _invoke('textInputV3SetTextChangeCause', {'cause': cause});
   }
 
   Future<void> textInputV3SetContentType(int hint, int purpose) async {
@@ -1319,7 +1279,11 @@ class ShellBridge {
   }
 
   Future<void> textInputV3SetCursorRectangle(
-      int x, int y, int width, int height) async {
+    int x,
+    int y,
+    int width,
+    int height,
+  ) async {
     await _invoke('textInputV3SetCursorRectangle', {
       'x': x,
       'y': y,
@@ -1333,9 +1297,7 @@ class ShellBridge {
   }
 
   Future<void> textInputV3SetAvailableActions(List<int> actions) async {
-    await _invoke('textInputV3SetAvailableActions', {
-      'actions': actions,
-    });
+    await _invoke('textInputV3SetAvailableActions', {'actions': actions});
   }
 
   Future<void> textInputV3ShowInputPanel() async {
@@ -1370,9 +1332,7 @@ class ShellBridge {
   }
 
   Future<void> extWorkspaceDestroyGroup(int groupId) async {
-    await _invoke('extWorkspaceDestroyGroup', {
-      'groupId': groupId,
-    });
+    await _invoke('extWorkspaceDestroyGroup', {'groupId': groupId});
   }
 
   Future<void> extWorkspaceCreateWorkspace(int groupId, String name) async {
@@ -1383,21 +1343,15 @@ class ShellBridge {
   }
 
   Future<void> extWorkspaceDestroyWorkspace(int workspaceId) async {
-    await _invoke('extWorkspaceDestroyWorkspace', {
-      'workspaceId': workspaceId,
-    });
+    await _invoke('extWorkspaceDestroyWorkspace', {'workspaceId': workspaceId});
   }
 
   Future<void> extWorkspaceActivate(int workspaceId) async {
-    await _invoke('extWorkspaceActivate', {
-      'workspaceId': workspaceId,
-    });
+    await _invoke('extWorkspaceActivate', {'workspaceId': workspaceId});
   }
 
   Future<void> extWorkspaceDeactivate(int workspaceId) async {
-    await _invoke('extWorkspaceDeactivate', {
-      'workspaceId': workspaceId,
-    });
+    await _invoke('extWorkspaceDeactivate', {'workspaceId': workspaceId});
   }
 
   Future<void> extWorkspaceAssign(int workspaceId, int groupId) async {
@@ -1408,9 +1362,7 @@ class ShellBridge {
   }
 
   Future<void> extWorkspaceRemove(int workspaceId) async {
-    await _invoke('extWorkspaceRemove', {
-      'workspaceId': workspaceId,
-    });
+    await _invoke('extWorkspaceRemove', {'workspaceId': workspaceId});
   }
 
   Future<Map<String, dynamic>> outputManagementGetInfo() async {
@@ -1425,25 +1377,24 @@ class ShellBridge {
   }
 
   Future<void> outputManagementDestroyHead(int headId) async {
-    await _invoke('outputManagementDestroyHead', {
-      'headId': headId,
-    });
+    await _invoke('outputManagementDestroyHead', {'headId': headId});
   }
 
   Future<void> outputManagementDestroyMode(int modeId) async {
-    await _invoke('outputManagementDestroyMode', {
-      'modeId': modeId,
-    });
+    await _invoke('outputManagementDestroyMode', {'modeId': modeId});
   }
 
   Future<int> outputManagementCreateConfiguration(int serial) async {
-    final result = await _invoke<int>(
-        'outputManagementCreateConfiguration', {'serial': serial});
+    final result = await _invoke<int>('outputManagementCreateConfiguration', {
+      'serial': serial,
+    });
     return result ?? 0;
   }
 
   Future<int> outputManagementEnableHead(
-      int configurationId, int headId) async {
+    int configurationId,
+    int headId,
+  ) async {
     final result = await _invoke<int>('outputManagementEnableHead', {
       'configurationId': configurationId,
       'headId': headId,
@@ -1452,7 +1403,9 @@ class ShellBridge {
   }
 
   Future<void> outputManagementDisableHead(
-      int configurationId, int headId) async {
+    int configurationId,
+    int headId,
+  ) async {
     await _invoke('outputManagementDisableHead', {
       'configurationId': configurationId,
       'headId': headId,
@@ -1478,7 +1431,9 @@ class ShellBridge {
   }
 
   Future<void> outputManagementConfigurationHeadSetMode(
-      int configurationHeadId, int modeId) async {
+    int configurationHeadId,
+    int modeId,
+  ) async {
     await _invoke('outputManagementConfigurationHeadSetMode', {
       'configurationHeadId': configurationHeadId,
       'modeId': modeId,
@@ -1491,36 +1446,42 @@ class ShellBridge {
     required int height,
     int refresh = 0,
   }) async {
-    await _channel
-        .invokeMethod('outputManagementConfigurationHeadSetCustomMode', {
-      'configurationHeadId': configurationHeadId,
-      'width': width,
-      'height': height,
-      'refresh': refresh,
-    });
+    await _channel.invokeMethod(
+      'outputManagementConfigurationHeadSetCustomMode',
+      {
+        'configurationHeadId': configurationHeadId,
+        'width': width,
+        'height': height,
+        'refresh': refresh,
+      },
+    );
   }
 
   Future<void> outputManagementConfigurationHeadSetPosition(
-      int configurationHeadId, int x, int y) async {
-    await _channel
-        .invokeMethod('outputManagementConfigurationHeadSetPosition', {
-      'configurationHeadId': configurationHeadId,
-      'x': x,
-      'y': y,
-    });
+    int configurationHeadId,
+    int x,
+    int y,
+  ) async {
+    await _channel.invokeMethod(
+      'outputManagementConfigurationHeadSetPosition',
+      {'configurationHeadId': configurationHeadId, 'x': x, 'y': y},
+    );
   }
 
   Future<void> outputManagementConfigurationHeadSetTransform(
-      int configurationHeadId, int transform) async {
-    await _channel
-        .invokeMethod('outputManagementConfigurationHeadSetTransform', {
-      'configurationHeadId': configurationHeadId,
-      'transform': transform,
-    });
+    int configurationHeadId,
+    int transform,
+  ) async {
+    await _channel.invokeMethod(
+      'outputManagementConfigurationHeadSetTransform',
+      {'configurationHeadId': configurationHeadId, 'transform': transform},
+    );
   }
 
   Future<void> outputManagementConfigurationHeadSetScale(
-      int configurationHeadId, double scale) async {
+    int configurationHeadId,
+    double scale,
+  ) async {
     await _invoke('outputManagementConfigurationHeadSetScale', {
       'configurationHeadId': configurationHeadId,
       'scale': scale,
@@ -1528,12 +1489,13 @@ class ShellBridge {
   }
 
   Future<void> outputManagementConfigurationHeadSetAdaptiveSync(
-      int configurationHeadId, int state) async {
-    await _channel
-        .invokeMethod('outputManagementConfigurationHeadSetAdaptiveSync', {
-      'configurationHeadId': configurationHeadId,
-      'state': state,
-    });
+    int configurationHeadId,
+    int state,
+  ) async {
+    await _channel.invokeMethod(
+      'outputManagementConfigurationHeadSetAdaptiveSync',
+      {'configurationHeadId': configurationHeadId, 'state': state},
+    );
   }
 
   Future<Map<String, dynamic>> outputPowerGetInfo() async {
@@ -1544,22 +1506,19 @@ class ShellBridge {
   }
 
   Future<int> outputPowerGetOutputPower(int outputId) async {
-    final result = await _channel
-        .invokeMethod<int>('outputPowerGetOutputPower', {'outputId': outputId});
+    final result = await _channel.invokeMethod<int>(
+      'outputPowerGetOutputPower',
+      {'outputId': outputId},
+    );
     return result ?? 0;
   }
 
   Future<void> outputPowerSetMode(int powerId, int mode) async {
-    await _invoke('outputPowerSetMode', {
-      'powerId': powerId,
-      'mode': mode,
-    });
+    await _invoke('outputPowerSetMode', {'powerId': powerId, 'mode': mode});
   }
 
   Future<void> outputPowerDestroy(int powerId) async {
-    await _invoke('outputPowerDestroy', {
-      'powerId': powerId,
-    });
+    await _invoke('outputPowerDestroy', {'powerId': powerId});
   }
 
   Future<void> outputPowerDestroyManager() async {
@@ -1591,7 +1550,9 @@ class ShellBridge {
   }
 
   Future<void> primarySelectionSourceOffer(
-      int sourceId, String mimeType) async {
+    int sourceId,
+    String mimeType,
+  ) async {
     await _invoke('primarySelectionSourceOffer', {
       'sourceId': sourceId,
       'mimeType': mimeType,
@@ -1599,7 +1560,10 @@ class ShellBridge {
   }
 
   Future<void> primarySelectionSourceSetData(
-      int sourceId, String mimeType, Uint8List bytes) async {
+    int sourceId,
+    String mimeType,
+    Uint8List bytes,
+  ) async {
     await _invoke('primarySelectionSourceSetData', {
       'sourceId': sourceId,
       'mimeType': mimeType,
@@ -1608,13 +1572,13 @@ class ShellBridge {
   }
 
   Future<void> primarySelectionSourceDestroy(int sourceId) async {
-    await _invoke('primarySelectionSourceDestroy', {
-      'sourceId': sourceId,
-    });
+    await _invoke('primarySelectionSourceDestroy', {'sourceId': sourceId});
   }
 
-  Future<void> primarySelectionSetSelection(int? sourceId,
-      {required int serial}) async {
+  Future<void> primarySelectionSetSelection(
+    int? sourceId, {
+    required int serial,
+  }) async {
     await _invoke('primarySelectionSetSelection', {
       if (sourceId != null) 'sourceId': sourceId,
       'serial': serial,
@@ -1622,18 +1586,17 @@ class ShellBridge {
   }
 
   Future<Uint8List?> primarySelectionOfferReceive(
-      int offerId, String mimeType) async {
-    return await _channel
-        .invokeMethod<Uint8List>('primarySelectionOfferReceive', {
-      'offerId': offerId,
-      'mimeType': mimeType,
-    });
+    int offerId,
+    String mimeType,
+  ) async {
+    return await _channel.invokeMethod<Uint8List>(
+      'primarySelectionOfferReceive',
+      {'offerId': offerId, 'mimeType': mimeType},
+    );
   }
 
   Future<void> primarySelectionOfferDestroy(int offerId) async {
-    await _invoke('primarySelectionOfferDestroy', {
-      'offerId': offerId,
-    });
+    await _invoke('primarySelectionOfferDestroy', {'offerId': offerId});
   }
 
   Future<Map<String, dynamic>> extDataControlGetInfo() async {
@@ -1668,7 +1631,10 @@ class ShellBridge {
   }
 
   Future<void> extDataControlSourceSetData(
-      int sourceId, String mimeType, Uint8List bytes) async {
+    int sourceId,
+    String mimeType,
+    Uint8List bytes,
+  ) async {
     await _invoke('extDataControlSourceSetData', {
       'sourceId': sourceId,
       'mimeType': mimeType,
@@ -1677,9 +1643,7 @@ class ShellBridge {
   }
 
   Future<void> extDataControlSourceDestroy(int sourceId) async {
-    await _invoke('extDataControlSourceDestroy', {
-      'sourceId': sourceId,
-    });
+    await _invoke('extDataControlSourceDestroy', {'sourceId': sourceId});
   }
 
   Future<void> extDataControlSetSelection(int? sourceId) async {
@@ -1695,18 +1659,17 @@ class ShellBridge {
   }
 
   Future<Uint8List?> extDataControlOfferReceive(
-      int offerId, String mimeType) async {
-    return await _channel
-        .invokeMethod<Uint8List>('extDataControlOfferReceive', {
-      'offerId': offerId,
-      'mimeType': mimeType,
-    });
+    int offerId,
+    String mimeType,
+  ) async {
+    return await _channel.invokeMethod<Uint8List>(
+      'extDataControlOfferReceive',
+      {'offerId': offerId, 'mimeType': mimeType},
+    );
   }
 
   Future<void> extDataControlOfferDestroy(int offerId) async {
-    await _invoke('extDataControlOfferDestroy', {
-      'offerId': offerId,
-    });
+    await _invoke('extDataControlOfferDestroy', {'offerId': offerId});
   }
 
   Future<Map<String, dynamic>> pointerWarpGetInfo() async {
@@ -1744,9 +1707,7 @@ class ShellBridge {
   Future<int> keyboardShortcutsInhibitInhibitShortcuts(int viewId) async {
     final result = await _invoke<int>(
       'keyboardShortcutsInhibitInhibitShortcuts',
-      {
-        'viewId': viewId,
-      },
+      {'viewId': viewId},
     );
     return result ?? 0;
   }

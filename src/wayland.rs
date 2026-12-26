@@ -69,8 +69,8 @@ use crate::pointer_warp::PointerWarpState;
 use crate::primary_selection::PrimarySelectionState;
 use crate::render::{DamageRect, RenderBackend, physical_size};
 use crate::surfaces::{
-    LayerSurfaceState, LockSurfaceState, ManagedSurface, PopupSurfaceState, SurfaceManager,
-    WindowSurfaceState, WlEdges, validate_layer_config,
+    LayerSurfaceState, LockSurfaceState, ManagedSurface, PopupSurfaceState, SolidLayerSurfaceState,
+    SurfaceManager, WindowSurfaceState, WlEdges, validate_layer_config,
 };
 use crate::text_input_v3::TextInputV3State;
 use smithay_client_toolkit::shm::raw::RawPool;
@@ -101,6 +101,7 @@ use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
 use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
+use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
@@ -198,6 +199,7 @@ pub struct WaylandState {
     pub xdg_shell: Option<XdgShell>,
     pub fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
     pub viewporter: Option<WpViewporter>,
+    pub single_pixel_buffer_manager: Option<WpSinglePixelBufferManagerV1>,
     pub cursor_shape_manager: Option<WpCursorShapeManagerV1>,
     pub cursor_shape_device: Option<WpCursorShapeDeviceV1>,
     pub cursor_shape_devices: HashMap<u64, WpCursorShapeDeviceV1>,
@@ -251,6 +253,7 @@ pub struct WaylandState {
     pub pointer_warp: PointerWarpState,
 
     pub surfaces: SurfaceManager,
+    pub solid_layers: HashMap<i64, SolidLayerSurfaceState>,
     pub render_backend: Box<dyn RenderBackend>,
     pub engine: Option<FlutterEngineWrapper>,
     pub task_runner: Arc<TaskRunnerState>,
@@ -293,6 +296,7 @@ impl WaylandState {
         xdg_shell: Option<XdgShell>,
         fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
         viewporter: Option<WpViewporter>,
+        single_pixel_buffer_manager: Option<WpSinglePixelBufferManagerV1>,
         cursor_shape_manager: Option<WpCursorShapeManagerV1>,
         xdg_activation: Option<XdgActivationV1>,
         session_lock_manager: Option<ExtSessionLockManagerV1>,
@@ -331,6 +335,7 @@ impl WaylandState {
             xdg_shell,
             fractional_scale_manager,
             viewporter,
+            single_pixel_buffer_manager,
             cursor_shape_manager,
             cursor_shape_device: None,
             cursor_shape_devices: HashMap::new(),
@@ -391,6 +396,7 @@ impl WaylandState {
             ext_data_control: ExtDataControlState::new(ext_data_control_manager),
             pointer_warp: PointerWarpState::new(pointer_warp),
             surfaces: SurfaceManager::new(),
+            solid_layers: HashMap::new(),
             render_backend,
             engine: None,
             task_runner,
@@ -431,6 +437,7 @@ impl WaylandState {
         self.request_exit();
         self.destroy_all_keyboard_shortcuts_inhibitors();
         self.surfaces.clear();
+        self.solid_layers.clear();
         self.gamma_manager.controls.clear();
     }
 
@@ -907,6 +914,19 @@ impl WaylandState {
         match call.method.as_str() {
             "createLayerSurface" => self.handle_create_layer_surface(call.args, response_handle),
             "updateLayerSurface" => self.handle_update_layer_surface(call.args, response_handle),
+            "createSolidLayerSurface" => {
+                self.handle_create_solid_layer_surface(call.args, response_handle)
+            }
+            "updateSolidLayerSurface" => {
+                self.handle_update_solid_layer_surface(call.args, response_handle)
+            }
+            "notifyLowMemoryWarning" => {
+                if let Some(engine) = &self.engine {
+                    engine.notify_low_memory_warning();
+                }
+                crate::memory::trim_allocator();
+                self.respond_ok(response_handle);
+            }
             "createWindow" => self.handle_create_window(call.args, response_handle),
             "updateWindow" => self.handle_update_window(call.args, response_handle),
             "windowSetParent" => self.handle_window_set_parent(call.args, response_handle),
@@ -4473,19 +4493,364 @@ impl WaylandState {
         }
     }
 
+    fn parse_solid_color(argb: u32) -> [u8; 4] {
+        [
+            ((argb >> 16) & 0xFF) as u8,
+            ((argb >> 8) & 0xFF) as u8,
+            (argb & 0xFF) as u8,
+            ((argb >> 24) & 0xFF) as u8,
+        ]
+    }
+
+    fn create_solid_buffer(
+        &self,
+        rgba: [u8; 4],
+    ) -> (
+        Option<wayland_client::protocol::wl_buffer::WlBuffer>,
+        Option<RawPool>,
+    ) {
+        let [r, g, b, a] = rgba;
+        if let Some(mgr) = &self.single_pixel_buffer_manager {
+            let pre =
+                |c: u8| -> u32 { ((c as u64) * (a as u64) * 0xFFFF_FFFF / (255 * 255)) as u32 };
+            let alpha = ((a as u64) * 0xFFFF_FFFF / 255) as u32;
+            let buf = mgr.create_u32_rgba_buffer(pre(r), pre(g), pre(b), alpha, &self.qh, ());
+            return (Some(buf), None);
+        }
+        let Ok(mut pool) = RawPool::new(4, &self.shm) else {
+            return (None, None);
+        };
+        let pre8 = |c: u8| -> u8 { ((c as u16 * a as u16 + 127) / 255) as u8 };
+        let data = pool.mmap();
+        data[0] = pre8(b);
+        data[1] = pre8(g);
+        data[2] = pre8(r);
+        data[3] = a;
+        let buffer = pool.create_buffer(
+            0,
+            1,
+            1,
+            4,
+            wayland_client::protocol::wl_shm::Format::Argb8888,
+            (),
+            &self.qh,
+        );
+        (Some(buffer), Some(pool))
+    }
+
+    fn commit_solid_layer_buffer(state: &SolidLayerSurfaceState) {
+        if !state.configured || state.width == 0 || state.height == 0 {
+            return;
+        }
+        let wl_surface = state.layer_surface.wl_surface();
+        if let Some(vp) = &state.viewport {
+            vp.set_destination(state.width as i32, state.height as i32);
+        }
+        if let Some(buf) = &state.buffer {
+            wl_surface.attach(Some(buf), 0, 0);
+            wl_surface.damage_buffer(0, 0, state.width as i32, state.height as i32);
+        }
+        wl_surface.commit();
+    }
+
+    fn handle_create_solid_layer_surface(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let Some(layer_shell) = &self.layer_shell else {
+            if let Some(engine) = &self.engine {
+                let err = StandardMethodCodec::encode_error_envelope(
+                    "UNSUPPORTED",
+                    "zwlr_layer_shell_v1 is not supported by compositor",
+                    &Value::Null,
+                );
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        };
+
+        let width = args
+            .get_map_value("width")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as u32;
+        let height = args
+            .get_map_value("height")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as u32;
+        let namespace = args
+            .get_map_value("namespace")
+            .and_then(|v| v.as_str())
+            .unwrap_or("arcane-solid-layer");
+        let layer_idx = args
+            .get_map_value("layer")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(2);
+        let exclusive_zone = args
+            .get_map_value("exclusiveZone")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let color_argb = args
+            .get_map_value("color")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as u32;
+        let color = Self::parse_solid_color(color_argb);
+
+        let anchor_map = args.get_map_value("anchor");
+        let anchor_edges = WlEdges {
+            top: anchor_map
+                .and_then(|m| m.get_map_value("top"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            bottom: anchor_map
+                .and_then(|m| m.get_map_value("bottom"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            left: anchor_map
+                .and_then(|m| m.get_map_value("left"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            right: anchor_map
+                .and_then(|m| m.get_map_value("right"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        };
+
+        if let Err(msg) = validate_layer_config(width, height, &anchor_edges) {
+            if let Some(engine) = &self.engine {
+                let err =
+                    StandardMethodCodec::encode_error_envelope("INVALID_CONFIG", msg, &Value::Null);
+                engine.send_platform_message_response(response_handle, &err);
+            }
+            return;
+        }
+
+        let layer = match layer_idx {
+            0 => Layer::Background,
+            1 => Layer::Bottom,
+            2 => Layer::Top,
+            3 => Layer::Overlay,
+            _ => Layer::Top,
+        };
+
+        let output_id = args.get_map_value("output").and_then(|v| v.as_i64());
+        let target_output = output_id.and_then(|id| {
+            self.output_state
+                .outputs()
+                .find(|o| self.output_state.info(o).map(|i| i.id as i64) == Some(id))
+        });
+
+        let wl_surface = self.compositor_state.create_surface(&self.qh);
+        if let Ok(empty_region) = Region::new(&self.compositor_state) {
+            wl_surface.set_input_region(Some(empty_region.wl_region()));
+        }
+
+        let layer_surface = layer_shell.create_layer_surface(
+            &self.qh,
+            wl_surface,
+            layer,
+            Some(namespace),
+            target_output.as_ref(),
+        );
+        layer_surface.set_anchor(anchor_edges.to_sctk_anchor());
+        layer_surface.set_size(width, height);
+        layer_surface.set_exclusive_zone(exclusive_zone);
+        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
+
+        if let Some(margin_map) = args.get_map_value("margin") {
+            let top = margin_map
+                .get_map_value("top")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as i32;
+            let right = margin_map
+                .get_map_value("right")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as i32;
+            let bottom = margin_map
+                .get_map_value("bottom")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as i32;
+            let left = margin_map
+                .get_map_value("left")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as i32;
+            layer_surface.set_margin(top, right, bottom, left);
+        }
+
+        let viewport = self.viewporter.as_ref().map(|vp| {
+            let v = vp.get_viewport(layer_surface.wl_surface(), &self.qh, ());
+            if width > 0 && height > 0 {
+                v.set_destination(width as i32, height as i32);
+            }
+            v
+        });
+
+        let (buffer, shm_pool) = self.create_solid_buffer(color);
+        layer_surface.commit();
+        let _ = self.conn.flush();
+
+        let view_id = self.surfaces.next_view_id();
+        self.solid_layers.insert(
+            view_id,
+            SolidLayerSurfaceState {
+                layer_surface,
+                configured: false,
+                width,
+                height,
+                anchor: anchor_edges,
+                color,
+                viewport,
+                buffer,
+                shm_pool,
+            },
+        );
+
+        if let Some(engine) = &self.engine {
+            let reply = StandardMethodCodec::encode_success_envelope(&Value::Int(view_id));
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
+    fn handle_update_solid_layer_surface(
+        &mut self,
+        args: Value,
+        response_handle: *const FlutterPlatformMessageResponseHandle,
+    ) {
+        let view_id = args
+            .get_map_value("viewId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let config = args.get_map_value("config");
+
+        if let Some(cfg) = config {
+            let new_buffer = cfg
+                .get_map_value("color")
+                .and_then(|v| v.as_i64())
+                .map(|c| Self::parse_solid_color(c as u32))
+                .and_then(|next_color| {
+                    let existing = self.solid_layers.get(&view_id)?;
+                    if existing.color == next_color {
+                        None
+                    } else {
+                        Some((next_color, self.create_solid_buffer(next_color)))
+                    }
+                });
+
+            if let Some(state) = self.solid_layers.get_mut(&view_id) {
+                let mut new_width = state.width;
+                let mut new_height = state.height;
+                let mut new_anchor = state.anchor;
+
+                if let Some(w) = cfg.get_map_value("width").and_then(|v| v.as_f64()) {
+                    new_width = w as u32;
+                }
+                if let Some(h) = cfg.get_map_value("height").and_then(|v| v.as_f64()) {
+                    new_height = h as u32;
+                }
+                if let Some(anchor_map) = cfg.get_map_value("anchor") {
+                    new_anchor = WlEdges {
+                        top: anchor_map
+                            .get_map_value("top")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(state.anchor.top),
+                        bottom: anchor_map
+                            .get_map_value("bottom")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(state.anchor.bottom),
+                        left: anchor_map
+                            .get_map_value("left")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(state.anchor.left),
+                        right: anchor_map
+                            .get_map_value("right")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(state.anchor.right),
+                    };
+                }
+
+                if let Err(msg) = validate_layer_config(new_width, new_height, &new_anchor) {
+                    if let Some(engine) = &self.engine {
+                        let err = StandardMethodCodec::encode_error_envelope(
+                            "INVALID_CONFIG",
+                            msg,
+                            &Value::Null,
+                        );
+                        engine.send_platform_message_response(response_handle, &err);
+                    }
+                    return;
+                }
+
+                state.width = new_width;
+                state.height = new_height;
+                state.anchor = new_anchor;
+                state
+                    .layer_surface
+                    .set_anchor(state.anchor.to_sctk_anchor());
+                state.layer_surface.set_size(state.width, state.height);
+
+                if let Some(zone) = cfg.get_map_value("exclusiveZone").and_then(|v| v.as_i64()) {
+                    state.layer_surface.set_exclusive_zone(zone as i32);
+                }
+
+                if let Some(margin_map) = cfg.get_map_value("margin") {
+                    let top = margin_map
+                        .get_map_value("top")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as i32;
+                    let right = margin_map
+                        .get_map_value("right")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as i32;
+                    let bottom = margin_map
+                        .get_map_value("bottom")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as i32;
+                    let left = margin_map
+                        .get_map_value("left")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as i32;
+                    state.layer_surface.set_margin(top, right, bottom, left);
+                }
+
+                if let Some((next_color, (buf, pool))) = new_buffer {
+                    if let Some(old_buf) = state.buffer.take() {
+                        old_buf.destroy();
+                    }
+                    state.color = next_color;
+                    state.buffer = buf;
+                    state.shm_pool = pool;
+                }
+
+                Self::commit_solid_layer_buffer(state);
+                let _ = self.conn.flush();
+            }
+        }
+
+        if let Some(engine) = &self.engine {
+            let reply = StandardMethodCodec::encode_success_envelope(&Value::Null);
+            engine.send_platform_message_response(response_handle, &reply);
+        }
+    }
+
     fn handle_destroy_surface(
         &mut self,
         args: Value,
         response_handle: *const FlutterPlatformMessageResponseHandle,
     ) {
         let view_id = args.as_i64().unwrap_or(0);
-        if self.surfaces.remove(view_id).is_some() {
+        if self.solid_layers.remove(&view_id).is_some() {
+            let _ = self.conn.flush();
+        } else if self.surfaces.remove(view_id).is_some() {
             if let Some(engine) = &self.engine {
                 engine.remove_view(view_id);
             }
             self.render_backend.destroy_surface(view_id);
             self.cleanup_keyboard_shortcuts_inhibitors(view_id);
             self.flush_vsync();
+            if let Some(engine) = &self.engine {
+                engine.notify_low_memory_warning();
+            }
+            crate::memory::trim_allocator();
             crate::logging::debug(
                 "Destroyed surface",
                 Some("surface"),
@@ -6825,6 +7190,22 @@ impl LayerShellHandler for WaylandState {
         _serial: u32,
     ) {
         let (view_id, is_initial) = {
+            if let Some(solid) = self
+                .solid_layers
+                .values_mut()
+                .find(|s| s.layer_surface.wl_surface() == layer.wl_surface())
+            {
+                if configure.new_size.0 > 0 {
+                    solid.width = configure.new_size.0;
+                }
+                if configure.new_size.1 > 0 {
+                    solid.height = configure.new_size.1;
+                }
+                solid.configured = true;
+                Self::commit_solid_layer_buffer(solid);
+                let _ = self.conn.flush();
+                return;
+            }
             let Some((id, ManagedSurface::Layer(state))) =
                 self.surfaces.find_by_wl_surface_mut(layer.wl_surface())
             else {
@@ -6908,6 +7289,15 @@ impl LayerShellHandler for WaylandState {
     }
 
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        if let Some(solid_id) = self
+            .solid_layers
+            .iter()
+            .find(|(_, s)| s.layer_surface.wl_surface() == layer.wl_surface())
+            .map(|(&id, _)| id)
+        {
+            self.solid_layers.remove(&solid_id);
+            return;
+        }
         if let Some((view_id, _)) = self.surfaces.find_by_wl_surface(layer.wl_surface()) {
             self.emit(
                 "layer.closed",
@@ -7508,6 +7898,7 @@ smithay_client_toolkit::delegate_dispatch2!(WaylandState);
 wayland_client::delegate_noop!(WaylandState: ignore WpFractionalScaleManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore WpViewporter);
 wayland_client::delegate_noop!(WaylandState: ignore WpViewport);
+wayland_client::delegate_noop!(WaylandState: ignore WpSinglePixelBufferManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore WpCursorShapeManagerV1);
 wayland_client::delegate_noop!(WaylandState: ignore WpCursorShapeDeviceV1);
 wayland_client::delegate_noop!(WaylandState: ignore XdgActivationV1);

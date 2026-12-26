@@ -74,6 +74,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1:
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
+use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
@@ -518,6 +519,8 @@ fn run_command(command: Commands) -> Result<(), String> {
             let fractional_scale_manager: Option<WpFractionalScaleManagerV1> =
                 globals.bind(&qh, 1..=1, ()).ok();
             let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+            let single_pixel_buffer_manager: Option<WpSinglePixelBufferManagerV1> =
+                globals.bind(&qh, 1..=1, ()).ok();
             let cursor_shape_manager: Option<WpCursorShapeManagerV1> =
                 globals.bind(&qh, 1..=2, ()).ok();
             let xdg_activation: Option<XdgActivationV1> = globals.bind(&qh, 1..=1, ()).ok();
@@ -620,6 +623,7 @@ fn run_command(command: Commands) -> Result<(), String> {
                 xdg_shell,
                 fractional_scale_manager,
                 viewporter,
+                single_pixel_buffer_manager,
                 cursor_shape_manager,
                 xdg_activation,
                 session_lock_manager,
@@ -984,6 +988,9 @@ fn run_command(command: Commands) -> Result<(), String> {
 
                 if trim_at.elapsed() >= std::time::Duration::from_secs(120) {
                     trim_at = std::time::Instant::now();
+                    if let Some(engine) = &state.engine {
+                        engine.notify_low_memory_warning();
+                    }
                     crate::memory::trim_allocator();
                 }
 

@@ -164,6 +164,29 @@ impl Drop for LockSurfaceState {
     }
 }
 
+pub struct SolidLayerSurfaceState {
+    pub layer_surface: LayerSurface,
+    pub configured: bool,
+    pub width: u32,
+    pub height: u32,
+    pub anchor: WlEdges,
+    pub color: [u8; 4],
+    pub viewport: Option<WpViewport>,
+    pub buffer: Option<WlBuffer>,
+    pub shm_pool: Option<RawPool>,
+}
+
+impl Drop for SolidLayerSurfaceState {
+    fn drop(&mut self) {
+        if let Some(buffer) = self.buffer.take() {
+            buffer.destroy();
+        }
+        if let Some(vp) = self.viewport.take() {
+            vp.destroy();
+        }
+    }
+}
+
 pub enum ManagedSurface {
     Layer(LayerSurfaceState),
     Window(WindowSurfaceState),
