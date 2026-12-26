@@ -271,6 +271,7 @@ pub struct WaylandState {
     pub vsync_paused: bool,
     pub pending_frame_surfaces: HashSet<ObjectId>,
     pub last_frame_callback_request: Option<std::time::Instant>,
+    pub last_vsync_instant: Option<std::time::Instant>,
     pub vsync_deadline: Option<std::time::Instant>,
     pub has_presented: bool,
     pub seat: Option<wl_seat::WlSeat>,
@@ -413,6 +414,7 @@ impl WaylandState {
             vsync_paused: false,
             pending_frame_surfaces: HashSet::new(),
             last_frame_callback_request: None,
+            last_vsync_instant: None,
             vsync_deadline: None,
             has_presented: false,
             seat: None,
@@ -646,9 +648,11 @@ impl WaylandState {
         }
 
         let interval = self.vsync_interval_nanos();
+        let interval_dur = std::time::Duration::from_nanos(interval);
 
         if !self.has_presented || self.surfaces.is_empty() {
             let now = unsafe { FlutterEngineGetCurrentTime() };
+            self.last_vsync_instant = Some(std::time::Instant::now());
             unsafe {
                 FlutterEngineOnVsync(engine_handle, baton, now, now + interval);
             }
@@ -664,6 +668,19 @@ impl WaylandState {
         }
 
         if self.pending_frame_surfaces.is_empty() {
+            let instant_now = std::time::Instant::now();
+            if let Some(last) = self.last_vsync_instant {
+                let next_at = last + interval_dur;
+                if instant_now < next_at {
+                    self.vsync_deadline = Some(match self.vsync_deadline {
+                        Some(existing) => existing.min(next_at),
+                        None => next_at,
+                    });
+                    self.vsync_batons.push(baton);
+                    return;
+                }
+            }
+            self.last_vsync_instant = Some(instant_now);
             let now = unsafe { FlutterEngineGetCurrentTime() };
             unsafe {
                 FlutterEngineOnVsync(engine_handle, baton, now, now + interval);
@@ -695,6 +712,10 @@ impl WaylandState {
         self.pending_frame_surfaces.clear();
         self.last_frame_callback_request = None;
         self.vsync_deadline = None;
+        if self.vsync_batons.is_empty() {
+            return;
+        }
+        self.last_vsync_instant = Some(std::time::Instant::now());
         let now = unsafe { FlutterEngineGetCurrentTime() };
         let target = now + self.vsync_interval_nanos();
         if let Some(engine) = &self.engine {

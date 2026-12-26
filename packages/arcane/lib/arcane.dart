@@ -1,6 +1,7 @@
 library arcane;
 
 export 'src/types.dart';
+export 'src/binding.dart';
 export 'src/bridge.dart';
 export 'src/shell_outputs.dart';
 export 'src/layer_surface.dart';
