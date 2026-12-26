@@ -43,6 +43,7 @@ unsafe impl Sync for QueuedTask {}
 pub struct TaskRunnerState {
     pub main_thread_id: ThreadId,
     pub tasks: Mutex<BinaryHeap<QueuedTask>>,
+    pub vsync_batons: Mutex<Vec<isize>>,
     pub ping: calloop::ping::Ping,
 }
 
@@ -54,6 +55,7 @@ impl TaskRunnerState {
         Self {
             main_thread_id: std::thread::current().id(),
             tasks: Mutex::new(BinaryHeap::new()),
+            vsync_batons: Mutex::new(Vec::new()),
             ping,
         }
     }
@@ -61,6 +63,21 @@ impl TaskRunnerState {
     pub fn clear_tasks(&self) {
         let mut tasks = self.tasks.lock().unwrap();
         tasks.clear();
+        let mut batons = self.vsync_batons.lock().unwrap();
+        batons.clear();
+    }
+
+    pub fn post_vsync(&self, baton: isize) {
+        {
+            let mut batons = self.vsync_batons.lock().unwrap();
+            batons.push(baton);
+        }
+        self.ping.ping();
+    }
+
+    pub fn take_vsync_batons(&self) -> Vec<isize> {
+        let mut batons = self.vsync_batons.lock().unwrap();
+        std::mem::take(&mut *batons)
     }
 
     pub fn post_task(&self, task: FlutterTask, target_time: u64) {

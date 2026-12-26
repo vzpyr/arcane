@@ -179,10 +179,11 @@ unsafe extern "C" fn platform_message_callback(
     }
 }
 
-unsafe extern "C" fn vsync_callback(user_data: *mut c_void, baton: isize) {
-    unsafe {
-        let state = &mut *(user_data as *mut WaylandState);
-        state.on_vsync_request(baton);
+static VSYNC_RUNNER: std::sync::OnceLock<Arc<TaskRunnerState>> = std::sync::OnceLock::new();
+
+unsafe extern "C" fn vsync_callback(_user_data: *mut c_void, baton: isize) {
+    if let Some(runner) = VSYNC_RUNNER.get() {
+        runner.post_vsync(baton);
     }
 }
 
@@ -579,6 +580,7 @@ fn run_command(command: Commands) -> Result<(), String> {
             let (ping, ping_source) = calloop::ping::make_ping()
                 .map_err(|e| format!("Failed to make calloop ping: {}", e))?;
             let task_runner = Arc::new(TaskRunnerState::new(ping));
+            let _ = VSYNC_RUNNER.set(task_runner.clone());
 
             event_loop
                 .handle()
@@ -994,6 +996,9 @@ fn run_command(command: Commands) -> Result<(), String> {
                     crate::memory::trim_allocator();
                 }
 
+                for baton in state.task_runner.take_vsync_batons() {
+                    state.on_vsync_request(baton);
+                }
                 state.check_vsync_deadline();
 
                 let next_delay = if let Some(engine) = &state.engine {

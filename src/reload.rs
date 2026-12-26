@@ -343,6 +343,8 @@ pub fn recreate_engine(
     state.vsync_batons.clear();
     state.pending_frame_surfaces.clear();
     state.last_frame_callback_request = None;
+    state.last_vsync_instant = None;
+    state.vsync_deadline = None;
 
     let new_engine = FlutterEngineWrapper::new(
         engine_config.clone(),
