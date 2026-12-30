@@ -337,6 +337,7 @@ pub fn recreate_engine(
         state.render_backend.destroy_surface(view_id);
         state.cleanup_keyboard_shortcuts_inhibitors(view_id);
     }
+    state.solid_layers.clear();
     let _ = state.conn.flush();
 
     state.task_runner.clear_tasks();
